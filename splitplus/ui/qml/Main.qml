@@ -251,6 +251,8 @@ ApplicationWindow {
     Key { sequence: "Ctrl+Shift+Right"; onActivated: app.nudgeEnd(1) }
     Key { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: app.markLooksRight() }
     Key { sequence: "Ctrl+J"; onActivated: app.mergeWithNext() }
+    Key { sequence: "F2"; onActivated: app.requestRename() }
+    Key { sequence: "Ctrl+Z"; onActivated: app.undoEdit() }
     Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
     Key { sequence: "Ctrl+Up"; onActivated: app.selectSectionOffset(-1) }
     Key { sequence: "Ctrl+Down"; onActivated: app.selectSectionOffset(1) }
@@ -529,6 +531,9 @@ ApplicationWindow {
         y: parent.height - height - 28
         width: Math.min(implicitWidth, parent.width - 80)
         padding: 14
+        // NOT CloseOnEscape: Qt blocks every window shortcut while a popup that
+        // closes on Esc is open, so each notice (4.5 s) killed Ctrl+Z, F2, Ctrl+J... (8 Dec 2026)
+        closePolicy: Popup.CloseOnPressOutside
         property alias text: toastLabel.text
         background: Rectangle { radius: 8; color: Theme.toast }
         Label {

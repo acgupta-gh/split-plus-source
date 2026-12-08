@@ -786,6 +786,10 @@ def test_parts_are_found_in_the_background_and_reach_chapters_and_needs_you(make
     assert [(p["title"], p["kind"], p["rangeText"], p["check"]) for p in row["subsections"]] == [
         ("Theory", "Theory", "pp. 5–6", False), ("MCQs", "Objective questions", "pp. 6–7", True),
         ("Answers", "Answers", "p. 8", False)]
+    # a guessed part is no question while parts are bookmarks inside the chapter (8 Dec 2026)
+    assert not [r for r in b._needs.rows if r["kind"] == "part"] and b.partDoubtCount == 0
+    assert b.needsCount == e.section_doubts() + len(e.page_doubts)
+    b.setSubsectionFiles(True)               # parts become files of their own: now it is asked
     parts = [r for r in b._needs.rows if r["kind"] == "part"]
     assert len(parts) == 1 and parts[0]["page"] == 6 and "MCQs" in parts[0]["title"]
     assert "not sure" in parts[0]["why"] and b.partDoubtCount == 1
@@ -794,7 +798,11 @@ def test_parts_are_found_in_the_background_and_reach_chapters_and_needs_you(make
     b.setOutputFolder(str(tmp_path / "out"))
     b.confirmExport.connect(confirms.append)
     b.requestExport()
-    assert confirms and "part inside a chapter still needs you" in confirms[0]
+    assert confirms and "part inside a chapter still needs you" in confirms[-1]
+    b.setSubsectionFiles(False)
+    assert b.partDoubtCount == 0
+    b.requestExport()
+    assert "part inside" not in confirms[-1]
 
 
 def test_a_failing_part_search_leaves_the_chapters_usable(make_backend, tmp_path):
@@ -1151,6 +1159,7 @@ def test_a_suggestion_in_needs_you_can_be_accepted_or_dismissed(make_backend, tm
     rows = [r for r in b._needs.rows if r["kind"] == "suggestion"]
     assert [(r["page"], r["actionText"]) for r in rows] == [(mid, "Make it a start"), (0, "")]
     assert "Worked Examples" in rows[0]["title"] and b.needsCount == e.needs_count()
+    assert b.suggestionCount == 2          # the Needs-you bar has a button for them (8 Dec 2026)
     n = b.needsCount
     b.selectNeed(rows[0]["needIndex"])
     assert b.needKind == "suggestion" and b.needPage == mid
@@ -1163,6 +1172,7 @@ def test_a_suggestion_in_needs_you_can_be_accepted_or_dismissed(make_backend, tm
     b.selectNeed(rows[0]["needIndex"])
     b.dismissDoubtHere()
     assert e.plan.suggestions == [] and b.needsCount == n - 2 and len(e.plan.sections) == n_sections + 1
+    assert b.suggestionCount == 0
 
 
 def test_his_earlier_fix_comes_back_marked_learned_and_can_be_undone(make_backend, tmp_path):

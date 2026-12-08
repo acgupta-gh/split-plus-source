@@ -125,6 +125,28 @@ def test_kinds_cover_the_approved_list():
     assert kinds == set(SubKind)
 
 
+def _two_chapters_with_heading_at(y: float, above: int):
+    from splitplus.subsections.finder import _refine_starts
+    from splitplus.subsections.pagelines import Line, PageLines
+    plan = BookPlan("x.pdf", "fp", 4, sections=[Section(1, 2, SectionKind.CHAPTER, "Ledger", "9"),
+                                                 Section(3, 4, SectionKind.CHAPTER, "Journal", "8")])
+    lines = [Line(y0=y - 0.06 - 0.025 * k, y1=y - 0.045 - 0.025 * k, x0=0.1, x1=0.9, text=f"faint words {k}")
+             for k in range(above)]
+    head = Line(y0=y, y1=y + 0.04, x0=0.1, x1=0.6, text="CHAPTER 8 Journal", big=True)
+    _refine_starts(plan, {3: PageLines(page=3, method="ocr", lines=lines + [head])})
+    return plan.sections[1]
+
+
+def test_doubtful_cut_near_the_top_is_a_whole_page_start():
+    # DEF p141 (8 Dec 2026): two faint lines at the very top (print showing
+    # through) above CHAPTER 8: no cut and no question about it
+    s = _two_chapters_with_heading_at(0.16, above=2)
+    assert s.start_y == 0.0 and s.certainty == Certainty.SURE and "cut" not in s.why
+    # lower down the same doubt is still a real cut, asked about
+    s = _two_chapters_with_heading_at(0.45, above=2)
+    assert s.start_y > 0.3 and s.certainty == Certainty.CHECK and "check the cut" in s.why
+
+
 def test_cut_above_heading_never_runs_through_the_line_before():
     # 11 pt body on 13 pt spacing: the last body line's box ends just BELOW the
     # heading's top (boxes overlap). The cut must fall between the two lines,

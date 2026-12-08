@@ -47,6 +47,7 @@ from ..models import BookMode, BookPlan, Certainty, Section, SectionKind
 from . import evidence as ev
 from .pages import PageReader, body_size, page_ink
 from .parts import assign as assign_parts
+from . import polish as tidy
 from .plan import (answers_starts, bookmark_starts, build_sections, choose_starts, settle_starts,
                    unit_end_starts,
                    suggestions)
@@ -186,7 +187,9 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     starts = answers_starts(book, starts, mode_hint)
     starts = unit_end_starts(book, starts)
     starts = settle_starts(book, starts)
+    starts = tidy.drop_inside_numbered(book, starts)
     sections, mode = build_sections(book, starts, mode_hint)
+    tidy.polish(book, sections)
     try:
         toc = doc.get_toc()
     except Exception:
@@ -196,7 +199,9 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
         names = list(dict.fromkeys(s.part for s in sections if s.part))
         plan.notes.append(f"Parts ({part_source}): " + "; ".join(names))
     plan.sections = sections
-    plan.suggestions = suggestions(book, starts, leaves, used_bookmarks, mode_hint)
+    start_pages = {s.page for s in starts}
+    plan.suggestions = [g for g in suggestions(book, starts, leaves, used_bookmarks, mode_hint)
+                        if not tidy.inside_numbered(book, g.page, start_pages)]
     if plan.suggestions:
         plan.notes.append(f"Suggestions: {len(plan.suggestions)} contents entries / bookmarks with no start.")
     plan.mode = mode if mode_hint is None else (BookMode.SAMPLE_PAPERS if mode_hint == "sample_paper"

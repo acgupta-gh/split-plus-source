@@ -229,8 +229,10 @@ def audit_report(report, used_ocr: bool = True) -> None:
             rescan.append(RescanItem(page, report.label_of(page), why))
         if len(items) > max(5, WIDESPREAD * n):
             widespread.append(f"{len(items)} {_KIND_NOTE[kind]}")
-        else:
-            needs.extend(NeedsYou(page, why) for page, why in items)
+        # a page cut off at an edge, blurred or faint is on the rescan list and
+        # nowhere else: Split+ cannot put it right and there is nothing to decide,
+        # so it is not a question (10 of his 13 were these, DEF 8 Dec 2026).
+        # Missing, doubled or out-of-order pages (above) still are.
     if widespread:
         report.notes.append("Scan problems on many pages: " + "; ".join(widespread)
                             + ". Every page is on the rescan list.")

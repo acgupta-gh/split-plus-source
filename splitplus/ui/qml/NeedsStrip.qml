@@ -69,6 +69,13 @@ Rectangle {
             onClicked: root.go(1)
         }
         Chip {
+            objectName: "stripSuggestions"
+            visible: app.suggestionCount > 0
+            text: "<b>" + app.suggestionCount + "</b> possible " + (app.modeLabel === "Chapters" ? "chapter" : "paper")
+                  + (app.suggestionCount === 1 ? "" : "s") + " to decide"
+            onClicked: root.go(1)
+        }
+        Chip {
             objectName: "stripPages"
             visible: app.pageDoubtCount > 0
             text: "<b>" + app.pageDoubtCount + "</b> " + (app.pageDoubtCount === 1 ? "page" : "pages") + " to look at"

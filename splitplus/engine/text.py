@@ -39,7 +39,10 @@ def lead_strip(s: str) -> str:
 
 
 def clean_title(s: str, limit: int = 90) -> str:
-    s = lead_strip(re.sub(r"\s+", " ", s)).strip(" .:-_|~")
+    s = re.sub(r"\s+", " ", s)
+    # a contents line's page range read into the next title ('20.1-20.32 Project Work')
+    s = re.sub(r"^\W*\d{1,2}\s?[.,]\s?\d{1,3}\s*[" + DASH + r"]\s*\d{1,2}\s?[.,]\s?\d{1,3}\s+(?=[A-Za-z])", "", s)
+    s = lead_strip(s).strip(" .:-_|~")
     return s[:limit]
 
 

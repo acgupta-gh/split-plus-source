@@ -482,6 +482,36 @@ Rectangle {
                     }
                 }
                 RibbonGroup {
+                    label: "Change"
+                    ColumnLayout {
+                        spacing: 1
+                        RibbonButton {
+                            objectName: "ribbonRename"
+                            glyph: ""; text: "Rename"; compact: ribbon.compact
+                            keyTip: "N"; shortcut: "F2"
+                            hint: "Type this chapter's name and number (they go into the file name)."
+                            enabled: app.selectedSection >= 0
+                            onClicked: app.requestRename()
+                        }
+                        RibbonButton {
+                            objectName: "ribbonJoinBefore"
+                            glyph: ""; text: "Join with the one before"; compact: ribbon.compact
+                            keyTip: "B"
+                            hint: "This is not a new chapter: its pages go to the end of the one before."
+                            enabled: app.canJoinBefore
+                            onClicked: app.mergeWithPrevious()
+                        }
+                        RibbonButton {
+                            objectName: "ribbonUndo"
+                            glyph: ""; text: "Undo"; compact: ribbon.compact
+                            keyTip: "Z"; shortcut: "Ctrl+Z"
+                            hint: app.undoText !== "" ? app.undoText + "." : "Nothing to undo yet."
+                            enabled: app.undoText !== ""
+                            onClicked: app.undoEdit()
+                        }
+                    }
+                }
+                RibbonGroup {
                     label: "Go to"
                     separator: false
                     ColumnLayout {

@@ -131,6 +131,7 @@ class Backend(QObject):
 
     stateChanged = Signal()
     selectedSectionChanged = Signal()
+    renameRequested = Signal()
     pageSelectionChanged = Signal()          # the page / fix / doubt the Pages tab acts on
     settingsChanged = Signal()
     updateChanged = Signal()
@@ -174,6 +175,7 @@ class Backend(QObject):
         self._batch_failed: list[str] = []
         self._batch_skipped: list[str] = []
         self._batch_running = False      # "Export all ready books" is under way (its summary is due)
+        self._undo: dict[int, list[tuple]] = {}    # per book uid: (sections, suggestions, sel, what) before each edit
         self._entries: list[BookEntry] = list(entries or [])
         self._demo = demo
         self._lib = library             # None: the real history, opened when first needed (not in demo)
@@ -356,6 +358,9 @@ class Backend(QObject):
         return rows
 
     def _refresh_plan(self) -> None:
+        ask = bool(self.settings.subsection_files)
+        for x in self._entries:           # part guesses are questions only when parts are files
+            x.ask_parts = ask
         e = self._entry()
         sections, needs, fixes, rescan = [], [], [], []
         if e and e.has_plan:
@@ -404,7 +409,7 @@ class Backend(QObject):
                               "why": g.why, "rangeText": f"p. {g.page}" if g.page else "page not found",
                               "actionText": "Make it a start" if g.page else "", "turn": 0})
             for si, s in enumerate(plan.sections):
-                if not s.included:
+                if not s.included or not e.ask_parts:
                     continue
                 for k, sub in enumerate(s.subsections):
                     if sub.certainty == Certainty.CHECK:
@@ -513,6 +518,7 @@ class Backend(QObject):
     sectionDoubtCount = _p(lambda s: s._entry().section_doubts() if s._entry() else 0, int)
     partDoubtCount = _p(lambda s: s._entry().part_doubts() if s._entry() else 0, int)
     pageDoubtCount = _p(lambda s: len(s._entry().page_doubts) if s._entry() and s._entry().has_plan else 0, int)
+    suggestionCount = _p(lambda s: s._entry().suggestion_count() if s._entry() else 0, int)
     fixCount = _p(lambda s: len(s._entry().plan.fixes) if s._entry() and s._entry().has_plan else 0, int)
     rescanCount = _p(lambda s: s._rescan.rowCount(), int)
     pageCount = _p(lambda s: s._entry().plan.page_count if s._entry() and s._entry().has_plan else 0, int)
@@ -766,6 +772,13 @@ class Backend(QObject):
     sectionPages = _sel_prop(lambda s: s._section().page_count if s._section() else 0, int)
 
     sectionIncluded = _sel_prop(lambda s: bool(s._section() and s._section().included), bool)
+    sectionNumber = _sel_prop(lambda s: str(s._section().number or "") if s._section() else "", str)
+    sectionIsChapter = _sel_prop(lambda s: bool(s._section() and s._section().kind == SectionKind.CHAPTER), bool)
+    canJoinBefore = _sel_prop(lambda s: s._sel > 0 and s._section() is not None
+                              and s._section().paired_with is None
+                              and s._entry().plan.sections[s._sel - 1].paired_with is None
+                              and _touch(s._entry().plan.sections[s._sel - 1], s._section()), bool)
+    undoText = _p(lambda s: s._undo_text(), str)
     canMerge = _sel_prop(lambda s: s._merge_blocker() == "", bool)
     canSplit = _sel_prop(lambda s: bool(s._section() and s._section().page_count > 1
                                         and s._section().paired_with is None), bool)
@@ -1223,6 +1236,7 @@ class Backend(QObject):
             self._refresh_plan()
             return
         e.plan = plan
+        self._undo.pop(e.uid, None)       # edits to the plan this one replaces cannot be undone into it
         if extra is None:
             extra = (corrections.starts_of(plan.sections), (copy.deepcopy(plan.sections), list(plan.suggestions)),
                      None)
@@ -1330,15 +1344,168 @@ class Backend(QObject):
         self._refresh_plan()
 
     # ---- plan editing --------------------------------------------------
+    # ---- his edits to the plan: each can be undone (Ctrl+Z) ------------
+    UNDO_DEPTH = 40
+
+    def _remember(self, what: str) -> None:
+        """Keep the plan as it is now, so the edit about to be made can be undone."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return
+        stack = self._undo.setdefault(e.uid, [])
+        stack.append((copy.deepcopy(e.plan.sections), copy.deepcopy(list(getattr(e.plan, "suggestions", []))),
+                      self._sel, what))
+        del stack[:-self.UNDO_DEPTH]
+
+    def _forget_last(self) -> None:
+        """The edit was refused: drop the copy taken for it."""
+        e = self._entry()
+        if e and self._undo.get(e.uid):
+            self._undo[e.uid].pop()
+
+    def _undo_text(self) -> str:
+        e = self._entry()
+        stack = self._undo.get(e.uid) if e else None
+        return f"Undo {stack[-1][3]}" if stack else ""
+
+    @Slot()
+    def undoEdit(self) -> None:
+        """Put the plan back as it was before his last edit."""
+        e = self._entry()
+        stack = self._undo.get(e.uid) if e else None
+        if not stack or e.uid == self._export_uid or not e.has_plan:
+            return
+        secs, sugg, sel, what = stack.pop()
+        e.plan.sections = secs
+        e.plan.suggestions = sugg
+        self._sel = sel if 0 <= sel < len(secs) else -1
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        self.message.emit(f"Undone: {what}.")
+
+    def _name_of(self, s: Section) -> str:
+        return s.title or (f"Chapter {s.number}" if s.number else "This section")
+
+    @Slot()
+    def requestRename(self) -> None:
+        """F2 / Rename: the name box of the open chapter takes the keys."""
+        if self._section() is not None:
+            self.renameRequested.emit()
+
     @Slot(int)
     def nudgeStart(self, delta: int) -> None:
-        self._nudge(True, delta)
+        self.moveStartTo(self._section().start_page + delta) if self._section() else None
 
     @Slot(int)
     def nudgeEnd(self, delta: int) -> None:
-        self._nudge(False, delta)
+        self.moveEndTo(self._section().end_page + delta) if self._section() else None
 
-    def _nudge(self, start: bool, delta: int) -> None:
+    @Slot(int)
+    def moveStartTo(self, page: int) -> None:
+        """The selected section starts on `page` (typed, or a page earlier/later);
+        the one before ends on the page before. Says what changed, or why not."""
+        e, s = self._entry(), self._section()
+        if not e or not s or e.uid == self._export_uid or page == s.start_page:
+            return
+        secs = e.plan.sections
+        prev = secs[self._sel - 1] if self._sel > 0 else None
+        if page > s.end_page:
+            self.message.emit(f"“{self._name_of(s)}” ends on page {s.end_page}, so it cannot start on page {page}. "
+                              f"To join it to the one before, use Join with the one before.")
+            return
+        if page < 1:
+            return
+        if prev is not None and _touch(prev, s) and page <= prev.start_page:
+            self.message.emit(f"Page {page} is where “{self._name_of(prev)}” starts (page {prev.start_page}) or before. "
+                              f"To make the two one file, use Join with the one before.")
+            return
+        self._remember(f"moving the start of “{self._name_of(s)}”")
+        if not self._nudge(True, page - s.start_page):
+            self._forget_last()
+            return
+        text = f"“{self._name_of(s)}” now starts on page {s.start_page}"
+        if prev is not None and _touch(prev, s):
+            text += f"; “{self._name_of(prev)}” ends on page {prev.end_page}"
+        self.message.emit(text + ". Ctrl+Z undoes it.")
+
+    @Slot(int)
+    def moveEndTo(self, page: int) -> None:
+        """The selected section ends on `page`; the one after starts on the page after."""
+        e, s = self._entry(), self._section()
+        if not e or not s or e.uid == self._export_uid or page == s.end_page:
+            return
+        secs = e.plan.sections
+        nxt = secs[self._sel + 1] if self._sel + 1 < len(secs) else None
+        if page < s.start_page:
+            self.message.emit(f"“{self._name_of(s)}” starts on page {s.start_page}, so it cannot end on page {page}.")
+            return
+        if page > e.plan.page_count:
+            self.message.emit(f"The book has {e.plan.page_count} pages.")
+            return
+        if nxt is not None and _touch(s, nxt) and page >= nxt.end_page:
+            self.message.emit(f"Page {page} is where “{self._name_of(nxt)}” ends (page {nxt.end_page}) or after. "
+                              f"To make the two one file, use Join with next.")
+            return
+        self._remember(f"moving the end of “{self._name_of(s)}”")
+        if not self._nudge(False, page - s.end_page):
+            self._forget_last()
+            return
+        text = f"“{self._name_of(s)}” now ends on page {s.end_page}"
+        if nxt is not None and _touch(s, nxt):
+            text += f"; “{self._name_of(nxt)}” starts on page {nxt.start_page}"
+        self.message.emit(text + ". Ctrl+Z undoes it.")
+
+    @Slot(str, str)
+    def renameSection(self, title: str, number: str) -> None:
+        """His name (and, for a chapter, its number) for the selected section.
+        The file names come from these."""
+        e, s = self._entry(), self._section()
+        if not e or not s or e.uid == self._export_uid:
+            return
+        title = re.sub(r"\s+", " ", title or "").strip()
+        number = (number or "").strip()
+        if len(re.sub(r"[^A-Za-z0-9]", "", title)) < 1:
+            self.message.emit("Type a name with at least one letter or number.")
+            self.selectedSectionChanged.emit()          # the box shows the old name again
+            return
+        if number and not re.fullmatch(r"\d{1,3}", number):
+            self.message.emit("The chapter number is a number from 1 to 999, or empty.")
+            self.selectedSectionChanged.emit()
+            return
+        title = title[:110]
+        if title == s.title and number == (s.number or ""):
+            return
+        self._remember(f"renaming “{self._name_of(s)}”")
+        s.title = title
+        if s.kind == SectionKind.CHAPTER:
+            s.number = number or None
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        self.message.emit(f"Renamed to “{title}”. Ctrl+Z undoes it.")
+
+    @Slot()
+    def mergeWithPrevious(self) -> None:
+        """Join the selected section to the one before it (its start was not a start)."""
+        e = self._entry()
+        if not e or self._sel <= 0 or e.uid == self._export_uid:
+            if e and self._sel == 0:
+                self.message.emit("This is the first section; there is nothing before it to join.")
+            return
+        keep = self._sel
+        self._sel -= 1
+        why = self._merge_blocker()
+        if why:
+            self._sel = keep
+            self.message.emit(why.replace("next section", "section before").replace("this one", "it"))
+            return
+        n = len(e.plan.sections)
+        self.mergeWithNext()
+        stack = self._undo.get(e.uid)
+        if len(e.plan.sections) < n and stack:     # Undo opens the chapter he was on, not the one before
+            secs, sugg, _, what = stack[-1]
+            stack[-1] = (secs, sugg, keep, what)
+
+    def _nudge(self, start: bool, delta: int) -> bool:
         """Move the selected section's first or last page by `delta`, moving the
         touching neighbour's edge with it so the sections still tile the book.
         A move that would empty the neighbour or leave the book is ignored.
@@ -1352,7 +1519,7 @@ class Backend(QObject):
         starting later, the last ending earlier) is refused, with the reason."""
         e, s = self._entry(), self._section()
         if not e or not s or e.uid == self._export_uid or not delta:
-            return
+            return False
         secs = e.plan.sections
         neighbour = None
         j = self._sel + (-1 if start else 1)
@@ -1361,38 +1528,39 @@ class Backend(QObject):
         if start:
             new = s.start_page + delta
             if not 1 <= new <= s.end_page:
-                return
+                return False
             if neighbour is not None and _touch(neighbour, s):
                 if new - 1 < neighbour.start_page:
-                    return
+                    return False
                 neighbour.end_page, neighbour.end_y = new - 1, 1.0
             elif delta > 0:          # nothing before would take the pages it lets go of
                 self.message.emit(PAGES_WOULD_BE_LOST)
-                return
+                return False
             elif neighbour is not None and new <= neighbour.end_page:
-                return
+                return False
             s.start_page, s.start_y = new, 0.0
             if neighbour is not None:
                 _rehome_parts(neighbour, s)
         else:
             new = s.end_page + delta
             if not s.start_page <= new <= e.plan.page_count:
-                return
+                return False
             if neighbour is not None and _touch(s, neighbour):
                 if new + 1 > neighbour.end_page:
-                    return
+                    return False
                 neighbour.start_page, neighbour.start_y = new + 1, 0.0
             elif delta < 0:          # nothing after would take the pages it lets go of
                 self.message.emit(PAGES_WOULD_BE_LOST)
-                return
+                return False
             elif neighbour is not None and new >= neighbour.start_page:
-                return
+                return False
             s.end_page, s.end_y = new, 1.0
             if neighbour is not None:
                 _rehome_parts(s, neighbour)
         s.source = "manual"
         self._refresh_plan()
         self.selectedSectionChanged.emit()
+        return True
 
     def _learned_text(self) -> str:
         e = self._entry()
@@ -1411,6 +1579,7 @@ class Backend(QObject):
         secs, sugg = e.engine_plan
         e.plan.sections, e.plan.suggestions = copy.deepcopy(secs), list(sugg)
         e.learned = None
+        self._undo.pop(e.uid, None)
         self._sel = -1
         if not e.parts_running:
             # the engine's copy was kept before the parts search: look for the parts again
@@ -1427,6 +1596,7 @@ class Backend(QObject):
     def markLooksRight(self) -> None:
         s = self._section()
         if s:
+            self._remember(f"“looks right” on “{self._name_of(s)}”")
             s.certainty, s.why = Certainty.SURE, ""
             self._refresh_plan()
             self.selectedSectionChanged.emit()
@@ -1436,6 +1606,7 @@ class Backend(QObject):
         """Leave the selected section out of the export, or put it back."""
         e, s = self._entry(), self._section()
         if s and e.uid != self._export_uid:
+            self._remember(f"{'leaving out' if s.included else 'putting back'} “{self._name_of(s)}”")
             s.included = not s.included
             self._refresh_plan()
             self.selectedSectionChanged.emit()
@@ -1472,6 +1643,8 @@ class Backend(QObject):
             return
         secs = e.plan.sections
         s, nxt = secs[self._sel], secs[self._sel + 1]
+        self._remember(f"joining “{self._name_of(s)}” and “{self._name_of(nxt)}”")
+        joined = f"“{self._name_of(s)}” and “{self._name_of(nxt)}” are now one file"
         # the joined file ends where the next one ended, part-way down a page included
         s.end_page, s.end_y = nxt.end_page, nxt.end_y
         s.subsections = s.subsections + nxt.subsections
@@ -1482,6 +1655,7 @@ class Backend(QObject):
         self._shift_pairs(secs, self._sel + 1, -1)
         self._refresh_plan()
         self.selectedSectionChanged.emit()
+        self.message.emit(f"{joined}, pages {s.start_page} to {s.end_page}. Ctrl+Z undoes it.")
 
     @Slot(int)
     def splitSectionAt(self, page: int) -> None:
@@ -1495,6 +1669,7 @@ class Backend(QObject):
         if not s.start_page < page <= s.end_page:
             self.message.emit(f"Pick a page from {s.start_page + 1} to {s.end_page}.")
             return
+        self._remember(f"splitting “{self._name_of(s)}”")
         # the second piece keeps the chapter's Part and its own end (a part-page cut
         # there included); the cut between the two pieces is a page break
         cut = (page, 0.0)
@@ -2211,6 +2386,7 @@ class Backend(QObject):
     def setSubsectionFiles(self, on: bool) -> None:
         self.settings.subsection_files = bool(on)
         self._save_settings()
+        self._refresh_plan()      # part guesses join or leave Needs you
 
     @Slot(bool)
     def setIndexFile(self, on: bool) -> None:

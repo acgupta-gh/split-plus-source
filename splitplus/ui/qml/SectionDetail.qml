@@ -7,6 +7,30 @@ import QtQuick.Layouts
 Panel {
     id: root
 
+    function resetName() {
+        titleField.text = app.sectionTitle
+        numberField.text = app.sectionNumber
+        titleField.cursorPosition = 0      // a long name shows its start, not its end
+    }
+    function saveName() {
+        if (app.selectedSection < 0)
+            return
+        if (titleField.text !== app.sectionTitle || numberField.text !== app.sectionNumber)
+            app.renameSection(titleField.text, numberField.text)
+        resetName()      // what the plan now holds (a refused name comes back as it was)
+    }
+    Component.onCompleted: resetName()
+    Connections {
+        target: app
+        function onSelectedSectionChanged() { root.resetName() }
+        function onRenameRequested() {
+            if (root.visible && app.selectedSection >= 0) {
+                titleField.forceActiveFocus()
+                titleField.selectAll()
+            }
+        }
+    }
+
     // nothing opened yet
     ColumnLayout {
         anchors.centerIn: parent
@@ -44,33 +68,100 @@ Panel {
         spacing: 10
         visible: app.selectedSection >= 0
 
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 2
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 0
-                Label {
+                spacing: 2
+                // the name, typed straight in: click it (or F2), type, Enter. Esc puts it back.
+                TextField {
+                    id: titleField
+                    objectName: "sectionTitleField"
                     Layout.fillWidth: true
-                    text: app.sectionTitle
                     font.family: Theme.displayFont
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
                     color: Theme.text
-                    elide: Text.ElideRight
+                    selectByMouse: true
+                    placeholderText: "Type its name"
+                    leftPadding: 4; rightPadding: 26; topPadding: 2; bottomPadding: 2
+                    background: Rectangle {
+                        radius: 4
+                        color: titleField.activeFocus ? Theme.field : (titleField.hovered ? Theme.hover : "transparent")
+                        border.color: titleField.activeFocus ? Theme.accent : (titleField.hovered ? Theme.line : "transparent")
+                        Icon {   // a pencil: this name can be changed
+                            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                            glyph: ""
+                            size: 13
+                            color: Theme.faint
+                            visible: !titleField.activeFocus
+                        }
+                    }
+                    ToolTip.visible: hovered && !activeFocus
+                    ToolTip.delay: 500
+                    ToolTip.text: "Click to rename (F2). Enter keeps the new name; Esc puts the old one back."
+                    onAccepted: { root.saveName(); focus = false }
+                    Keys.onEscapePressed: { root.resetName(); focus = false }
+                    onActiveFocusChanged: if (!activeFocus) root.saveName()
                 }
-                Label {
-                    text: app.sectionKindText + "  ·  " + app.sectionPages + " pages"
-                          + (app.sectionIncluded ? "" : "  ·  left out of the export")
-                    font.pixelSize: 13
-                    color: app.sectionIncluded ? Theme.subtext : Theme.check
+                RowLayout {
+                    spacing: 6
+                    Label {
+                        leftPadding: 4
+                        text: app.sectionIsChapter ? "Chapter" : app.sectionKindText
+                        font.pixelSize: 13
+                        color: Theme.subtext
+                    }
+                    TextField {   // the chapter's number: it goes into the file name
+                        id: numberField
+                        objectName: "sectionNumberField"
+                        visible: app.sectionIsChapter
+                        Layout.preferredWidth: 46
+                        horizontalAlignment: TextInput.AlignHCenter
+                        font.pixelSize: 13
+                        color: Theme.text
+                        selectByMouse: true
+                        placeholderText: "no."
+                        validator: RegularExpressionValidator { regularExpression: /\d{0,3}/ }
+                        topPadding: 1; bottomPadding: 1; leftPadding: 2; rightPadding: 2
+                        background: Rectangle {
+                            radius: 4
+                            color: numberField.activeFocus ? Theme.field : "transparent"
+                            border.color: numberField.activeFocus ? Theme.accent : Theme.line
+                        }
+                        ToolTip.visible: hovered && !activeFocus
+                        ToolTip.delay: 500
+                        ToolTip.text: "The chapter's number, used in the file name"
+                        onAccepted: { root.saveName(); focus = false }
+                        Keys.onEscapePressed: { root.resetName(); focus = false }
+                        onActiveFocusChanged: if (!activeFocus) root.saveName()
+                    }
+                    Label {
+                        text: "·  " + app.sectionPages + " pages"
+                              + (app.sectionIncluded ? "" : "  ·  left out of the export")
+                        font.pixelSize: 13
+                        color: app.sectionIncluded ? Theme.subtext : Theme.check
+                    }
+                    Item { Layout.fillWidth: true }
+                    ActionButton {
+                        objectName: "joinBeforeButton"
+                        flat: true
+                        visible: app.canJoinBefore
+                        glyph: ""
+                        text: "Join with the one before"
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: "This is not a new chapter: its pages go to the end of the one before."
+                        onClicked: app.mergeWithPrevious()
+                    }
+                    ActionButton {
+                        flat: true
+                        glyph: app.sectionIncluded ? "" : ""
+                        text: app.sectionIncluded ? "Leave out" : "Export it"
+                        onClicked: app.toggleIncluded()
+                    }
                 }
-            }
-            ActionButton {
-                flat: true
-                glyph: app.sectionIncluded ? "" : ""
-                text: app.sectionIncluded ? "Leave out" : "Export it"
-                onClicked: app.toggleIncluded()
             }
         }
 
@@ -110,22 +201,26 @@ Panel {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
-                caption: "First page"
+                caption: "Starts on page"
+                fieldName: "startPageField"
                 page: app.firstPage
                 bookKey: app.bookKey
                 onEarlier: app.nudgeStart(-1)
                 onLater: app.nudgeStart(1)
+                onMoveTo: function(p) { app.moveStartTo(p) }
             }
             Rectangle { Layout.fillHeight: true; width: 1; color: Theme.lineSoft }
             PageEdge {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
-                caption: "Last page"
+                caption: "Ends on page"
+                fieldName: "endPageField"
                 page: app.lastPage
                 bookKey: app.bookKey
                 onEarlier: app.nudgeEnd(-1)
                 onLater: app.nudgeEnd(1)
+                onMoveTo: function(p) { app.moveEndTo(p) }
             }
         }
     }

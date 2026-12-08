@@ -128,7 +128,11 @@ ItemDelegate {
                 }
             }
             Badge {
+                // only a doubt is marked: a column of green "sure" pills on every
+                // row was noise (his "screen too busy", 8 Dec 2026); the space stays
+                objectName: "rowBadge"
                 kind: root.certainty
+                opacity: root.certainty === "check" ? 1 : 0
                 Layout.rightMargin: 10
             }
         }

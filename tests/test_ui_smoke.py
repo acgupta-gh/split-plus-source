@@ -59,13 +59,16 @@ def test_needs_you_count_matches_check_sections(ui):
         if not entry.has_plan:
             continue
         expected = (sum(1 for s in entry.plan.sections if s.certainty == Certainty.CHECK)
-                    + len(entry.plan.doubtful_subsections()) + len(entry.page_doubts))
+                    + len(entry.page_doubts))          # guessed parts: asked only when parts are files
         assert backend.needsCount == expected
         assert win.findChild(QObject, "needsList").property("count") == expected
     backend.selectBook(0)
-    assert backend.needsCount == 5  # two unsure chapter starts, two doubtful parts, one doubtful page
+    assert backend.needsCount == 3  # two unsure chapter starts, one doubtful page (its 2 guessed parts: not asked)
     kinds = [r["kind"] for r in backend._needs.rows]
-    assert kinds == ["section", "section", "part", "part", "page"]
+    assert kinds == ["section", "section", "page"]
+    backend.setSubsectionFiles(True)
+    assert [r["kind"] for r in backend._needs.rows] == ["section", "section", "part", "part", "page"]
+    backend.setSubsectionFiles(False)
 
 
 def test_nudging_a_boundary_keeps_the_plan_valid(ui):
@@ -91,7 +94,7 @@ def test_undo_fix_and_looks_right(ui):
     assert backend.fixedCount == n
     backend.selectSection(6)
     backend.markLooksRight()
-    assert backend.needsCount == 4
+    assert backend.needsCount == 2
 
 
 # ---------------------------------------------------------------- ribbon and left panel
@@ -222,6 +225,7 @@ def test_rescan_list_shows_pages_printed_numbers_and_problems(ui, tmp_path):
 def test_a_doubtful_part_can_be_confirmed_or_dropped_from_needs_you(ui):
     _, backend, _ = ui
     backend.selectBook(0)
+    backend.setSubsectionFiles(True)          # parts as files of their own: guessed ones are asked
     n = backend.needsCount
     first = next(i for i, r in enumerate(backend._needs.rows) if r["kind"] == "part")
     backend.selectNeed(first)
@@ -235,6 +239,7 @@ def test_a_doubtful_part_can_be_confirmed_or_dropped_from_needs_you(ui):
     backend.dismissDoubtHere()                             # "Not a separate part"
     assert backend.needsCount == n - 2
     assert len(backend._entry().plan.sections[sec].subsections) == parts_before - 1
+    backend.setSubsectionFiles(False)
 
 
 def test_chapters_of_a_book_with_parts_sit_under_part_headers(ui):
@@ -269,3 +274,54 @@ def test_about_shows_agpl_notice_and_source_link(ui):
     QMetaObject.invokeMethod(dlg, "close")
     QTest.qWait(100)
     assert problems == []
+
+
+# ---------------------------------------------------------------- correcting (8 Dec 2026)
+
+def _shown(item, name):
+    """The VISIBLE item of that name (the plan and Needs you each have a detail panel)."""
+    if item.objectName() == name and item.isVisible():
+        return item
+    for c in item.childItems():
+        hit = _shown(c, name)
+        if hit is not None:
+            return hit
+    return None
+
+
+def test_rename_and_move_by_typing_in_the_detail_panel_and_ctrl_z(ui):
+    win, backend, problems = ui
+    backend.selectBook(0)
+    win.setProperty("view", 0)
+    backend.selectSection(3)
+    QTest.qWait(150)
+    title = _shown(win.contentItem(), "sectionTitleField")
+    number = _shown(win.contentItem(), "sectionNumberField")
+    start = _shown(win.contentItem(), "startPageField")
+    assert title is not None and number is not None and start is not None
+    old_title, old_start = backend.sectionTitle, backend.firstPage
+    assert title.property("text") == old_title and start.property("text") == str(old_start)
+
+    QTest.keyClick(win, Qt.Key.Key_F2)                       # F2: the name box takes the keys
+    QTest.qWait(50)
+    assert title.hasActiveFocus()
+    title.setProperty("text", "Journal Entries")
+    QTest.keyClick(win, Qt.Key.Key_Return)
+    QTest.qWait(50)
+    assert backend.sectionTitle == "Journal Entries" and backend._sections.rows[3]["title"] == "Journal Entries"
+    assert not title.hasActiveFocus()
+
+    start.forceActiveFocus()
+    start.setProperty("text", str(old_start - 1))
+    QTest.keyClick(win, Qt.Key.Key_Return)
+    QTest.qWait(50)
+    assert backend.firstPage == old_start - 1 and start.property("text") == str(old_start - 1)
+
+    assert win.findChild(QObject, "toast").property("visible")   # a notice is up: keys must still work
+    QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)   # undo the move
+    QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)   # undo the name
+    QTest.qWait(50)
+    assert backend.firstPage == old_start and backend.sectionTitle == old_title
+    assert title.property("text") == old_title and start.property("text") == str(old_start)
+    assert problems == []
+

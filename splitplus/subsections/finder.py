@@ -179,6 +179,9 @@ def _cut_above(pl: PageLines, ln: Line) -> float:
     return round((prev + ln.y0) / 2, 4)
 
 
+TOP_CUT = 0.2    # a doubtful part-page start above this is a whole-page start
+
+
 def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
     order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
     for prev, s in zip(order, order[1:]):
@@ -204,9 +207,14 @@ def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
         cut = _cut_above(pl, ln)
         if not 0.05 < cut < 0.95:
             continue
+        doubt = sc < 0.95 or len(body_above) < 3
+        if doubt and cut < TOP_CUT:
+            # two or three lines at the very top above a heading that may be the
+            # chapter's (a header, print showing through from the back): the
+            # chapter starts with the page and nothing is asked (DEF p141, 8 Dec 2026)
+            continue
         s.start_y = cut
         prev.end_page, prev.end_y = s.start_page, cut
-        doubt = sc < 0.95 or len(body_above) < 3
         what = f"starts part-way down page {s.start_page} (cut at {round(cut * 100)}% of the page)"
         if doubt:
             s.certainty = Certainty.CHECK

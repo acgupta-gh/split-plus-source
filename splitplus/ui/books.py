@@ -51,6 +51,10 @@ class BookEntry:
     learned: object = None             # library.learned.Learned applied to this plan, or None
     learned_seen: bool = False         # he has had this book in front of him since it was applied
     join: object = None                # library.joinparts.JoinedBook: a book joined from part files
+    # a part (MCQs, exercises...) whose start is a guess is a question only when
+    # parts become files of their own; as bookmarks inside the chapter a wrong
+    # guess costs nothing, and 59 such questions buried his 1 real one (8 Dec 2026)
+    ask_parts: bool = False
 
     @property
     def has_plan(self) -> bool:
@@ -65,7 +69,7 @@ class BookEntry:
 
     def part_doubts(self) -> int:
         """Sub-sections (MCQs, exercises...) whose start is a guess."""
-        return len(self.plan.doubtful_subsections()) if self.has_plan else 0
+        return len(self.plan.doubtful_subsections()) if self.has_plan and self.ask_parts else 0
 
     def plan_problems(self) -> list[str]:
         """What in the plan itself blocks export (pages in no section, an overlap); each is in Needs you."""

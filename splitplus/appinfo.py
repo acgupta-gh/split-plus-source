@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Split+"
 PUBLISHER = "AC GUPTA"
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 # Split+ uses PyMuPDF (AGPL-3.0), so Split+ itself is AGPL-3.0 and its source is public
 # (a clean copy per version, made by tools/source_release.py). The About box and
 # THIRD-PARTY-LICENCES.txt show this link; the installer copies LICENSE.txt beside the exe.

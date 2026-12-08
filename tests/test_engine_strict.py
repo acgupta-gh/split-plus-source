@@ -259,13 +259,15 @@ def _inner_parts_book(path) -> int:
     return first
 
 
-def test_a_part_listed_inside_a_chapter_is_offered_not_split(tmp_path):
+def test_a_part_listed_inside_a_chapter_is_not_split_nor_asked(tmp_path):
     """'Questions with Answers' listed under each chapter (inside its pages)
-    is not a start, but it is offered as a suggestion on its page."""
+    is not a start. Its page is printed c.5 of a chapter whose c.1 is a start,
+    so it is a part of that chapter (the part search makes it a bookmark), and
+    since 8 Dec 2026 it is no longer offered as a possible chapter either."""
     pdf = tmp_path / "inner.pdf"
     first = _inner_parts_book(pdf)
     plan = analyze(pdf)
     assert_tiles(plan)
     assert first not in {s.start_page for s in plan.sections}
     offered = {g.page for g in plan.suggestions if "questionswithanswers" in g.title.lower().replace(" ", "")}
-    assert first in offered, plan.suggestions
+    assert first not in offered, plan.suggestions

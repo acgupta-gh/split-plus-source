@@ -4,6 +4,26 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.3.0] - 2026-12-08
+
+- **Cleaner chapter names.** Where the contents page is badly scanned, the
+  name now comes from the chapter's own first page, so names like
+  "Special Purpos~ Books I-Cash Bciok" or "0 Accounting Equation" come out
+  right. Words run together ("RecordingofTransactions") are split, and a
+  number in front of a name ("Chapter-3:", "1.") goes into the chapter number.
+- **No false chapter inside a chapter.** A heading on a page that the book
+  itself numbers as part of a chapter (page 20.4 of chapter 20) is no longer
+  made a new chapter.
+- **Far fewer questions.** Guessed parts (MCQs, exercises) are asked about
+  only when you save parts as files of their own; bad-scan notes are on the
+  Rescan list only. On a 780-page book, Needs you went from 78 to 3.
+- **Easier correcting.** In the chapter panel you can type the name (or
+  press F2), the chapter number, and the first and last page; "1 page
+  earlier / later" and "Join with the one before" are next to them. Every
+  change says what it did, and Ctrl+Z (Chapters > Undo) takes it back.
+- The Needs you bar now has a button for possible chapters to decide.
+- Fixed: for a few seconds after each notice, keyboard shortcuts did nothing.
+
 ## [2.2.1] - 2026-12-08
 
 - **Split+ is free software.** It is released under the GNU Affero General

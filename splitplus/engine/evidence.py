@@ -74,6 +74,7 @@ class Book:
     contents_pages: set[int] = field(default_factory=set)
     folios: list[tuple[str, int, int]] = field(default_factory=list)      # (series, printed, pdf)
     dotted: dict[int, int] = field(default_factory=dict)                   # chapter c -> pdf page of c.1
+    dotted_pages: dict[int, tuple[int, int]] = field(default_factory=dict)  # pdf page -> its printed (c, k) of "c.k"
     running: dict[int, set[int]] = field(default_factory=dict)             # page -> running-key ids
     bookwide: set[int] = field(default_factory=set)
     entries: list[dict] = field(default_factory=list)                      # contents entries
@@ -158,6 +159,7 @@ def folio_pass(book: Book) -> None:
                     c, k = int(m.group(1)), int(m.group(2))
                     if 1 <= c <= 40 and 1 <= k <= 150:
                         votes[c][p.no - (k - 1)] += 1
+                        book.dotted_pages.setdefault(p.no, (c, k))
                         found = True
                     continue
                 m = RE_F_SERIES.match(piece)

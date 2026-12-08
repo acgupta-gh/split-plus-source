@@ -288,7 +288,9 @@ def test_bad_scans_flagged_and_clean_pages_left_alone(bad_book, ocr):
     assert "large black area" in why.get(15, ""), why
     assert "shadow covers the left edge" in why.get(18, ""), why
     assert set(why) == set(defects), why                     # no false alarms
-    assert {n.page for n in r.needs_you} >= set(defects)
+    # a bad scan is on the rescan list only: Split+ cannot mend it and there is nothing to decide
+    # (8 Dec 2026); a defect page may still be asked about for something else (which way to turn it)
+    assert not [n for n in r.needs_you if n.page in why and why[n.page] in n.why], r.needs_you
 
 
 def test_whole_book_slightly_soft_is_not_flagged(tmp_path):
