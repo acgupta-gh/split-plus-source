@@ -1,0 +1,227 @@
+"""The split history: %LOCALAPPDATA%\\SplitPlus\\library.json.
+
+One entry per finished split: fingerprint, content signature, source path,
+output folder, date, number of files, app version. Writes go to a temp file
+in the same folder and are then renamed over the old one (the previous good
+copy is kept as library.json.bak). A damaged file is never fatal: it is kept
+aside as library.json.corrupt-<time>, the .bak is used if it is good,
+otherwise the history starts empty; either way it is logged.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from .. import appinfo
+from ..log import get_logger
+from .identity import Signature, identify, same_content
+
+log = get_logger(__name__)
+
+FILE_NAME = "library.json"
+SCHEMA = 1
+MAX_ENTRIES = 5000
+
+
+@dataclass
+class SplitRecord:
+    fingerprint: str
+    source_path: str
+    output_folder: str
+    date: str                       # ISO local time, "2026-12-03T14:05:00"
+    files: int
+    app_version: str = appinfo.VERSION
+    signature: dict | None = None   # Signature.to_dict()
+
+    @property
+    def when(self) -> datetime:
+        try:
+            return datetime.fromisoformat(self.date)
+        except ValueError:
+            return datetime.min
+
+    @property
+    def date_words(self) -> str:
+        """'3 Dec 2026'."""
+        d = self.when
+        return f"{d.day} {d:%b %Y}" if d != datetime.min else "an earlier date"
+
+    def sig(self) -> Signature | None:
+        return Signature.from_dict(self.signature)
+
+
+@dataclass
+class Library:
+    path: Path
+    records: list[SplitRecord] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    # ------------------------------------------------------------ load / save
+
+    @classmethod
+    def open(cls, path: str | Path | None = None) -> "Library":
+        lib = cls(Path(path) if path else appinfo.data_dir() / FILE_NAME)
+        lib.records = lib._load()
+        return lib
+
+    def _read(self, p: Path) -> list[SplitRecord]:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("splits"), list):
+            raise ValueError("not a Split+ library file")
+        out = []
+        for d in data["splits"]:
+            out.append(SplitRecord(
+                fingerprint=str(d["fingerprint"]), source_path=str(d.get("source_path", "")),
+                output_folder=str(d.get("output_folder", "")), date=str(d.get("date", "")),
+                files=int(d.get("files", 0)), app_version=str(d.get("app_version", "")),
+                signature=d.get("signature") if isinstance(d.get("signature"), dict) else None))
+        return out
+
+    def _load(self) -> list[SplitRecord]:
+        if not self.path.exists():
+            return []
+        try:
+            return self._read(self.path)
+        except Exception as e:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            kept = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
+            try:
+                os.replace(self.path, kept)
+            except OSError:
+                kept = None
+            bak = self.path.with_name(self.path.name + ".bak")
+            records: list[SplitRecord] = []
+            used_bak = False
+            if bak.exists():
+                try:
+                    records, used_bak = self._read(bak), True
+                except Exception:
+                    records = []
+            log.warning("library file was damaged; kept aside and started %s"
+                        % ("from the backup" if used_bak else "fresh"),
+                        extra={"path": str(self.path), "kept_as": str(kept) if kept else "",
+                               "error": repr(e), "records_recovered": len(records)})
+            return records
+
+    def save(self) -> None:
+        with self._lock:
+            self._save_locked()
+
+    def _save_locked(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"schema": SCHEMA, "app_version": appinfo.VERSION,
+                "splits": [asdict(r) for r in self.records[-MAX_ENTRIES:]]}
+        tmp = self.path.with_name(f"~{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            if self.path.exists():
+                try:
+                    bak = self.path.with_name(self.path.name + ".bak")
+                    self._read(self.path)          # only a GOOD file becomes the backup
+                    _replace(self.path, bak, copy=True)
+                except Exception:
+                    pass
+            _replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    # ------------------------------------------------------------ record / find
+
+    def record_split(self, source_pdf: str | Path, output_folder: str | Path, files: int,
+                     fingerprint: str = "", signature: Signature | None = None,
+                     identify_from: str | Path | None = None) -> SplitRecord:
+        """Call after a split finishes. Missing fingerprint / signature are
+        worked out from the source (it was just read, so it is local), or from
+        `identify_from` when the recorded source is not the file that was read
+        (a book joined from parts: recorded beside its parts, read from Split+'s
+        working copy)."""
+        if not fingerprint or signature is None:
+            ident = identify(identify_from or source_pdf)
+            fingerprint = fingerprint or ident.fingerprint
+            if signature is None:
+                signature = ident.signature()
+        rec = SplitRecord(
+            fingerprint=fingerprint, source_path=str(source_pdf), output_folder=str(output_folder),
+            date=datetime.now().replace(microsecond=0).isoformat(), files=int(files),
+            signature=signature.to_dict() if signature else None)
+        with self._lock:
+            self.records.append(rec)
+            self._save_locked()
+        log.info("split recorded", extra={"source": str(source_pdf), "files": files})
+        return rec
+
+    def forget(self, record: SplitRecord) -> bool:
+        """Take one split off the list (his "Remove from history"). Only the
+        list entry goes: the chapter files and the book are never touched. A
+        book whose every entry is gone is no longer recognised as split."""
+        with self._lock:
+            for i, r in enumerate(self.records):
+                if r is record or r == record:
+                    del self.records[i]
+                    try:
+                        self._save_locked()
+                    except Exception:
+                        self.records.insert(i, r)   # not saved: keep the list as it is on disk
+                        raise
+                    log.info("split forgotten", extra={"source": r.source_path, "date": r.date})
+                    return True
+        return False
+
+    def find_fingerprint(self, fingerprint: str) -> SplitRecord | None:
+        """The latest split of a file with this fingerprint."""
+        hits = [r for r in self.records if r.fingerprint == fingerprint]
+        return max(hits, key=lambda r: r.date) if hits else None
+
+    def find_similar(self, signature: Signature | None) -> SplitRecord | None:
+        if signature is None:
+            return None
+        hits = [r for r in self.records if same_content(signature, r.sig())]
+        return max(hits, key=lambda r: r.date) if hits else None
+
+    def page_counts(self) -> set[int]:
+        out = set()
+        for r in self.records:
+            if r.signature and isinstance(r.signature.get("pages"), int):
+                out.add(r.signature["pages"])
+        return out
+
+
+def _replace(src: Path, dst: Path, copy: bool = False) -> None:
+    """os.replace with a few retries (a virus scanner can hold the file)."""
+    import shutil
+    for attempt in range(5):
+        try:
+            if copy:
+                shutil.copyfile(src, dst)
+            else:
+                os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
+_default: Library | None = None
+_default_lock = threading.Lock()
+
+
+def default_library() -> Library:
+    global _default
+    with _default_lock:
+        if _default is None:
+            _default = Library.open()
+        return _default

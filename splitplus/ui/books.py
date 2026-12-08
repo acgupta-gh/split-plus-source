@@ -1,0 +1,83 @@
+"""One row of the books list: the plan plus where its background work is."""
+from __future__ import annotations
+
+import itertools
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+
+from splitplus.models import BookPlan, Certainty
+
+_ids = itertools.count(1)
+
+
+class BookState(str, Enum):
+    QUEUED = "queued"          # waiting for another book's analysis to finish
+    ANALYSING = "analysing"    # finding the chapters
+    READY = "ready"            # plan shown (page checks may still be running)
+    CANCELLED = "cancelled"    # he stopped the analysis; "Analyse again" offered
+    FAILED = "failed"          # could not read the file; message says why
+    HELD = "held"              # looks like a duplicate: waits for "Add anyway" or "Skip"
+
+
+@dataclass
+class BookEntry:
+    """A book in the list. `plan` is what the screen shows and edits."""
+
+    name: str
+    plan: BookPlan
+    progress: float = 1.0          # analysis progress 0..1
+    stage: str = ""                # what the analysis is doing right now
+    state: BookState = BookState.READY
+    error: str = ""
+    quality_running: bool = False
+    quality_progress: float = 0.0
+    quality_done: bool = False
+    page_doubts: list = field(default_factory=list)   # quality NeedsYou items still open
+    report: object = None          # the page checks' QualityReport (rescan list, printed page numbers)
+    parts_running: bool = False    # the sub-sections are being looked for
+    parts_done: bool = False
+    uid: int = field(default_factory=lambda: next(_ids))
+    analyse_cancel: threading.Event = field(default_factory=threading.Event)
+    quality_cancel: threading.Event = field(default_factory=threading.Event)
+    generation: int = 0            # bumps on Re-analyse: late results from an old run are ignored
+    duplicate: object = None       # library.DuplicateInfo while HELD (or noted after "Add anyway")
+    check_duplicates: bool = True  # False when he already chose it (folder scan, "Add anyway")
+    exported_to: str = ""          # the folder of the last finished export this session
+    engine_starts: list = field(default_factory=list)          # corrections.Start, as the engine proposed
+    suggestions_taken: list = field(default_factory=list)      # pages of suggestions he made starts
+    suggestions_dismissed: list = field(default_factory=list)  # pages he said are not starts
+    engine_plan: tuple | None = None   # (sections, suggestions) as the engine made them: Undo learned
+    learned: object = None             # library.learned.Learned applied to this plan, or None
+    learned_seen: bool = False         # he has had this book in front of him since it was applied
+    join: object = None                # library.joinparts.JoinedBook: a book joined from part files
+
+    @property
+    def has_plan(self) -> bool:
+        return self.state == BookState.READY
+
+    @property
+    def running(self) -> bool:
+        return self.state in (BookState.QUEUED, BookState.ANALYSING) or self.quality_running
+
+    def section_doubts(self) -> int:
+        return len(self.plan.needs_you()) if self.has_plan else 0
+
+    def part_doubts(self) -> int:
+        """Sub-sections (MCQs, exercises...) whose start is a guess."""
+        return len(self.plan.doubtful_subsections()) if self.has_plan else 0
+
+    def plan_problems(self) -> list[str]:
+        """What in the plan itself blocks export (pages in no section, an overlap); each is in Needs you."""
+        return self.plan.check() if self.has_plan else []
+
+    def suggestion_count(self) -> int:
+        """Contents entries / bookmarks the engine could not place: possible starts he decides on."""
+        return len(getattr(self.plan, "suggestions", [])) if self.has_plan else 0
+
+    def needs_count(self) -> int:
+        return (len(self.plan_problems()) + self.section_doubts() + self.part_doubts()
+                + self.suggestion_count() + (len(self.page_doubts) if self.has_plan else 0))
+
+    def check_sections(self) -> list:
+        return [s for s in self.plan.sections if s.included and s.certainty == Certainty.CHECK]

@@ -1,0 +1,582 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+
+// The window: the left panel (places and books), the ribbon over the page,
+// and the page for the place in front. Every decision is in `app`; this file
+// only lays things out, opens dialogs and maps keys to commands.
+ApplicationWindow {
+    id: win
+    objectName: "mainWindow"
+    width: 1366
+    height: 768
+    minimumWidth: 1100
+    minimumHeight: 640
+    visible: true
+    title: app.hasBook ? app.bookShort + "  —  Split+ by AC GUPTA" : "Split+ by AC GUPTA"
+    color: Theme.bg
+    palette.window: Theme.bg
+    palette.windowText: Theme.text
+    palette.text: Theme.text
+    palette.buttonText: Theme.text
+    palette.base: Theme.field
+    palette.highlight: Theme.accent
+
+    // 0 chapters, 1 needs you, 2 fixed for you, 3 rescan list, 4 history, 5 by chapter (across books)
+    property int view: 0
+    property bool closeConfirmed: false
+    // Start-up speed (7 Dec 2026): the places other than Chapters, the review, and the
+    // big dialogs are built only after the window's first frame (in the background), or
+    // at once when one is needed first. `built` is set by app.py after that frame;
+    // buildNow() builds everything immediately (tests, screenshots).
+    property bool built: false
+    readonly property bool allBuilt: needsPlace.status === Loader.Ready && fixedPlace.status === Loader.Ready
+                                     && rescanPlace.status === Loader.Ready && historyPlace.status === Loader.Ready
+                                     && chaptersPlace.status === Loader.Ready && reviewLoader.status === Loader.Ready
+                                     && folderScanLoader.status === Loader.Ready && joinLoader.status === Loader.Ready
+                                     && shortcutsLoader.status === Loader.Ready
+    function buildNow() {
+        built = true
+        const all = [needsPlace, fixedPlace, rescanPlace, historyPlace, chaptersPlace, reviewLoader,
+                     folderScanLoader, joinLoader, shortcutsLoader]
+        for (let i = 0; i < all.length; i++) all[i].want = true
+    }
+    function shown(loader) { return loader.item !== null && loader.item.visible }
+    readonly property bool dialogOpen: shown(folderScanLoader) || confirmDialog.visible || resultDialog.visible
+                                       || errorDialog.visible || closeDialog.visible || splitDialog.visible
+                                       || sourceDialog.visible || shown(shortcutsLoader) || aboutDialog.visible
+                                       || chaptersResultDialog.visible || shown(joinLoader)
+    readonly property bool keysOn: !dialogOpen
+    // the built item of a lazy loader, built now if it was not yet
+    function need(loader) { loader.want = true; return loader.item }
+    function openFolderScan() { const d = need(folderScanLoader); if (!d.visible) d.open() }
+    function openShortcutsDialog() { need(shortcutsLoader).open() }
+
+    Binding { target: Theme; property: "dark"; value: app.darkLook }
+
+    function addBooks() { fileDialog.open() }
+    function addFolder() { addFolderDialog.open() }
+    function joinParts() { joinFileDialog.open() }
+    function go(v) {
+        if (v < 0) { nextToCheck(); return }
+        view = v
+        if (v === 5) app.byChapter.refresh()
+        if (v === 1 && app.needsCount > 0 && app.selectedNeed < 0) app.selectNeed(0)
+        if (v === 2 && app.fixCount > 0 && app.selectedFix < 0) app.selectFix(0)
+    }
+    function nextToCheck() {
+        if (app.needsCount === 0) {
+            showToast(app.hasPlan ? "Nothing needs you in this book." : "Nothing to check yet.")
+            return
+        }
+        view = 1
+        app.selectNeed(app.selectedNeed < 0 ? 0 : (app.selectedNeed + 1) % app.needsCount)
+    }
+    function showToast(text) { toast.text = text; toast.open(); toastTimer.restart() }
+    // for screenshots and tests
+    function showTab(i) { ribbon.current = i }
+    function openSettings() { ribbon.current = 3 }
+    function openShortcuts() { openShortcutsDialog() }
+
+    onClosing: function(close) {
+        if (app.exporting && !closeConfirmed) {
+            close.accepted = false
+            closeDialog.open()
+            return
+        }
+        // remember where the window was, how big, and the place open (his pick, 7 Dec 2026).
+        // A maximised window saves the last size it had while NOT maximised (kept as it
+        // moves), so un-maximising next time gives the size he last chose.
+        const maxed = win.visibility === Window.Maximized
+        if (win.normW > 0)
+            app.saveWindowState(win.normX, win.normY, win.normW, win.normH, maxed, win.view)
+        else
+            app.saveWindowState(win.x, win.y, win.width, win.height, maxed, win.view)
+    }
+
+    // the last place and size while the window was neither maximised nor minimised
+    property int normX: 0
+    property int normY: 0
+    property int normW: 0
+    property int normH: 0
+    function keepNormal() {
+        if (win.visibility === Window.Windowed && win.width > 0) {
+            normX = win.x; normY = win.y; normW = win.width; normH = win.height
+        }
+    }
+    onXChanged: keepNormal()
+    onYChanged: keepNormal()
+    onWidthChanged: keepNormal()
+    onHeightChanged: keepNormal()
+
+    // put the window back where it was: on the screen it was on if that screen is still
+    // there, never larger than that screen (or the first one), else centred on the first
+    function restorePlace() {
+        const p = app.windowPlace
+        if (p.length === 5) {
+            const screens = Qt.application.screens
+            const cx = p[0] + p[2] / 2, cy = p[1] + 40
+            let home = null
+            for (let i = 0; i < screens.length; i++) {
+                const s = screens[i]
+                if (cx >= s.virtualX && cx < s.virtualX + s.width && cy >= s.virtualY && cy < s.virtualY + s.height)
+                    home = s
+            }
+            const scr = home !== null ? home : (screens.length > 0 ? screens[0] : null)
+            const maxW = scr !== null ? scr.width : p[2]
+            const maxH = scr !== null ? scr.height - 40 : p[3]      // leave room for the taskbar
+            win.width = Math.max(Math.min(win.minimumWidth, maxW), Math.min(p[2], maxW))
+            win.height = Math.max(Math.min(win.minimumHeight, maxH), Math.min(p[3], maxH))
+            if (home !== null) {
+                win.x = Math.min(Math.max(p[0], scr.virtualX), scr.virtualX + scr.width - win.width)
+                win.y = Math.min(Math.max(p[1], scr.virtualY), scr.virtualY + maxH - win.height)
+            } else if (scr !== null) {
+                win.x = scr.virtualX + Math.max(0, (scr.width - win.width) / 2)
+                win.y = scr.virtualY + Math.max(0, (maxH - win.height) / 2)
+            }
+            keepNormal()
+            if (p[4]) win.visibility = Window.Maximized
+        }
+        if (app.lastView > 0) win.go(app.lastView)
+    }
+    Component.onCompleted: restorePlace()
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Sidebar {
+            id: sidebar
+            Layout.fillHeight: true
+            view: win.view
+            folded: app.sidebarFolded
+            onNavigate: function(v) { win.go(v) }
+            onAddBooks: win.addBooks()
+            onAddFolder: win.addFolder()
+            onToggleFold: app.setSidebarFolded(!app.sidebarFolded)
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Ribbon {
+                id: ribbon
+                Layout.fillWidth: true
+                Layout.preferredHeight: implicitHeight
+                compact: width < 1000
+                onAddBooks: win.addBooks()
+                onAddFolder: win.addFolder()
+                onJoinParts: win.joinParts()
+                onChooseOutputFolder: folderDialog.open()
+                onSplitAsk: {
+                    splitSpin.value = Math.min(app.lastPage, app.firstPage + Math.max(1, Math.floor(app.sectionPages / 2)))
+                    splitDialog.open()
+                }
+                onUpdateSourceAsk: { sourceField.text = app.updateFeed; sourceDialog.open() }
+                onShowShortcuts: win.openShortcutsDialog()
+                onShowAbout: aboutDialog.open()
+                onShowView: function(v) { win.go(v) }
+            }
+
+            StackLayout {
+                id: pages
+                objectName: "pages"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: 16
+                Layout.topMargin: 14
+                currentIndex: win.view
+
+                PlanView {
+                    onGo: function(v) { win.go(v) }
+                    onAddBooks: win.addBooks()
+                    onAddFolder: win.addFolder()
+                }
+                LazyPlace { id: needsPlace; place: 1; sourceComponent: Component { NeedsView {} } }
+                LazyPlace { id: fixedPlace; place: 2; sourceComponent: Component { FixedView {} } }
+                LazyPlace { id: rescanPlace; place: 3; sourceComponent: Component { RescanView {} } }
+                LazyPlace { id: historyPlace; place: 4; sourceComponent: Component { HistoryView { onGoTo: function(v) { win.go(v) } } } }
+                LazyPlace {
+                    id: chaptersPlace
+                    place: 5
+                    sourceComponent: Component {
+                        ChaptersView {
+                            onChooseRoot: chapterRootDialog.open()
+                            onAddSplitFolder: splitFolderDialog.open()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A part of the window built after the first frame (see `built`), in the background;
+    // at once (not in the background) when `want` is set or its place is in front.
+    component Lazy: Loader {
+        property bool want: false
+        property bool needed: want
+        active: win.built || needed
+        asynchronous: !needed
+    }
+    component LazyPlace: Lazy {
+        property int place: 0
+        needed: want || win.view === place
+    }
+
+    // ---- keys (the ribbon names each in its tooltip) ------------------------
+    component Key: Shortcut {
+        context: Qt.WindowShortcut
+        enabled: win.keysOn
+    }
+    Key { sequence: "Ctrl+O"; onActivated: win.addBooks() }
+    Key { sequence: "Ctrl+Shift+O"; onActivated: win.addFolder() }
+    Key { sequence: "Ctrl+E"; onActivated: app.requestExport() }
+    Key { sequence: "F5"; onActivated: app.reanalyse() }
+    Key { sequence: "Shift+F5"; onActivated: app.cancelAnalysis() }
+    Key { sequence: "Ctrl+W"; onActivated: app.removeSelectedBook() }
+    Key { sequence: "F8"; onActivated: win.nextToCheck() }
+    Key { sequence: "F9"; onActivated: app.startReview() }
+    Key { sequence: "Ctrl+1"; onActivated: win.go(0) }
+    Key { sequence: "Ctrl+2"; onActivated: win.go(1) }
+    Key { sequence: "Ctrl+3"; onActivated: win.go(2) }
+    Key { sequence: "Ctrl+4"; onActivated: win.go(3) }
+    Key { sequence: "Ctrl+5"; onActivated: win.go(4) }
+    Key { sequence: "Ctrl+6"; onActivated: win.go(5) }
+    Key { sequence: "Ctrl+Left"; onActivated: app.nudgeStart(-1) }
+    Key { sequence: "Ctrl+Right"; onActivated: app.nudgeStart(1) }
+    Key { sequence: "Ctrl+Shift+Left"; onActivated: app.nudgeEnd(-1) }
+    Key { sequence: "Ctrl+Shift+Right"; onActivated: app.nudgeEnd(1) }
+    Key { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: app.markLooksRight() }
+    Key { sequence: "Ctrl+J"; onActivated: app.mergeWithNext() }
+    Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
+    Key { sequence: "Ctrl+Up"; onActivated: app.selectSectionOffset(-1) }
+    Key { sequence: "Ctrl+Down"; onActivated: app.selectSectionOffset(1) }
+    Key { sequence: "Alt+Up"; onActivated: app.selectEntryOffset(-1) }
+    Key { sequence: "Alt+Down"; onActivated: app.selectEntryOffset(1) }
+    Key { sequence: "Ctrl+R"; onActivated: app.turnPage(90) }
+    Key { sequence: "Ctrl+Shift+R"; onActivated: app.turnPage(270) }
+    Key { sequence: "Ctrl+F1"; onActivated: app.setRibbonCollapsed(!app.ribbonCollapsed) }
+    Key { sequence: "Ctrl+B"; onActivated: app.setSidebarFolded(!app.sidebarFolded) }
+    Key { sequence: "F6"; onActivated: app.setPagePanelOpen(!app.pagePanelOpen) }
+    Key { sequence: "Ctrl+Shift+L"; onActivated: app.setDarkLook(!app.darkLook) }
+    Key { sequence: "F1"; onActivated: win.openShortcutsDialog() }
+
+    // ---- drag PDFs anywhere onto the window -----------------------------------
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: function(d) {
+            if (d.hasUrls) { app.addUrls(d.urls); d.acceptProposedAction() }
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: drop.containsDrag
+            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
+            border.color: Theme.accent
+            border.width: 3
+            Label {
+                anchors.centerIn: parent
+                text: "Drop to add these books"
+                font.family: Theme.displayFont
+                font.pixelSize: 24
+                font.weight: Font.DemiBold
+                color: Theme.accent
+            }
+        }
+    }
+
+    // ---- dialogs -----------------------------------------------------------
+    FileDialog {
+        id: fileDialog
+        title: "Add PDF books"
+        currentFolder: app.lastAddFolder
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["PDF books (*.pdf)"]
+        onAccepted: app.addUrls(selectedFiles)
+    }
+    FolderDialog {
+        id: addFolderDialog
+        title: "Add every PDF book in a folder"
+        currentFolder: app.lastAddFolder
+        onAccepted: app.scanFolder(selectedFolder)
+    }
+    FolderDialog {
+        id: folderDialog
+        property bool thenExport: false
+        title: "Where should the PDFs be saved?"
+        onAccepted: {
+            app.setOutputFolder(selectedFolder)
+            if (thenExport) app.requestExport()
+            thenExport = false
+        }
+        onRejected: thenExport = false
+    }
+
+    FolderDialog {
+        id: chapterRootDialog
+        title: "Where should the chapter folders go?"
+        currentFolder: app.byChapter.root !== "" ? "file:///" + app.byChapter.root : app.lastAddFolder
+        onAccepted: app.byChapter.setRoot(selectedFolder)
+        onRejected: app.byChapter.cancelRootChoice()
+    }
+    FolderDialog {
+        id: splitFolderDialog
+        title: "A split book's folder (the one with its chapter files)"
+        currentFolder: app.lastAddFolder
+        onAccepted: app.byChapter.addFolder(selectedFolder)
+    }
+    AskDialog {
+        id: chaptersResultDialog
+        objectName: "chaptersResultDialog"
+        property string folder: ""
+        title: "By chapter"
+        acceptText: folder !== "" ? "Open folder" : ""
+        rejectText: "Close"
+        onAccepted: app.byChapter.openFolder(folder)
+    }
+
+    Lazy { id: folderScanLoader; sourceComponent: Component { FolderScanDialog {} } }
+    FileDialog {
+        id: joinFileDialog
+        title: "Pick the parts of one book"
+        currentFolder: app.lastAddFolder
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["PDF parts (*.pdf)"]
+        onAccepted: app.joinParts.open(selectedFiles)
+    }
+    Lazy { id: joinLoader; sourceComponent: Component { JoinDialog {} } }
+    Connections {   // the dialog opens itself on ready(); if it was not built yet, build and open it
+        target: app.joinParts
+        function onReady() {
+            if (joinLoader.item === null) { const d = win.need(joinLoader); if (!d.visible) d.open() }
+        }
+    }
+
+    Lazy {
+        id: reviewLoader
+        anchors.fill: parent
+        z: 50
+        needed: want || app.reviewing
+        sourceComponent: Component { ReviewView {} }
+        onLoaded: if (app.reviewing) item.forceActiveFocus()
+    }
+
+    AskDialog {
+        id: confirmDialog
+        objectName: "confirmExportDialog"
+        title: "Export anyway?"
+        acceptText: "Export anyway"
+        rejectText: "Not yet"
+        onAccepted: app.exportNow()
+    }
+    AskDialog {
+        id: existingDialog
+        objectName: "existingDialog"
+        title: "Already split here"
+        acceptText: "Keep both"
+        otherText: "Replace"
+        rejectText: "Cancel"
+        onAccepted: app.exportKeepBoth()
+        onOther: app.exportReplace()
+    }
+    AskDialog {
+        id: resultDialog
+        objectName: "exportResultDialog"
+        title: "Export finished"
+        acceptText: "Open folder"
+        rejectText: "Close"
+        onAccepted: app.openOutputFolder()
+    }
+    AskDialog {
+        id: errorDialog
+        title: "Something went wrong"
+        acceptText: "OK"
+        rejectText: ""
+    }
+    AskDialog {
+        id: closeDialog
+        title: "An export is running"
+        text: "Closing now stops the export. Finished files are kept; the one being written is removed."
+        acceptText: "Stop and close"
+        rejectText: "Keep exporting"
+        onAccepted: { win.closeConfirmed = true; app.cancelExport(); win.close() }
+    }
+    AskDialog {
+        id: splitDialog
+        objectName: "splitDialog"
+        title: "Split this chapter"
+        text: "“" + app.sectionTitle + "” runs from page " + app.firstPage + " to " + app.lastPage
+              + ". The second part starts on:"
+        acceptText: "Split here"
+        rejectText: "Cancel"
+        onAccepted: app.splitSectionAt(splitSpin.value)
+        SpinBox {
+            id: splitSpin
+            objectName: "splitSpin"
+            from: app.firstPage + 1
+            to: Math.max(app.firstPage + 1, app.lastPage)
+            editable: true
+            Layout.preferredWidth: 160
+        }
+    }
+    AskDialog {
+        id: sourceDialog
+        objectName: "updateSourceDialog"
+        title: "Update source"
+        text: "Where Split+ looks for new versions. Leave it as it is unless you were given a different one."
+        acceptText: "Save"
+        rejectText: "Cancel"
+        onAccepted: app.setUpdateFeed(sourceField.text)
+        TextField {
+            id: sourceField
+            objectName: "updateSourceField"
+            Layout.fillWidth: true
+            selectByMouse: true
+            placeholderText: "https://… or a folder"
+        }
+    }
+    AskDialog {
+        id: aboutDialog
+        objectName: "aboutDialog"
+        title: app.versionText
+        text: "Splits a scanned book into one PDF per chapter, or per paper and marking scheme. "
+              + "Chapters are found first; page checks finish in the background. "
+              + "Anything in doubt is listed under Needs you, and every automatic fix can be undone."
+        acceptText: "OK"
+        rejectText: ""
+        Label {
+            objectName: "aboutLegal"
+            Layout.fillWidth: true
+            Layout.maximumWidth: 520
+            wrapMode: Text.WordWrap
+            color: Theme.subtext
+            textFormat: Text.StyledText
+            linkColor: Theme.accent
+            text: app.legalText + "<br><br>Source code: <a href=\"" + app.sourceUrl + "\">"
+                  + app.sourceUrl + "</a>"
+            onLinkActivated: (link) => Qt.openUrlExternally(link)
+        }
+    }
+    Lazy { id: shortcutsLoader; sourceComponent: Component { AskDialog {
+        objectName: "shortcutsDialog"
+        title: "Keyboard shortcuts"
+        width: Math.min(640, win.width - 80)
+        acceptText: "OK"
+        rejectText: ""
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 4
+            columnSpacing: 14
+            rowSpacing: 5
+            Repeater {
+                model: [
+                    ["Alt", "Key tips: letters for tabs and commands"],
+                    ["Ctrl+O", "Add books"], ["Ctrl+Shift+O", "Add a folder"],
+                    ["Ctrl+E", "Export"], ["F8", "Next thing to check"],
+                    ["F5", "Analyse again"], ["Shift+F5", "Stop analysing"],
+                    ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"],
+                    ["Ctrl+1 … 6", "Chapters, Needs you, Fixed, Rescan, History, By chapter"],
+                    ["Ctrl+Up / Down", "Previous / next chapter"],
+                    ["Ctrl+Left / Right", "Start a page earlier / later"],
+                    ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
+                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join parts of a book"],
+                    ["Ctrl+R", "Turn the page right"], ["Ctrl+Shift+R", "Turn the page left"],
+                    ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
+                    ["F9", "Review: one doubt at a time (Enter, Delete, arrows, Esc)"],
+                    ["F1", "This list"]
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.columnSpan: modelData[0] === "Alt" || modelData[0].indexOf("…") >= 0 ? 4 : 2
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Rectangle {
+                        implicitWidth: keyLabel.implicitWidth + 12
+                        implicitHeight: 22
+                        radius: 4
+                        color: Theme.sunken
+                        border.color: Theme.line
+                        Label {
+                            id: keyLabel
+                            anchors.centerIn: parent
+                            text: modelData[0]
+                            font.family: Theme.monoFont
+                            font.pixelSize: 12
+                            color: Theme.text
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData[1]
+                        elide: Text.ElideRight
+                        font.pixelSize: 13
+                        color: Theme.subtext
+                    }
+                }
+            }
+        }
+    } } }
+
+    // short notices
+    Popup {
+        id: toast
+        objectName: "toast"
+        x: (parent.width - width) / 2 + (sidebar.width / 2)
+        y: parent.height - height - 28
+        width: Math.min(implicitWidth, parent.width - 80)
+        padding: 14
+        property alias text: toastLabel.text
+        background: Rectangle { radius: 8; color: Theme.toast }
+        Label {
+            id: toastLabel
+            color: "white"
+            font.pixelSize: 14
+            wrapMode: Text.WordWrap
+            width: Math.min(implicitWidth, win.width - 108)
+        }
+        Timer { id: toastTimer; interval: 4500; onTriggered: toast.close() }
+        onOpened: toastTimer.restart()
+    }
+    Connections {
+        target: app
+        function onMessage(text) { win.showToast(text) }
+        function onAskOutputFolder() { folderDialog.thenExport = true; folderDialog.open() }
+        function onConfirmExport(text) { confirmDialog.text = text; confirmDialog.open() }
+        function onBatchFinished(text) {
+            resultDialog.title = "Export all ready books"
+            resultDialog.text = text
+            resultDialog.acceptText = app.lastExportFolder !== "" ? "Open last folder" : ""
+            resultDialog.open()
+        }
+        function onAskExisting(text) { existingDialog.text = text; existingDialog.open() }
+        function onExportFinished(text, ok) {
+            if (ok && app.openAfterExport) { win.showToast(text); return }   // the folder opened itself
+            resultDialog.title = ok ? "Export finished" : "Export did not finish"
+            resultDialog.text = text
+            resultDialog.acceptText = app.lastExportFolder !== "" ? "Open folder" : ""
+            resultDialog.open()
+        }
+        function onErrorShown(text) { errorDialog.text = text; errorDialog.open() }
+        function onRaiseWindow() { win.raise(); win.requestActivate() }
+    }
+    Connections {
+        target: app.folderScan
+        function onChanged() {
+            if (app.folderScan.state === "scanning") win.openFolderScan()
+        }
+        function onReady() { win.openFolderScan() }
+    }
+    Connections {
+        target: app.byChapter
+        function onAskRoot() { chapterRootDialog.open() }
+        function onFinished(text, folder) {
+            chaptersResultDialog.text = text
+            chaptersResultDialog.folder = folder
+            chaptersResultDialog.open()
+        }
+    }
+}

@@ -1,0 +1,2514 @@
+"""View-models: turn BookPlans and background jobs into what the QML screens show.
+
+All plan logic (moving a page boundary, what "Needs you" means, counts, when
+export is allowed) and all job control lives here; QML only displays and
+forwards clicks. Slow work (opening a book, finding chapters, page checks,
+export, update download) runs on worker threads (see workers.py); results come
+back to this thread through a Bridge, so nothing here is touched by two
+threads at once.
+"""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+import pymupdf
+from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QTransform
+from PySide6.QtQuick import QQuickImageProvider
+
+from splitplus import appinfo
+from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
+from splitplus.fingerprint import fingerprint
+from splitplus.library import DupKind, Library, check_book, coc_export_target, default_library, parse_coc_name
+from splitplus.library import corrections, joinparts, learned
+from splitplus.library.identity import identify
+from splitplus.log import get_logger
+from splitplus.models import (BookMode, BookPlan, Certainty, FixKind, PageFix, Section, SectionKind,
+                              SubKind)
+from splitplus.ui.analysis import Analyzer, get_analyzer
+from splitplus.ui.books import BookEntry, BookState
+from splitplus.ui.chaptersvm import ChapterFolders
+from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
+from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
+from splitplus.ui.listmodel import DictListModel
+from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
+                                   SIZE_CAP_CHOICES,
+                                   Settings, bookmarks_supported, part_folders_supported)
+from splitplus.ui.workers import Bridge, Lane
+
+log = get_logger(__name__)
+
+__all__ = ["Backend", "PageProvider", "DictListModel", "NOT_NOW"]
+
+
+def _range(a: int, b: int) -> str:
+    return f"pp. {a}–{b}" if a != b else f"p. {a}"
+
+
+def _has_files(folder: Path) -> bool:
+    """True when the folder exists and holds anything (an earlier split of this book)."""
+    try:
+        return folder.is_dir() and any(folder.iterdir())
+    except OSError:
+        return False
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+FIX_LABEL = {FixKind.ROTATE: "Turned page {p}", FixKind.DROP_BLANK: "Left out blank page {p}",
+             FixKind.CLEAN: "Cleaned page {p}"}
+BY_YOU = "Done by you."
+TURNED_BY_YOU = "Turned by you."
+LEFT_OUT_BY_YOU = "Left out by you."
+SUGGEST_LABEL = {FixKind.ROTATE: "Turn it", FixKind.DROP_BLANK: "Leave it out", FixKind.CLEAN: "Clean it"}
+NOT_NOW = "Not now: a job is running. Update when it has finished."
+
+
+def rgb_cleaner(img: np.ndarray) -> np.ndarray:
+    """The exporter hands RGB pages; quality.clean_page works in OpenCV's BGR order."""
+    from splitplus.quality import clean_page
+    if img.ndim == 3 and img.shape[2] == 3:
+        out = clean_page(np.ascontiguousarray(img[:, :, ::-1]))
+        return np.ascontiguousarray(out[:, :, ::-1]) if out.ndim == 3 else out
+    return clean_page(img)
+
+
+def _default_inspector(path: str, progress, cancel):
+    from splitplus.quality import inspect_book
+    return inspect_book(path, progress=progress, cancel=cancel)
+
+
+def _default_part_finder(path: str, plan: BookPlan, progress, cancel) -> BookPlan:
+    from splitplus.subsections import find_subsections
+    return find_subsections(path, plan, progress, cancel)
+
+
+SUB_KIND_LABEL = {SubKind.THEORY: "Theory", SubKind.REVISION: "Revision", SubKind.OBJECTIVE: "Objective questions",
+                  SubKind.EXERCISES: "Exercises", SubKind.CASE_STUDY: "Case study", SubKind.ANSWERS: "Answers",
+                  SubKind.PROJECT: "Project"}
+
+
+def _plan_shape(plan: BookPlan) -> list[tuple]:
+    """What a part search depends on: if this changed while it ran, its answer is stale."""
+    return [(s.start_page, s.end_page, s.kind, s.included, s.certainty, s.start_y, s.end_y, s.title, s.source)
+            for s in plan.sections]
+
+
+_EPS = 1e-6
+PAGES_WOULD_BE_LOST = ("Nothing before or after this section would take those pages, so they would be in no file. "
+                    "To leave pages out, split them off and untick that part.")
+
+
+def _touch(a: Section, b: Section) -> bool:
+    """True when b begins exactly where a ends (at a page break or at a cut part-way
+    down a shared page), so nothing of the book lies between them."""
+    if a.end_page == b.start_page:
+        return abs(a.end_y - b.start_y) < _EPS
+    return a.end_page + 1 == b.start_page and a.end_y >= 1.0 - _EPS and b.start_y <= _EPS
+
+
+def _rehome_parts(a: Section, b: Section) -> None:
+    """After the boundary between neighbours a and b moved: each part inside a chapter
+    (MCQs, Answers...) goes with the section that now holds the place it starts."""
+    cut = (b.start_page, b.start_y)
+    parts = sorted(a.subsections + b.subsections, key=lambda x: (x.start_page, x.start_y))
+    a.subsections = [x for x in parts if (x.start_page, x.start_y) < cut]
+    b.subsections = [x for x in parts if (x.start_page, x.start_y) >= cut]
+
+
+class Backend(QObject):
+    """Everything the main window needs; one object, exposed to QML as `app`."""
+
+    stateChanged = Signal()
+    selectedSectionChanged = Signal()
+    pageSelectionChanged = Signal()          # the page / fix / doubt the Pages tab acts on
+    settingsChanged = Signal()
+    updateChanged = Signal()
+    exportChanged = Signal()
+    message = Signal(str)                    # short notice (toast)
+    askOutputFolder = Signal()               # Export needs a folder first
+    askExisting = Signal(str)                # the book's folder exists: keep both / replace / cancel
+    confirmExport = Signal(str)              # "2 sections still need you — export anyway?"
+    exportFinished = Signal(str, bool)       # plain result, ok
+    batchFinished = Signal(str)              # "Export all ready books" summary
+    reviewChanged = Signal()                 # the full-window review opened or closed
+    errorShown = Signal(str)                 # an unexpected error, in plain words
+    raiseWindow = Signal()                   # a second launch asked for this window
+    quitRequested = Signal()
+
+    def __init__(self, entries: list[BookEntry] | None = None, *, demo: bool = False,
+                 analyzer: Analyzer | None = None, inspector: Callable | None = None, part_finder: Callable | None = None,
+                 settings_path: Path | None | str = "default", check_updates: bool = True,
+                 library: Library | None = None, folder_opener: Callable[[str], None] | None = None,
+                 chapter_maps_path: Path | str | None = None, joined_dir: Path | str | None = None,
+                 parent: QObject | None = None):
+        super().__init__(parent)
+        # where books joined from parts are written while in the list (never beside his files):
+        # %LOCALAPPDATA%\\SplitPlus\\joined for the real app; a throwaway folder for tests and demo
+        real = settings_path == "default" and not demo
+        if joined_dir is None:
+            import tempfile
+            joined_dir = (appinfo.data_dir() / "joined") if real else tempfile.mkdtemp(prefix="splitplus-joined-")
+        self._joined_dir = Path(joined_dir)
+        self._join_suggest: list[str] = []          # parts suggested for joining (the bar above the plan)
+        self._join_dismissed: set[frozenset] = set()
+        self._saving_joined = False                 # "Save joined book" is copying
+        # opens a folder in Explorer; tests pass a stand-in so no window appears
+        self._open_folder = folder_opener or (lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        self._existing_choice = ""       # one-shot answer to "already split here" (keep / replace)
+        # where the per-book corrections go (None = %LOCALAPPDATA%\\SplitPlus\\corrections); demo writes none
+        self._corrections_dir: Path | None = None
+        self._batch: list[int] = []      # uids still to export in "Export all ready books"
+        self._reviewing = False          # the full-window review (one doubt at a time, keys only)
+        self._batch_done: list[str] = []
+        self._batch_failed: list[str] = []
+        self._batch_skipped: list[str] = []
+        self._batch_running = False      # "Export all ready books" is under way (its summary is due)
+        self._entries: list[BookEntry] = list(entries or [])
+        self._demo = demo
+        self._lib = library             # None: the real history, opened when first needed (not in demo)
+        if analyzer is None:
+            analyzer, real = get_analyzer()
+        else:
+            real = True
+        self._analyze = analyzer
+        self.real_engine = real
+        self._inspect = inspector or _default_inspector
+        self._find_parts = part_finder or _default_part_finder
+        if settings_path == "default":
+            settings_path = None if demo else appinfo.data_dir() / "settings.json"
+        self._settings_path = Path(settings_path) if settings_path else None
+        self.settings = Settings.load(self._settings_path)
+        self._book = -1
+        self._sel = -1
+        self._fix = -1                   # selected row of Fixed for you
+        self._need = -1                  # selected row of Needs you
+        self._page = 0                   # the page the Pages tab acts on (0 = none)
+        self._bridge = Bridge(self)
+        self._intake = Lane("intake")
+        self._analyse_lane = Lane("analyse")
+        self._quality_lane = Lane("quality")
+        self._export_lane = Lane("export")
+        # export state (one export at a time, any book)
+        self._export_uid = 0
+        self._export_progress = 0.0
+        self._export_stage = ""
+        self._export_cancel = threading.Event()
+        self._last_export_dir = ""
+        # update state
+        self._update_found = None        # update.CheckResult with a newer version
+        self._update_state = ""          # "" / "available" / "downloading" / "installing"
+        self._update_progress = 0.0
+        self._update_status = ""         # one line for the settings drawer
+        self._update_job = None
+        self.provider: PageProvider | None = None
+        self._shut = False
+
+        self._books = DictListModel(["entryIndex", "name", "title", "group", "pagesText", "state",
+                                     "stateText", "progress", "badge"], self)
+        self._sections = DictListModel(
+            ["index", "title", "subtitle", "rangeText", "countText", "certainty", "thumb", "included",
+             "subCount", "subsections", "partHeader"], self)
+        self._needs = DictListModel(["needIndex", "kind", "itemIndex", "sectionIndex", "page", "title", "why",
+                                     "rangeText", "actionText", "turn"], self)
+        self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
+        self._rescan = DictListModel(["page", "printed", "why", "where"], self)
+        self.folderScanVm = FolderScan(self)
+        self.historyVm = History(self)
+        # "By chapter"; chapter_maps_path None = %LOCALAPPDATA%\SplitPlus\chapter_maps.json (demo saves none)
+        self.chaptersVm = ChapterFolders(self, chapter_maps_path, demo=demo)
+        self.joinVm = JoinParts(self)
+        if real:   # working copies left by an earlier session (closed or crashed) are not needed
+            base = self._joined_dir
+            queued = time.time()
+            self._intake.submit(lambda: self._clear_joined(base, [], queued))
+        if self._entries:
+            self._book = 0
+        self._refresh_plan()
+        self.historyVm.refresh()
+        if check_updates and not demo:
+            self.checkForUpdates(quiet=True)
+
+    # ---- models ------------------------------------------------------
+    books = Property(QObject, lambda s: s._books, constant=True)
+    sections = Property(QObject, lambda s: s._sections, constant=True)
+    needs = Property(QObject, lambda s: s._needs, constant=True)
+    fixes = Property(QObject, lambda s: s._fixes, constant=True)
+    rescan = Property(QObject, lambda s: s._rescan, constant=True)
+    folderScan = Property(QObject, lambda s: s.folderScanVm, constant=True)
+    history = Property(QObject, lambda s: s.historyVm, constant=True)
+    byChapter = Property(QObject, lambda s: s.chaptersVm, constant=True)
+    joinParts = Property(QObject, lambda s: s.joinVm, constant=True)
+
+    def library(self) -> Library | None:
+        """The split history (None in demo mode unless one was given)."""
+        if self._lib is None and not self._demo:
+            try:
+                self._lib = default_library()
+            except Exception:  # noqa: BLE001  a broken history must not stop the window
+                log.exception("split history could not be opened")
+                return None
+        return self._lib
+
+    def listed_paths(self) -> list[str]:
+        return [e.plan.pdf_path for e in self._entries]
+
+    # ---- helpers -----------------------------------------------------
+    def _entry(self) -> BookEntry | None:
+        return self._entries[self._book] if 0 <= self._book < len(self._entries) else None
+
+    def _section(self) -> Section | None:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return None
+        return e.plan.sections[self._sel] if 0 <= self._sel < len(e.plan.sections) else None
+
+    def _alive(self, e: BookEntry, gen: int) -> bool:
+        return any(x is e for x in self._entries) and e.generation == gen
+
+    def entry_by_uid(self, uid: int) -> BookEntry | None:
+        return next((e for e in self._entries if e.uid == uid), None)
+
+    def is_busy(self) -> bool:
+        """Any analysis, page check, export or chapter copy/join running or waiting (the updater asks this)."""
+        return (bool(self._export_uid) or self.chaptersVm.busy or self.joinVm.busy or self._saving_joined
+                or any(e.running for e in list(self._entries)))
+
+    def _book_row(self, e: BookEntry) -> dict[str, Any]:
+        pages = (f"{e.plan.page_count} pages" if e.plan.page_count
+                 else "" if e.state == BookState.FAILED else "Opening…")
+        if e.join is not None:
+            pages = f"{pages} · joined from {len(e.join.parts)} parts" if pages else f"Joined from {len(e.join.parts)} parts"
+        if e.uid == self._export_uid:
+            state, text, prog = "exporting", f"Exporting {round(self._export_progress * 100)}%", self._export_progress
+        elif e.state == BookState.QUEUED:
+            state, text, prog = "analysing", "Waiting", 0.0
+        elif e.state == BookState.ANALYSING:
+            state, text, prog = "analysing", f"Analysing {round(e.progress * 100)}%", e.progress
+        elif e.state == BookState.CANCELLED:
+            state, text, prog = "stopped", "Stopped", 0.0
+        elif e.state == BookState.FAILED:
+            state, text, prog = "failed", "Could not finish", 0.0
+        elif e.state == BookState.HELD:
+            state, text, prog = "held", "Already split?" if getattr(e.duplicate, "is_split_before", False) \
+                else "Duplicate?", 0.0
+        elif e.parts_running:
+            state, text, prog = "checking", "Finding the parts", 0.0
+        elif e.quality_running:
+            state, text, prog = "checking", f"Checking pages {round(e.quality_progress * 100)}%", e.quality_progress
+        elif e.needs_count():
+            state, text, prog = "needs", f"{e.needs_count()} to check", 1.0
+        elif e.exported_to:
+            state, text, prog = "exported", "Exported", 1.0
+        else:
+            state, text, prog = "done", "Ready to export", 1.0
+        badge = str(e.needs_count()) if state == "needs" else ""
+        return {"name": e.name, "title": book_short(e.name), "group": book_group(e.name), "pagesText": pages,
+                "state": state, "stateText": text, "progress": prog, "badge": badge}
+
+    def _refresh_books(self) -> None:
+        """Grouped by class and type (his COC names), in COC order; other books last."""
+        def key(i: int) -> tuple:
+            k = group_order(self._entries[i].name)
+            return (k[0], k[1:] if k[0] == 0 else (), i)
+        order = sorted(range(len(self._entries)), key=key)
+        rows = []
+        for i in order:
+            row = self._book_row(self._entries[i])
+            row["entryIndex"] = i
+            rows.append(row)
+        self._books.set_rows(rows)
+
+    @staticmethod
+    def _sub_rows(s: Section) -> list[dict[str, Any]]:
+        """The parts of a chapter (MCQs, exercises...): title, kind, pages, and whether it is a guess."""
+        subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
+        out = []
+        for i, sub in enumerate(subs):
+            end = s.end_page
+            if i + 1 < len(subs):
+                nxt = subs[i + 1]
+                end = nxt.start_page if nxt.start_y > 0 else nxt.start_page - 1
+            end = max(end, sub.start_page)
+            out.append({"title": sub.title or SUB_KIND_LABEL.get(sub.kind, sub.kind.value),
+                        "kind": SUB_KIND_LABEL.get(sub.kind, str(sub.kind.value).replace("_", " ").capitalize()),
+                        "rangeText": _range(sub.start_page, end), "check": sub.certainty == Certainty.CHECK})
+        return out
+
+    @staticmethod
+    def _rescan_rows(e: BookEntry) -> list[dict[str, Any]]:
+        """Pages to scan again, from the page checks' report: PDF page, printed number, problem."""
+        rows = []
+        for it in getattr(e.report, "rescan", None) or []:
+            where = e.join.label(int(it.page)) if e.join is not None else ""   # "Part 2, page 14"
+            rows.append({"page": int(it.page), "printed": str(it.printed or ""), "why": str(it.problem),
+                         "where": where})
+        return rows
+
+    def _refresh_plan(self) -> None:
+        e = self._entry()
+        sections, needs, fixes, rescan = [], [], [], []
+        if e and e.has_plan:
+            plan = e.plan
+            has_parts = any(getattr(x, "part", "") for x in plan.sections)
+            last_part = ""
+            for i, s in enumerate(plan.sections):
+                part = (getattr(s, "part", "") or "") if has_parts else ""
+                head = ""
+                if has_parts and part != last_part:
+                    head = part or "Other pages"
+                last_part = part
+                if s.kind == SectionKind.FRONT_MATTER:
+                    sub = "Front matter"
+                elif s.kind == SectionKind.CHAPTER:
+                    sub = f"Chapter {s.number}" if s.number else "Chapter"
+                elif s.paired_with is not None and 0 <= s.paired_with < len(plan.sections):
+                    other = plan.sections[s.paired_with]
+                    verb = "Marking scheme" if s.kind == SectionKind.SAMPLE_PAPER else "Paper"
+                    sub = f"{verb}: {_range(other.start_page, other.end_page)}"
+                else:
+                    sub = s.kind.value.replace("_", " ").capitalize()
+                if s.source == learned.SOURCE:
+                    sub += " · learned"
+                if not s.included:
+                    sub += " · not exported"
+                subs = self._sub_rows(s)
+                sections.append({"index": i, "title": s.title, "subtitle": sub,
+                                 "rangeText": _range(s.start_page, s.end_page),
+                                 "countText": _plural(s.page_count, "page"),
+                                 "certainty": s.certainty.value, "thumb": s.start_page,
+                                 "included": s.included, "subCount": len(subs), "subsections": subs,
+                                 "partHeader": head})
+            for problem in e.plan_problems():     # blocks export: first in the list
+                needs.append(self._problem_row(plan, problem, len(needs)))
+            for i, s in enumerate(plan.sections):
+                if s.included and s.certainty == Certainty.CHECK:
+                    needs.append({"needIndex": len(needs), "kind": "section", "itemIndex": i, "sectionIndex": i,
+                                  "page": s.start_page, "title": s.title, "why": s.why,
+                                  "rangeText": _range(s.start_page, s.end_page), "actionText": "", "turn": 0})
+            for k, g in enumerate(getattr(plan, "suggestions", [])):
+                # a contents entry / bookmark with no start: Accept makes it one, Dismiss drops it
+                needs.append({"needIndex": len(needs), "kind": "suggestion", "itemIndex": k,
+                              "sectionIndex": self._section_of(plan, g.page) if g.page else -1,
+                              "page": g.page or 0, "title": f"Possible start: {g.title}" if g.title else "Possible start",
+                              "why": g.why, "rangeText": f"p. {g.page}" if g.page else "page not found",
+                              "actionText": "Make it a start" if g.page else "", "turn": 0})
+            for si, s in enumerate(plan.sections):
+                if not s.included:
+                    continue
+                for k, sub in enumerate(s.subsections):
+                    if sub.certainty == Certainty.CHECK:
+                        label = sub.title or SUB_KIND_LABEL.get(sub.kind, "Part")
+                        needs.append({"needIndex": len(needs), "kind": "part", "itemIndex": k, "sectionIndex": si,
+                                      "page": sub.start_page, "title": f"{label} in {s.title}" if s.title else label,
+                                      "why": self._part_why(sub), "rangeText": f"from p. {sub.start_page}",
+                                      "actionText": "Looks right", "turn": 0})
+            for i, d in enumerate(e.page_doubts):
+                sec = self._section_of(plan, d.page)
+                where = f"in {plan.sections[sec].title}" if sec >= 0 and plan.sections[sec].title else ""
+                action = SUGGEST_LABEL.get(d.suggested.kind, "") if d.suggested else ""
+                turn = (d.suggested.rotate_degrees if d.suggested and d.suggested.kind == FixKind.ROTATE else 0)
+                needs.append({"needIndex": len(needs), "kind": "page", "itemIndex": i, "sectionIndex": sec,
+                              "page": d.page, "title": f"Page {d.page}", "why": d.why, "rangeText": where,
+                              "actionText": action, "turn": turn})
+            for i, f in enumerate(plan.fixes):
+                fixes.append({"fixIndex": i, "page": f.page, "kind": f.kind.value,
+                              "rotate": f.rotate_degrees if f.kind == FixKind.ROTATE else 0,
+                              "label": self._fix_label(f), "reason": f.reason, "applied": f.applied})
+            rescan = self._rescan_rows(e)
+        self._sections.set_rows(sections)
+        self._needs.set_rows(needs)
+        self._fixes.set_rows(fixes)
+        self._rescan.set_rows(rescan)
+        if self._fix >= len(fixes):
+            self._fix = -1
+        if self._need >= len(needs):
+            self._need = len(needs) - 1 if needs else -1
+        self._refresh_books()
+        self.stateChanged.emit()
+        self.pageSelectionChanged.emit()
+
+    @staticmethod
+    def _problem_row(plan: BookPlan, problem: str, at: int) -> dict[str, Any]:
+        """A Needs you row for something that blocks export, e.g. pages in no section.
+        It opens the section at (or just after) the trouble, where moving its first or
+        last page puts it right."""
+        m = re.search(r"pages? (\d+)", problem)
+        page = int(m.group(1)) if m else 1
+        last = len(plan.sections) - 1
+        sec = next((k for k, x in enumerate(plan.sections) if x.end_page >= page), last)
+        gap = "in no section" in problem
+        why = problem[0].upper() + problem[1:] + (
+            ". Move a chapter's first or last page to take them in; export waits until then." if gap
+            else ". Export waits until this is put right.")
+        return {"needIndex": at, "kind": "section", "itemIndex": sec, "sectionIndex": sec, "page": page,
+                "title": "Pages in no file" if gap else "The plan has a problem", "why": why,
+                "rangeText": "", "actionText": "", "turn": 0}
+
+    @staticmethod
+    def _part_why(sub) -> str:
+        text = (sub.why or "").strip().rstrip(".")
+        base = "Split+ is not sure a new part starts here"
+        return f"{base}: {text}." if text else base + "."
+
+    @staticmethod
+    def _fix_label(f: PageFix) -> str:
+        if f.kind == FixKind.DROP_BLANK and f.reason == LEFT_OUT_BY_YOU:
+            return f"Left out page {f.page}"
+        label = FIX_LABEL[f.kind].format(p=f.page)
+        if f.kind == FixKind.ROTATE:
+            label += f" by {f.rotate_degrees}°"
+        return label
+
+    @staticmethod
+    def _section_of(plan: BookPlan, page: int) -> int:
+        for i, s in enumerate(plan.sections):
+            if s.start_page <= page <= s.end_page:
+                return i
+        return -1
+
+    # ---- state for QML ----------------------------------------------
+    def _p(fn, t, sig=stateChanged):  # noqa: N805  declares a read-only notifying property
+        return Property(t, fn, notify=sig)
+
+    hasBooks = _p(lambda s: bool(s._entries), bool)
+    hasBook = _p(lambda s: s._entry() is not None, bool)
+    selectedBook = _p(lambda s: s._book, int)
+    analysing = _p(lambda s: bool(s._entry() and s._entry().state in (BookState.QUEUED, BookState.ANALYSING)), bool)
+    hasPlan = _p(lambda s: bool(s._entry() and s._entry().has_plan), bool)
+    bookState = _p(lambda s: s._entry().state.value if s._entry() else "", str)
+    bookMessage = _p(lambda s: s._book_message(), str)
+    progress = _p(lambda s: s._entry().progress if s._entry() else 0.0, float)
+    stage = _p(lambda s: s._entry().stage if s._entry() else "", str)
+    checkingPages = _p(lambda s: bool(s._entry() and s._entry().has_plan and s._entry().quality_running), bool)
+    findingParts = _p(lambda s: bool(s._entry() and s._entry().has_plan and s._entry().parts_running), bool)
+    qualityProgress = _p(lambda s: s._entry().quality_progress if s._entry() else 0.0, float)
+    bookName = _p(lambda s: s._entry().name if s._entry() else "", str)
+    bookKey = _p(lambda s: s._entry().uid if s._entry() else 0, int)
+    needsCount = _p(lambda s: s._entry().needs_count() if s._entry() else 0, int)
+    fixedCount = _p(lambda s: sum(f.applied for f in s._entry().plan.fixes) if s._entry() and s._entry().has_plan else 0, int)
+    sectionCount = _p(lambda s: len(s._entry().plan.sections) if s._entry() and s._entry().has_plan else 0, int)
+    planSummary = _p(lambda s: s._summary(), str)
+    learnedText = _p(lambda s: s._learned_text(), str)
+    problem = _p(lambda s: s._problem(), str)
+    exportEnabled = _p(lambda s: s._export_blocker() == "", bool)
+    exportLabel = _p(lambda s: s._export_label(), str)
+    modeLabel = _p(lambda s: "Sample papers with marking schemes" if s._entry() and s._entry().plan.mode == BookMode.SAMPLE_PAPERS else "Chapters", str)
+    standIn = _p(lambda s: not s.real_engine and not s._demo, bool)
+    bookShort = _p(lambda s: book_short(s._entry().name) if s._entry() else "", str)
+    bookGroup = _p(lambda s: book_group(s._entry().name) if s._entry() else "", str)
+    bookHeld = _p(lambda s: bool(s._entry() and s._entry().state == BookState.HELD), bool)
+    bookDuplicate = _p(lambda s: s._duplicate_text(), str)
+    bookExportedTo = _p(lambda s: s._entry().exported_to if s._entry() else "", str)
+    sectionDoubtCount = _p(lambda s: s._entry().section_doubts() if s._entry() else 0, int)
+    partDoubtCount = _p(lambda s: s._entry().part_doubts() if s._entry() else 0, int)
+    pageDoubtCount = _p(lambda s: len(s._entry().page_doubts) if s._entry() and s._entry().has_plan else 0, int)
+    fixCount = _p(lambda s: len(s._entry().plan.fixes) if s._entry() and s._entry().has_plan else 0, int)
+    rescanCount = _p(lambda s: s._rescan.rowCount(), int)
+    pageCount = _p(lambda s: s._entry().plan.page_count if s._entry() and s._entry().has_plan else 0, int)
+    exportTarget = _p(lambda s: s._export_target_text(), str)
+    joinSuggestion = _p(lambda s: suggestion_text(s._join_suggest) if s._join_suggest else "", str)
+    bookJoined = _p(lambda s: bool(s._entry() and s._entry().join is not None), bool)
+    bookPartsText = _p(lambda s: s._parts_text(), str)
+
+    def _parts_text(self) -> str:
+        e = self._entry()
+        if not e or e.join is None:
+            return ""
+        return "Joined from: " + ", ".join(Path(p).name for p in e.join.parts)
+
+    # ---- books joined from parts -----------------------------------------
+    def joined_dir(self) -> Path:
+        return self._joined_dir
+
+    def joined_in_use(self) -> list[str]:
+        """Working copies of joined books still in the list (never deleted while listed)."""
+        return [e.plan.pdf_path for e in self._entries if e.join is not None]
+
+    def _clear_joined(self, base: Path, keep: list[str], queued: float | None = None) -> None:
+        try:
+            joinparts.clear_cache(base=base, keep=keep, older_than=queued)
+        except Exception:  # noqa: BLE001  tidying must never stop anything
+            log.exception("joined working copies not cleared")
+
+    def _home_of(self, pdf_path: str) -> str:
+        """For a joined book, the path it would have beside its parts (<parts folder>\\<joined name>.pdf):
+        its outputs, "beside the book", the history and the rescan list's folder all use that, never
+        Split+'s working folder. Any other book: the path itself."""
+        key = os.path.normcase(os.path.abspath(str(pdf_path)))
+        for e in self._entries:
+            if e.join is not None and os.path.normcase(os.path.abspath(e.plan.pdf_path)) == key:
+                return str(Path(e.join.parts[0]).parent / Path(pdf_path).name)
+        return str(pdf_path)
+
+    def add_joined(self, jb, parts: list[str]) -> BookEntry | None:
+        """A join finished: the joined book takes the parts' place in the list (a part being exported
+        stays) and is analysed like any book."""
+        path = str(jb.path)
+        if any(os.path.normcase(e.plan.pdf_path) == os.path.normcase(path) for e in self._entries):
+            self.message.emit(f"'{Path(path).stem}' is already in the list.")
+            return None
+        keys = {os.path.normcase(os.path.abspath(p)) for p in parts}
+        for i in range(len(self._entries) - 1, -1, -1):
+            x = self._entries[i]
+            if x.join is None and os.path.normcase(os.path.abspath(x.plan.pdf_path)) in keys \
+                    and x.uid != self._export_uid:
+                self.removeBook(i)
+        self._join_suggest = []
+        e = BookEntry(Path(path).stem, BookPlan(path, "", 0), progress=0.0, state=BookState.QUEUED,
+                      stage="Waiting for its turn")
+        e.join = jb
+        self._entries.append(e)
+        self._start(e)
+        log.info("joined book added", extra={"parts": len(parts), "pages": jb.total_pages})
+        self.selectBook(len(self._entries) - 1)
+        self.message.emit(f"Joined {len(parts)} parts into '{e.name}' ({jb.total_pages} pages). "
+                          "Its chapters are being found now.")
+        return e
+
+    def _suggest_joins(self) -> None:
+        """Offer to join parts in the list: files named ..._P1, ..._P2 (same folder), or two books in one
+        folder whose printed page numbers carry on from one to the next. Never joined without his click."""
+        plain = [e for e in self._entries if e.join is None and e.state != BookState.FAILED]
+        found: list[str] = []
+        for grp in joinparts.suggest_groups([e.plan.pdf_path for e in plain]):
+            if frozenset(os.path.normcase(p) for p in grp) not in self._join_dismissed:
+                found = list(grp)
+                break
+        if not found:
+            checked = [e for e in plain if e.report is not None and getattr(e.report, "page_labels", None)]
+            for a in checked:
+                for b in checked:
+                    if a is b or Path(a.plan.pdf_path).parent != Path(b.plan.pdf_path).parent:
+                        continue
+                    pair = [a.plan.pdf_path, b.plan.pdf_path]
+                    if frozenset(os.path.normcase(p) for p in pair) in self._join_dismissed:
+                        continue
+                    if pages_continue(a.report.page_labels, b.report.page_labels):
+                        found = pair
+                        break
+                if found:
+                    break
+        if found != self._join_suggest:
+            self._join_suggest = found
+            self.stateChanged.emit()
+
+    @Slot()
+    def acceptJoinSuggestion(self) -> None:
+        """Open the join dialog with the suggested parts (he still sees the order and the joins)."""
+        if self._join_suggest:
+            self.joinVm.open_paths(list(self._join_suggest), keep_order=True)
+
+    @Slot()
+    def dismissJoinSuggestion(self) -> None:
+        if self._join_suggest:
+            self._join_dismissed.add(frozenset(os.path.normcase(p) for p in self._join_suggest))
+            self._join_suggest = []
+            self._suggest_joins()
+            self.stateChanged.emit()
+
+    @Slot()
+    def saveJoinedBook(self) -> None:
+        """Copy the joined book beside its parts as one PDF (a new name if one is there; never overwrites)."""
+        e = self._entry()
+        if not e or e.join is None:
+            return
+        if self._saving_joined:
+            self.message.emit("The joined book is already being saved.")
+            return
+        src, dest = e.plan.pdf_path, Path(e.join.parts[0]).parent
+        self._saving_joined = True
+        self.stateChanged.emit()
+
+        def job():
+            try:
+                out = joinparts.save_joined(src, dest)
+                text, folder = f"Joined book saved: {out}", str(out.parent)
+            except Exception as ex:  # noqa: BLE001
+                log.exception("joined book not saved", extra={"book": src})
+                text, folder = f"The joined book could not be saved: {ex}", ""
+
+            def done():
+                self._saving_joined = False
+                self.message.emit(text)
+                self.stateChanged.emit()
+                if folder and self.settings.open_after_export:
+                    try:
+                        self._open_folder(folder)
+                    except Exception:  # noqa: BLE001
+                        log.exception("folder not opened")
+            self._post(done)
+
+        self._intake.submit(job)
+
+    savingJoined = _p(lambda s: s._saving_joined, bool)
+
+    def _duplicate_text(self) -> str:
+        e = self._entry()
+        info = e.duplicate if e else None
+        if info is None:
+            return ""
+        text = f"'{e.name}' is {info.message}."
+        if getattr(info, "also", ""):
+            text += f" It was also {info.also}."
+        return text
+
+    def _book_message(self) -> str:
+        e = self._entry()
+        if not e:
+            return ""
+        if e.state == BookState.FAILED:
+            return e.error
+        if e.state == BookState.CANCELLED:
+            return "You stopped the analysis of this book."
+        if e.state == BookState.HELD:
+            return self._duplicate_text()
+        return ""
+
+    def _out_dir_for(self, pdf_path: str, options):
+        """Where an export of this book goes, and the options to use (COC folders when on).
+        No folder chosen = beside the book: <book folder>\\<book name>\\ (his choice, 7 Dec 2026).
+        The COC tree is not added there: the book already sits in its own class/type folder.
+        A book joined from parts counts as sitting beside its parts (see _home_of)."""
+        pdf_path = self._home_of(pdf_path)
+        if not self.settings.output_dir:
+            return Path(pdf_path).parent, dataclasses.replace(options, book_subfolder=True)
+        root = Path(self.settings.output_dir)
+        if self.settings.coc_folders and parse_coc_name(pdf_path):
+            return coc_export_target(pdf_path, root, mirror_tree=True, options=options)
+        return root, options
+
+    def _book_dir_for(self, pdf_path: str, options) -> Path:
+        """The folder the exporter will write this book into (as export_book computes it)."""
+        out_dir, opts = self._out_dir_for(pdf_path, options)
+        if not opts.book_subfolder:
+            return Path(out_dir)
+        return Path(out_dir) / naming.safe_name(opts.book_name or Path(pdf_path).stem, "Book")
+
+    def _resolve_existing(self, pdf_path: str, options, choice: str):
+        """(out_dir, options) after the "already split here" rule: keep = a free "<book> (2)" folder,
+        replace = same-named files are overwritten; anything else = as is."""
+        out_dir, opts = self._out_dir_for(pdf_path, options)
+        book_dir = self._book_dir_for(pdf_path, options)
+        if choice == "replace":
+            return out_dir, dataclasses.replace(opts, overwrite=True)
+        if choice == "keep" and _has_files(book_dir):
+            n = 2
+            while _has_files(book_dir.with_name(f"{book_dir.name} ({n})")) or \
+                    book_dir.with_name(f"{book_dir.name} ({n})").is_file():
+                n += 1
+            return book_dir.with_name(f"{book_dir.name} ({n})"), dataclasses.replace(opts, book_subfolder=False)
+        return out_dir, opts
+
+    def _export_target_text(self) -> str:
+        e = self._entry()
+        if not e:
+            return os.path.normpath(self.settings.output_dir) if self.settings.output_dir \
+                else "A folder beside each book"
+        out_dir, opts = self._out_dir_for(e.plan.pdf_path, self.settings.export_options())
+        if opts.book_subfolder:
+            out_dir = out_dir / Path(e.plan.pdf_path).stem
+        return os.path.normpath(str(out_dir))
+
+    def _problem(self) -> str:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return ""
+        probs = e.plan.check()
+        return ("The plan has a problem: " + probs[0]) if probs else ""
+
+    def _summary(self) -> str:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return ""
+        n = len([s for s in e.plan.sections if s.included])
+        return f"{_plural(n, 'file')} from {e.plan.page_count} pages"
+
+    def _export_label(self) -> str:
+        e = self._entry()
+        n = len([s for s in e.plan.sections if s.included]) if e and e.has_plan else 0
+        return f"Export {n} PDF" + ("" if n == 1 else "s") if n else "Export"
+
+    def _export_blocker(self, e: BookEntry | None = None) -> str:
+        """'' when the book (default: the selected one) can be exported now, else why not."""
+        e = e or self._entry()
+        if not e or not e.has_plan:
+            return "Pick a book whose chapters have been found."
+        if self._export_uid:
+            return "An export is already running."
+        if not any(s.included for s in e.plan.sections):
+            return "No sections are ticked for export."
+        if e.plan.check():
+            return "The plan has a problem: " + e.plan.check()[0]
+        return ""
+
+    # selected section
+    def _sel_prop(fn, t, sig=selectedSectionChanged):  # noqa: N805
+        return Property(t, fn, notify=sig)
+
+    selectedSection = _sel_prop(lambda s: s._sel if s._section() else -1, int)
+    sectionTitle = _sel_prop(lambda s: s._section().title if s._section() else "", str)
+    sectionKindText = _sel_prop(lambda s: s._kind_text(), str)
+    sectionWhy = _sel_prop(lambda s: s._section().why if s._section() and s._section().certainty == Certainty.CHECK else "", str)
+    sectionIsCheck = _sel_prop(lambda s: bool(s._section() and s._section().certainty == Certainty.CHECK), bool)
+    firstPage = _sel_prop(lambda s: s._section().start_page if s._section() else 0, int)
+    lastPage = _sel_prop(lambda s: s._section().end_page if s._section() else 0, int)
+    sectionPages = _sel_prop(lambda s: s._section().page_count if s._section() else 0, int)
+
+    sectionIncluded = _sel_prop(lambda s: bool(s._section() and s._section().included), bool)
+    canMerge = _sel_prop(lambda s: s._merge_blocker() == "", bool)
+    canSplit = _sel_prop(lambda s: bool(s._section() and s._section().page_count > 1
+                                        and s._section().paired_with is None), bool)
+
+    def _kind_text(self) -> str:
+        s = self._section()
+        if not s:
+            return ""
+        if s.kind == SectionKind.CHAPTER:
+            return f"Chapter {s.number}" if s.number else "Chapter"
+        return s.kind.value.replace("_", " ").capitalize()
+
+    # the page, fix and doubt the Pages tab acts on
+    def _pg_prop(fn, t, sig=pageSelectionChanged):  # noqa: N805
+        return Property(t, fn, notify=sig)
+
+    def _cur_fix(self) -> PageFix | None:
+        e = self._entry()
+        if e and e.has_plan and 0 <= self._fix < len(e.plan.fixes):
+            return e.plan.fixes[self._fix]
+        return None
+
+    def _cur_need(self) -> dict[str, Any] | None:
+        rows = self._needs.rows
+        return rows[self._need] if 0 <= self._need < len(rows) else None
+
+    def _need_part(self, need: dict[str, Any]):
+        e = self._entry()
+        try:
+            return e.plan.sections[need["sectionIndex"]].subsections[need["itemIndex"]]
+        except (AttributeError, IndexError):
+            return None
+
+    def _doubt_on_page(self) -> int:
+        e = self._entry()
+        if e and e.has_plan and self._page:
+            for i, d in enumerate(e.page_doubts):
+                if d.page == self._page:
+                    return i
+        return -1
+
+    def _page_fixes(self) -> list[PageFix]:
+        e = self._entry()
+        return [f for f in e.plan.fixes if f.page == self._page] if e and e.has_plan and self._page else []
+
+    currentPage = _pg_prop(lambda s: s._page if s._entry() and s._entry().has_plan else 0, int)
+    selectedFix = _pg_prop(lambda s: s._fix if s._cur_fix() else -1, int)
+    fixLabel = _pg_prop(lambda s: s._fix_label(s._cur_fix()) if s._cur_fix() else "", str)
+    fixReason = _pg_prop(lambda s: s._cur_fix().reason if s._cur_fix() else "", str)
+    fixApplied = _pg_prop(lambda s: bool(s._cur_fix() and s._cur_fix().applied), bool)
+    fixKind = _pg_prop(lambda s: s._cur_fix().kind.value if s._cur_fix() else "", str)
+    fixRotate = _pg_prop(lambda s: s._cur_fix().rotate_degrees if s._cur_fix() and s._cur_fix().kind == FixKind.ROTATE else 0, int)
+    selectedNeed = _pg_prop(lambda s: s._need if s._cur_need() else -1, int)
+    needKind = _pg_prop(lambda s: s._cur_need()["kind"] if s._cur_need() else "", str)
+    needTitle = _pg_prop(lambda s: s._cur_need()["title"] if s._cur_need() else "", str)
+    needWhy = _pg_prop(lambda s: s._cur_need()["why"] if s._cur_need() else "", str)
+    needWhere = _pg_prop(lambda s: s._cur_need()["rangeText"] if s._cur_need() else "", str)
+    needPage = _pg_prop(lambda s: s._cur_need()["page"] if s._cur_need() else 0, int)
+    needAction = _pg_prop(lambda s: s._cur_need()["actionText"] if s._cur_need() else "", str)
+    needTurn = _pg_prop(lambda s: s._cur_need()["turn"] if s._cur_need() else 0, int)
+    pageDoubt = _pg_prop(lambda s: s._doubt_on_page(), int)
+    pageRotation = _pg_prop(lambda s: sum(f.rotate_degrees for f in s._page_fixes()
+                                          if f.kind == FixKind.ROTATE and f.applied) % 360, int)
+    pageLeftOut = _pg_prop(lambda s: any(f.kind == FixKind.DROP_BLANK and f.applied for f in s._page_fixes()), bool)
+    pageHasFixes = _pg_prop(lambda s: bool(s._page_fixes()), bool)
+
+    # ---- books -------------------------------------------------------
+    def set_entries(self, entries: list[BookEntry]) -> None:
+        """Replace the whole list (demo mode and screenshots)."""
+        self._entries = list(entries)
+        self._book, self._sel = (0 if self._entries else -1), -1
+        self._fix = self._need = -1
+        self._page = 0
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    @Slot(int)
+    def selectBook(self, i: int) -> None:
+        if i == self._book or not -1 <= i < len(self._entries):
+            return
+        self._book = i
+        self._sel = -1
+        self._fix = self._need = -1
+        self._page = 0
+        if 0 <= i < len(self._entries):
+            self._entries[i].learned_seen = True
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    @Slot(int)
+    def selectSection(self, i: int) -> None:
+        self._sel = i
+        s = self._section()
+        if s:
+            self._page = s.start_page
+            self.pageSelectionChanged.emit()
+        self.selectedSectionChanged.emit()
+
+    @Slot(int)
+    def selectPage(self, page: int) -> None:
+        """The page the Pages tab acts on (a click on a page picture)."""
+        e = self._entry()
+        if e and e.has_plan and 1 <= page <= e.plan.page_count:
+            self._page = page
+            self.pageSelectionChanged.emit()
+
+    @Slot(int)
+    def selectFix(self, i: int) -> None:
+        e = self._entry()
+        if e and e.has_plan and 0 <= i < len(e.plan.fixes):
+            self._fix = i
+            self._page = e.plan.fixes[i].page
+            self.pageSelectionChanged.emit()
+
+    @Slot(int)
+    def selectNeed(self, i: int) -> None:
+        rows = self._needs.rows
+        if not 0 <= i < len(rows):
+            return
+        self._need = i
+        row = rows[i]
+        if row["kind"] in ("section", "part") or (row["kind"] == "suggestion" and row["sectionIndex"] >= 0):
+            self.selectSection(row["sectionIndex"])
+        if row["kind"] != "section":
+            self._page = row["page"]
+        self.pageSelectionChanged.emit()
+
+    @Slot(int)
+    def selectEntryOffset(self, step: int) -> None:
+        """Next / previous book in the order the left panel shows them."""
+        order = [r["entryIndex"] for r in self._books.rows]
+        if not order:
+            return
+        pos = order.index(self._book) if self._book in order else -1
+        self.selectBook(order[max(0, min(len(order) - 1, pos + step))])
+
+    @Slot(int)
+    def selectSectionOffset(self, step: int) -> None:
+        n = self.sectionCount
+        if n:
+            self.selectSection(max(0, min(n - 1, (self._sel if self._sel >= 0 else -1) + step)))
+
+    @Slot("QVariantList")
+    def addUrls(self, urls: list) -> None:
+        """From the file picker or a drop: keep the PDFs, say what was skipped."""
+        paths, skipped = [], []
+        for u in urls:
+            p = QUrl(u).toLocalFile() if not isinstance(u, QUrl) else u.toLocalFile()
+            if not p and isinstance(u, str) and os.path.isabs(u):
+                p = u
+            if p and p.lower().endswith(".pdf") and os.path.isfile(p):
+                paths.append(p)
+            else:
+                skipped.append(os.path.basename(p) if p else str(u))
+        if paths and not self._demo:
+            self._remember_add_dir(os.path.dirname(paths[0]))
+        if skipped:
+            self.message.emit(f"Only PDF files can be added; skipped {', '.join(skipped[:3])}"
+                              + (" …" if len(skipped) > 3 else "") + ".")
+        self.add_paths(paths)
+
+    def add_paths(self, paths: list[str | Path], chosen: bool = False) -> list[BookEntry]:
+        """Add books and start their analysis in the background. Returns the new entries.
+
+        Each is first checked against the list and the split history (on the
+        intake thread); a likely duplicate waits for "Add anyway" or "Skip".
+        `chosen`: he already picked these from a folder scan that showed their
+        duplicate status, so they are not asked about again."""
+        if self._demo:
+            self.message.emit("Demo mode: books cannot be added. Start Split+ without --demo.")
+            return []
+        known = {os.path.normcase(os.path.abspath(e.plan.pdf_path)) for e in self._entries}
+        added: list[BookEntry] = []
+        for p in paths:
+            p = os.path.abspath(str(p))
+            key = os.path.normcase(p)
+            if key in known:
+                self.message.emit(f"'{Path(p).name}' is already in the list.")
+                continue
+            known.add(key)
+            e = BookEntry(Path(p).stem, BookPlan(p, "", 0), progress=0.0, state=BookState.QUEUED,
+                          stage="Waiting for its turn", check_duplicates=not chosen)
+            self._entries.append(e)
+            added.append(e)
+            self._start(e)
+        if added:
+            log.info("books added", extra={"count": len(added)})
+            if self._entry() is None:
+                self.selectBook(len(self._entries) - len(added))
+            else:
+                self._refresh_plan()
+            self._suggest_joins()
+        return added
+
+    @Slot(int)
+    def removeBook(self, i: int) -> None:
+        if not 0 <= i < len(self._entries):
+            return
+        e = self._entries[i]
+        if e.uid == self._export_uid:
+            self.message.emit("This book is being exported. Cancel the export first.")
+            return
+        e.analyse_cancel.set()
+        e.quality_cancel.set()
+        e.generation += 1
+        del self._entries[i]
+        if e.join is not None:   # its working copy is not needed any more (his parts are not touched)
+            base, keep, queued = self._joined_dir, self.joined_in_use(), time.time()
+            self._intake.submit(lambda: self._clear_joined(base, keep, queued))
+        if self._join_suggest:
+            self._suggest_joins()
+        if self.provider:
+            self.provider.forget(e.uid)
+        if i < self._book:
+            self._book -= 1
+        elif i == self._book:
+            self._book = min(i, len(self._entries) - 1)
+            self._sel = -1
+            self._fix = self._need = -1
+            self._page = 0
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    @Slot()
+    def removeSelectedBook(self) -> None:
+        if self._entry() is not None:
+            self.removeBook(self._book)
+
+    # ---- the book list's right-click menu: Show in folder / Re-analyse / Remove from the list ----
+    # Opens Explorer with a file selected; tests set a stand-in on the instance so no window appears.
+    reveal_file: Callable[[str], None] | None = None
+
+    @Slot(int, result="QVariantMap")
+    def bookActions(self, i: int) -> dict:
+        """What the menu of book i may do right now. Re-analyse follows the ribbon's rule (not while
+        an export runs, not for a book held as a likely copy); Remove follows removeBook's."""
+        if not 0 <= i < len(self._entries):
+            return {"show": False, "reanalyse": False, "remove": False}
+        e = self._entries[i]
+        return {"show": True,
+                "reanalyse": not self._export_uid and e.state != BookState.HELD,
+                "remove": e.uid != self._export_uid}
+
+    @staticmethod
+    def _explorer_select(path: str) -> None:
+        import subprocess
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+
+    @Slot(int)
+    def showBookInFolder(self, i: int) -> None:
+        """Explorer with the book's PDF selected. A joined book: the saved joined PDF beside its parts
+        if he saved one, else its first part (Split+'s working copy is never shown)."""
+        if not 0 <= i < len(self._entries):
+            return
+        e = self._entries[i]
+        if e.join is not None:
+            home = self._home_of(e.plan.pdf_path)
+            target = home if os.path.isfile(home) else next(
+                (str(p) for p in e.join.parts if os.path.isfile(p)), "")
+        else:
+            target = e.plan.pdf_path if os.path.isfile(e.plan.pdf_path) else ""
+        if not target:
+            self.message.emit(f"'{e.name}' is not where it was: it may have been moved, renamed or deleted.")
+            return
+        try:
+            (self.reveal_file or self._explorer_select)(target)
+        except Exception as ex:  # noqa: BLE001  a failed Explorer must not stop anything
+            log.exception("show in folder failed")
+            self.message.emit(f"The folder could not be opened: {ex}")
+
+    @Slot(int)
+    def reanalyseBook(self, i: int) -> None:
+        """Re-analyse book i (selected first), as the ribbon's Re-analyse does for the selected one."""
+        if not 0 <= i < len(self._entries):
+            return
+        e = self._entries[i]
+        if self._export_uid:
+            self.message.emit("A book is being exported. Wait for it to finish first.")
+            return
+        if e.state == BookState.HELD:
+            self.message.emit("This book looks like a copy. Choose Add anyway or Skip it first.")
+            return
+        self.selectBook(i)
+        self.reanalyse()
+
+    @Slot()
+    def addAnyway(self) -> None:
+        """A book held as a likely duplicate: analyse it after all."""
+        e = self._entry()
+        if e and e.state == BookState.HELD:
+            e.check_duplicates = False
+            self._start(e)
+            self._refresh_plan()
+
+    @Slot()
+    def skipHeld(self) -> None:
+        """A book held as a likely duplicate: take it off the list (the PDF is not touched)."""
+        e = self._entry()
+        if e and e.state == BookState.HELD:
+            self.removeBook(self._book)
+
+    @Slot()
+    def cancelAnalysis(self) -> None:
+        e = self._entry()
+        if e and e.state in (BookState.QUEUED, BookState.ANALYSING):
+            e.analyse_cancel.set()
+            e.stage = "Stopping…"
+            self._refresh_plan()
+
+    @Slot()
+    def reanalyse(self) -> None:
+        e = self._entry()
+        if not e:
+            return
+        if e.uid == self._export_uid:
+            self.message.emit("This book is being exported. Wait for it to finish first.")
+            return
+        e.analyse_cancel.set()
+        e.quality_cancel.set()
+        self._sel = -1
+        self._start(e)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    # ---- background: open, analyse, check pages -------------------------
+    def _start(self, e: BookEntry) -> None:
+        e.generation += 1
+        gen = e.generation
+        e.analyse_cancel = threading.Event()
+        e.quality_cancel = threading.Event()
+        e.state, e.progress, e.stage, e.error = BookState.QUEUED, 0.0, "Waiting for its turn", ""
+        e.quality_running, e.quality_done, e.quality_progress = False, False, 0.0
+        e.page_doubts = []
+        e.report, e.parts_running, e.parts_done = None, False, False
+        e.exported_to = ""
+        others = [x.plan.pdf_path for x in self._entries if x is not e] if e.check_duplicates else None
+        lib = self.library() if e.check_duplicates else None
+        self._intake.submit(lambda: self._intake_job(e, gen, others, lib))
+
+    def _post(self, fn: Callable[[], None]) -> None:
+        self._bridge.post(fn)
+
+    def _intake_job(self, e: BookEntry, gen: int, others: list[str] | None = None,
+                    lib: Library | None = None) -> None:
+        """Quick look at the file (worker thread): page count and fingerprint, or why it cannot be
+        read; then, unless he already chose it, is it a copy of a listed book or split before?"""
+        path = e.plan.pdf_path
+        try:
+            fp = fingerprint(path)
+            with pymupdf.open(path) as doc:
+                if doc.needs_pass:
+                    raise _Unreadable("it is password-protected")
+                if not doc.is_pdf:
+                    raise _Unreadable("it is not a PDF")
+                n = doc.page_count
+            if n == 0:
+                raise _Unreadable("it has no pages")
+        except _Unreadable as ex:
+            msg = f"'{Path(path).name}' cannot be split: {ex}."
+            self._post(lambda: self._failed(e, gen, msg))
+            return
+        except Exception as ex:
+            log.warning("book could not be opened", extra={"book": path, "why": str(ex)})
+            msg = (f"'{Path(path).name}' could not be opened as a PDF ({ex}). "
+                   "Is it still being downloaded, or open in another program?")
+            self._post(lambda: self._failed(e, gen, msg))
+            return
+
+        dup = None
+        if others is not None:
+            try:
+                dup = check_book(path, others, library=lib, use_history=lib is not None)
+            except Exception:  # noqa: BLE001  the check is a courtesy; never stop a book for it
+                log.exception("duplicate check failed", extra={"book": path})
+            if dup is not None and dup.kind == DupKind.IN_LIST:
+                dup = None       # add_paths already refused exact repeats; a renamed path is not one
+
+        def opened():
+            if self._alive(e, gen):
+                e.plan = BookPlan(path, fp, n)
+                if dup is not None:
+                    e.state, e.stage, e.duplicate = BookState.HELD, "", dup
+                    self.message.emit(f"'{e.name}' is {dup.message}. Add it anyway, or skip it?")
+                self._refresh_plan()
+        self._post(opened)
+        if dup is None:
+            self._analyse_lane.submit(lambda: self._analyse_job(e, gen))
+
+    def _analyse_job(self, e: BookEntry, gen: int) -> None:
+        cancel = e.analyse_cancel
+        if cancel.is_set() or e.generation != gen:
+            self._post(lambda: self._analysis_done(e, gen, None))
+            return
+
+        def started():
+            if self._alive(e, gen) and e.state == BookState.QUEUED:
+                e.state, e.stage = BookState.ANALYSING, "Starting"
+                self._refresh_plan()
+        self._post(started)
+        last = [0.0]
+
+        def progress(f: float, text: str) -> None:
+            now = time.monotonic()
+            if now - last[0] < 0.1 and f < 1:
+                return
+            last[0] = now
+
+            def show():
+                if self._alive(e, gen) and e.state == BookState.ANALYSING:
+                    e.progress, e.stage = max(0.0, min(1.0, float(f))), str(text)
+                    self._refresh_books()
+                    if self._entry() is e:
+                        self.stateChanged.emit()
+            self._post(show)
+
+        t0 = time.perf_counter()
+        try:
+            plan = self._analyze(e.plan.pdf_path, None, progress, cancel.is_set)
+        except Exception as ex:
+            log.exception("analysis failed", extra={"book": e.plan.pdf_path})
+            msg = f"The chapters of '{e.name}' could not be found: {ex}. The details are in the log."
+            self._post(lambda: self._failed(e, gen, msg))
+            return
+        log.info("analysis finished", extra={"book": e.plan.pdf_path, "seconds": round(time.perf_counter() - t0, 2),
+                                             "sections": len(plan.sections) if plan else 0,
+                                             "real_engine": self.real_engine})
+        extra = None
+        if plan is not None and plan.sections and not getattr(plan, "cancelled", False) and not cancel.is_set():
+            extra = self._learn(e, plan)
+        self._post(lambda: self._analysis_done(e, gen, plan, extra))
+
+    def _learn(self, e: BookEntry, plan: BookPlan) -> tuple:
+        """Worker thread: keep the engine's plan (his fixes are measured against it, and Undo
+        learned goes back to it), then apply what he taught Split+ before (not in demo)."""
+        starts = corrections.starts_of(plan.sections)
+        snap = (copy.deepcopy(plan.sections), list(plan.suggestions))
+        got = None if self._demo else learned.apply_learned(plan, e.name, base=self._corrections_dir)
+        return starts, snap, got
+
+    def _failed(self, e: BookEntry, gen: int, msg: str) -> None:
+        if not self._alive(e, gen):
+            return
+        e.state, e.error, e.stage = BookState.FAILED, msg, ""
+        self._refresh_plan()
+
+    def _analysis_done(self, e: BookEntry, gen: int, plan: BookPlan | None, extra: tuple | None = None) -> None:
+        if not self._alive(e, gen):
+            return
+        if plan is None or getattr(plan, "cancelled", False) or e.analyse_cancel.is_set():
+            e.state, e.stage = BookState.CANCELLED, ""
+            self._refresh_plan()
+            return
+        if not plan.sections:
+            e.state, e.error = BookState.FAILED, f"No pages could be planned for '{e.name}'."
+            self._refresh_plan()
+            return
+        e.plan = plan
+        if extra is None:
+            extra = (corrections.starts_of(plan.sections), (copy.deepcopy(plan.sections), list(plan.suggestions)),
+                     None)
+        # engine_starts: what his fixes are measured against (the engine's own, before anything learned)
+        e.engine_starts, e.engine_plan, e.learned = extra
+        if e.learned is not None and not e.learned.count:
+            e.learned = None
+        e.learned_seen = self._entry() is e
+        e.suggestions_taken, e.suggestions_dismissed = [], []
+        e.state, e.progress, e.stage = BookState.READY, 1.0, ""
+        e.quality_running, e.quality_progress = True, 0.0
+        e.parts_running, e.parts_done = True, False
+        if self._entry() is e:
+            self._sel = -1
+            self.selectedSectionChanged.emit()
+        self._refresh_plan()
+        if e.learned is not None:
+            self.message.emit(e.learned.message(e.name))
+        # the parts inside chapters come first (quick, and they decide what Needs you shows), then the page checks
+        self._quality_lane.submit(lambda: self._parts_job(e, gen))
+        self._quality_lane.submit(lambda: self._quality_job(e, gen))
+
+    def _parts_job(self, e: BookEntry, gen: int) -> None:
+        """Worker thread: find MCQs, exercises, answers... inside each chapter, and part-page cuts."""
+        cancel = e.quality_cancel
+        if cancel.is_set() or e.generation != gen:
+            self._post(lambda: self._parts_done(e, gen, None, None, ""))
+            return
+        shape = _plan_shape(e.plan)
+        work = copy.deepcopy(e.plan)       # the screen keeps editing e.plan; the search gets its own copy
+        t0 = time.perf_counter()
+        try:
+            found = self._find_parts(work.pdf_path, work, None, cancel.is_set)
+        except Exception as ex:  # noqa: BLE001  the parts are a bonus; the chapters stay usable
+            log.exception("sub-section search failed", extra={"book": work.pdf_path})
+            msg = f"The parts inside the chapters of '{e.name}' could not be found ({ex}); the chapters are fine."
+            self._post(lambda: self._parts_done(e, gen, None, None, msg))
+            return
+        log.info("sub-sections found", extra={"book": work.pdf_path, "seconds": round(time.perf_counter() - t0, 2),
+                                              "parts": sum(len(s.subsections) for s in found.sections)})
+        self._post(lambda: self._parts_done(e, gen, found, shape, ""))
+
+    def _parts_done(self, e: BookEntry, gen: int, found: BookPlan | None, shape: list | None, msg: str) -> None:
+        if not self._alive(e, gen):
+            return
+        if found is None or getattr(found, "cancelled", False):
+            e.parts_running = False
+            if msg:
+                self.message.emit(msg)
+            self._refresh_plan()
+            return
+        if _plan_shape(e.plan) != shape:
+            # he moved a boundary or confirmed a start while the search ran: its answer no longer fits; ask again
+            self._quality_lane.submit(lambda: self._parts_job(e, gen))
+            return
+        e.plan.sections = found.sections
+        e.parts_running, e.parts_done = False, True
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    def _quality_job(self, e: BookEntry, gen: int) -> None:
+        cancel = e.quality_cancel
+        if cancel.is_set() or e.generation != gen:
+            return
+        last = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            now = time.monotonic()
+            if now - last[0] < 0.2 and done < total:
+                return
+            last[0] = now
+
+            def show():
+                if self._alive(e, gen):
+                    e.quality_progress = done / total if total else 1.0
+                    self._refresh_books()
+                    if self._entry() is e:
+                        self.stateChanged.emit()
+            self._post(show)
+
+        try:
+            report = self._inspect(e.plan.pdf_path, progress, cancel)
+        except Exception as ex:
+            log.exception("page checks failed", extra={"book": e.plan.pdf_path})
+            msg = f"Page checks for '{e.name}' could not finish ({ex}); the chapters are still fine to export."
+            self._post(lambda: self._quality_done(e, gen, None, msg))
+            return
+        self._post(lambda: self._quality_done(e, gen, report, ""))
+
+    def _quality_done(self, e: BookEntry, gen: int, report, msg: str) -> None:
+        if not self._alive(e, gen):
+            return
+        e.quality_running = False
+        e.quality_progress = 1.0
+        if report is not None and not getattr(report, "cancelled", False):
+            have = {(f.page, f.kind) for f in e.plan.fixes}
+            e.plan.fixes.extend(f for f in report.fixes if (f.page, f.kind) not in have)
+            e.page_doubts = list(report.needs_you)
+            e.report = report
+            e.quality_done = True
+            if e.join is None:
+                self._suggest_joins()      # its printed page numbers may carry on from another book
+        if msg:
+            self.message.emit(msg)
+        self._refresh_plan()
+
+    # ---- plan editing --------------------------------------------------
+    @Slot(int)
+    def nudgeStart(self, delta: int) -> None:
+        self._nudge(True, delta)
+
+    @Slot(int)
+    def nudgeEnd(self, delta: int) -> None:
+        self._nudge(False, delta)
+
+    def _nudge(self, start: bool, delta: int) -> None:
+        """Move the selected section's first or last page by `delta`, moving the
+        touching neighbour's edge with it so the sections still tile the book.
+        A move that would empty the neighbour or leave the book is ignored.
+
+        The boundary lands on a page break: a part-page cut on it (one chapter
+        ending part-way down the page the next begins on) is reset on both
+        sides, since the cut belonged to the old page. Without that, moving the
+        end of a chapter that ended at (4, 0.4) back a page left the rest of
+        page 3 and the top of page 4 in no file (review HIGH, 6 Dec 2026).
+        A move that would leave pages in no section at all (the first section
+        starting later, the last ending earlier) is refused, with the reason."""
+        e, s = self._entry(), self._section()
+        if not e or not s or e.uid == self._export_uid or not delta:
+            return
+        secs = e.plan.sections
+        neighbour = None
+        j = self._sel + (-1 if start else 1)
+        if 0 <= j < len(secs):
+            neighbour = secs[j]
+        if start:
+            new = s.start_page + delta
+            if not 1 <= new <= s.end_page:
+                return
+            if neighbour is not None and _touch(neighbour, s):
+                if new - 1 < neighbour.start_page:
+                    return
+                neighbour.end_page, neighbour.end_y = new - 1, 1.0
+            elif delta > 0:          # nothing before would take the pages it lets go of
+                self.message.emit(PAGES_WOULD_BE_LOST)
+                return
+            elif neighbour is not None and new <= neighbour.end_page:
+                return
+            s.start_page, s.start_y = new, 0.0
+            if neighbour is not None:
+                _rehome_parts(neighbour, s)
+        else:
+            new = s.end_page + delta
+            if not s.start_page <= new <= e.plan.page_count:
+                return
+            if neighbour is not None and _touch(s, neighbour):
+                if new + 1 > neighbour.end_page:
+                    return
+                neighbour.start_page, neighbour.start_y = new + 1, 0.0
+            elif delta < 0:          # nothing after would take the pages it lets go of
+                self.message.emit(PAGES_WOULD_BE_LOST)
+                return
+            elif neighbour is not None and new >= neighbour.start_page:
+                return
+            s.end_page, s.end_y = new, 1.0
+            if neighbour is not None:
+                _rehome_parts(s, neighbour)
+        s.source = "manual"
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    def _learned_text(self) -> str:
+        e = self._entry()
+        if not e or not e.has_plan or e.learned is None:
+            return ""
+        n = e.learned.count
+        where = "this book" if e.learned.origin == "book" else "this publisher's books"
+        return f"{n} of your earlier fixes to {where} applied (marked learned)." if n > 1 else             f"Your earlier fix to {where} applied (marked learned)."
+
+    @Slot()
+    def undoLearned(self) -> None:
+        """Put back the plan exactly as the engine made it (his earlier fixes no longer applied)."""
+        e = self._entry()
+        if not e or not e.has_plan or e.learned is None or e.engine_plan is None or e.uid == self._export_uid:
+            return
+        secs, sugg = e.engine_plan
+        e.plan.sections, e.plan.suggestions = copy.deepcopy(secs), list(sugg)
+        e.learned = None
+        self._sel = -1
+        if not e.parts_running:
+            # the engine's copy was kept before the parts search: look for the parts again
+            # (a search still running sees the plan changed and starts over by itself)
+            e.parts_running, e.parts_done = True, False
+            gen = e.generation
+            self._quality_lane.submit(lambda: self._parts_job(e, gen))
+        log.info("learned fixes undone", extra={"book": e.name})
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        self.message.emit("Back to the plan as Split+ found it.")
+
+    @Slot()
+    def markLooksRight(self) -> None:
+        s = self._section()
+        if s:
+            s.certainty, s.why = Certainty.SURE, ""
+            self._refresh_plan()
+            self.selectedSectionChanged.emit()
+
+    @Slot()
+    def toggleIncluded(self) -> None:
+        """Leave the selected section out of the export, or put it back."""
+        e, s = self._entry(), self._section()
+        if s and e.uid != self._export_uid:
+            s.included = not s.included
+            self._refresh_plan()
+            self.selectedSectionChanged.emit()
+
+    def _merge_blocker(self) -> str:
+        e, s = self._entry(), self._section()
+        if not s:
+            return "Pick a chapter first."
+        secs = e.plan.sections
+        if self._sel + 1 >= len(secs):
+            return "This is the last section; there is nothing after it to join."
+        nxt = secs[self._sel + 1]
+        if s.paired_with is not None or nxt.paired_with is not None:
+            return "Papers and marking schemes stay in pairs; joining is for chapters."
+        if not _touch(s, nxt):
+            return "The next section does not follow on from this one."
+        return ""
+
+    @staticmethod
+    def _shift_pairs(secs: list[Section], at: int, by: int) -> None:
+        """After inserting (by=+1) or removing (by=-1) the section at `at`, keep pairs pointing right."""
+        for x in secs:
+            if x.paired_with is not None and x.paired_with >= at:
+                x.paired_with += by
+
+    @Slot()
+    def mergeWithNext(self) -> None:
+        """Join the selected section and the one after it into one file."""
+        why = self._merge_blocker()
+        e = self._entry()
+        if why or e.uid == self._export_uid:
+            if why:
+                self.message.emit(why)
+            return
+        secs = e.plan.sections
+        s, nxt = secs[self._sel], secs[self._sel + 1]
+        # the joined file ends where the next one ended, part-way down a page included
+        s.end_page, s.end_y = nxt.end_page, nxt.end_y
+        s.subsections = s.subsections + nxt.subsections
+        s.source = "manual"
+        if nxt.certainty == Certainty.CHECK and s.certainty == Certainty.SURE:
+            s.certainty, s.why = Certainty.SURE, ""      # the doubt was about the start that is gone
+        del secs[self._sel + 1]
+        self._shift_pairs(secs, self._sel + 1, -1)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    @Slot(int)
+    def splitSectionAt(self, page: int) -> None:
+        """Cut the selected section in two; the second part starts on `page`."""
+        e, s = self._entry(), self._section()
+        if not s or e.uid == self._export_uid:
+            return
+        if s.paired_with is not None:
+            self.message.emit("Papers and marking schemes stay in pairs; splitting is for chapters.")
+            return
+        if not s.start_page < page <= s.end_page:
+            self.message.emit(f"Pick a page from {s.start_page + 1} to {s.end_page}.")
+            return
+        # the second piece keeps the chapter's Part and its own end (a part-page cut
+        # there included); the cut between the two pieces is a page break
+        cut = (page, 0.0)
+        part = Section(start_page=page, end_page=s.end_page, kind=s.kind,
+                       title=f"{s.title} (part 2)" if s.title else "Part 2", source="manual",
+                       included=s.included, start_y=0.0, end_y=s.end_y, part=s.part,
+                       subsections=[x for x in s.subsections if (x.start_page, x.start_y) >= cut])
+        s.subsections = [x for x in s.subsections if (x.start_page, x.start_y) < cut]
+        s.end_page, s.end_y = page - 1, 1.0
+        s.source = "manual"
+        at = self._sel + 1
+        self._shift_pairs(e.plan.sections, at, +1)
+        e.plan.sections.insert(at, part)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+
+    # ---- page fixes he makes himself (the Pages tab) ----------------------
+    def _page_edit_ok(self) -> BookEntry | None:
+        e = self._entry()
+        if not e or not e.has_plan or not self._page or e.uid == self._export_uid:
+            if e and e.has_plan and not self._page:
+                self.message.emit("Click a page picture first.")
+            return None
+        return e
+
+    @Slot(int)
+    def turnPage(self, degrees: int) -> None:
+        """Turn the current page clockwise by 90 / 180 / 270 degrees (added to any turn already set)."""
+        e = self._page_edit_ok()
+        if not e or degrees % 90:
+            return
+        fix = next((f for f in e.plan.fixes if f.page == self._page and f.kind == FixKind.ROTATE), None)
+        if fix is None:
+            e.plan.fixes.append(PageFix(self._page, FixKind.ROTATE, degrees % 360, TURNED_BY_YOU, True))
+            self._fix = len(e.plan.fixes) - 1
+        else:
+            base = fix.rotate_degrees if fix.applied else 0
+            new = (base + degrees) % 360
+            if new == 0:
+                fix.applied = False
+            else:
+                fix.rotate_degrees, fix.applied, fix.reason = new, True, TURNED_BY_YOU
+            self._fix = e.plan.fixes.index(fix)
+        self._drop_doubt_on_page(e)
+        self._refresh_plan()
+
+    @Slot()
+    def leaveOutPage(self) -> None:
+        e = self._page_edit_ok()
+        if not e:
+            return
+        fix = next((f for f in e.plan.fixes if f.page == self._page and f.kind == FixKind.DROP_BLANK), None)
+        if fix is None:
+            e.plan.fixes.append(PageFix(self._page, FixKind.DROP_BLANK, 0, LEFT_OUT_BY_YOU, True))
+            self._fix = len(e.plan.fixes) - 1
+        else:
+            fix.applied = True
+            self._fix = e.plan.fixes.index(fix)
+        self._drop_doubt_on_page(e)
+        self._refresh_plan()
+
+    @Slot()
+    def keepPage(self) -> None:
+        e = self._page_edit_ok()
+        if not e:
+            return
+        for f in e.plan.fixes:
+            if f.page == self._page and f.kind == FixKind.DROP_BLANK:
+                f.applied = False
+        self._drop_doubt_on_page(e)
+        self._refresh_plan()
+
+    def _drop_doubt_on_page(self, e: BookEntry) -> None:
+        """He decided this page himself, so its open doubt is answered."""
+        e.page_doubts = [d for d in e.page_doubts if d.page != self._page]
+
+    @Slot()
+    def toggleSelectedFix(self) -> None:
+        if self._cur_fix() is not None:
+            self.undoFix(self._fix)
+
+    @Slot(int)
+    def undoFix(self, i: int) -> None:
+        e = self._entry()
+        if e and e.has_plan and 0 <= i < len(e.plan.fixes):
+            e.plan.fixes[i].applied = not e.plan.fixes[i].applied  # undo, or redo
+            self._refresh_plan()
+
+    @Slot(int)
+    def acceptPageDoubt(self, i: int) -> None:
+        """Take the suggested fix for a doubtful page (it then shows under Fixed for you)."""
+        e = self._entry()
+        if not e or not 0 <= i < len(e.page_doubts):
+            return
+        d = e.page_doubts.pop(i)
+        if d.suggested is not None:
+            fix = copy.copy(d.suggested)
+            fix.applied = True
+            e.plan.fixes = [f for f in e.plan.fixes if not (f.page == fix.page and f.kind == fix.kind)]
+            e.plan.fixes.append(fix)
+        self._refresh_plan()
+
+    @Slot(int)
+    def dismissPageDoubt(self, i: int) -> None:
+        """Leave the page as it is."""
+        e = self._entry()
+        if e and 0 <= i < len(e.page_doubts):
+            e.page_doubts.pop(i)
+            self._refresh_plan()
+
+    @Slot(int)
+    def acceptSuggestion(self, i: int) -> None:
+        """A possible start from Needs you becomes a real start: the section that holds its
+        page is cut there, and the new piece takes the suggestion's name."""
+        e = self._entry()
+        if not e or not e.has_plan or e.uid == self._export_uid or not 0 <= i < len(e.plan.suggestions):
+            return
+        g = e.plan.suggestions[i]
+        sec = self._section_of(e.plan, g.page) if g.page else -1
+        if sec < 0:
+            self.message.emit("No page was found for this one; use Split on the page where it begins.")
+            return
+        s = e.plan.sections[sec]
+        if s.start_page != g.page:
+            if s.paired_with is not None:
+                self.message.emit("Papers and marking schemes stay in pairs; splitting is for chapters.")
+                return
+            self._sel = sec
+            self.splitSectionAt(g.page)
+            new = e.plan.sections[sec + 1]
+            if new.start_page != g.page:
+                return
+            new.title = g.title or new.title
+            try:
+                new.kind = SectionKind(g.kind)
+            except ValueError:
+                pass
+            new.certainty, new.why = Certainty.SURE, ""
+        if g.page:
+            e.suggestions_taken.append(g.page)       # only now: a refused one was not taken
+        e.plan.suggestions.pop(i)
+        self._refresh_plan()
+
+    @Slot(int)
+    def dismissSuggestion(self, i: int) -> None:
+        """Not a start: the suggestion leaves Needs you."""
+        e = self._entry()
+        if e and e.has_plan and 0 <= i < len(e.plan.suggestions):
+            g = e.plan.suggestions.pop(i)
+            if g.page:
+                e.suggestions_dismissed.append(g.page)
+            self._refresh_plan()
+
+    # ---- fast review: one doubt at a time, page large, keys only (2.1 part 3) ----
+    reviewing = Property(bool, lambda s: s._reviewing, notify=reviewChanged)
+    reviewPosition = _pg_prop(lambda s: (f"{s._need + 1} of {len(s._needs.rows)}"
+                                         if s._cur_need() else ""), str)
+    reviewCanMove = _pg_prop(lambda s: bool(s._cur_need() and s._cur_need()["kind"] in ("section", "suggestion")), bool)
+    reviewAcceptText = _pg_prop(lambda s: s._review_accept_text(), str)
+    reviewRejectText = _pg_prop(lambda s: s._review_reject_text(), str)
+
+    def _review_section(self) -> Section | None:
+        """The doubtful section of the current row, if it is one (not a plan problem)."""
+        need, e = self._cur_need(), self._entry()
+        if not need or need["kind"] != "section" or not e or not e.has_plan:
+            return None
+        i = need["sectionIndex"]
+        s = e.plan.sections[i] if 0 <= i < len(e.plan.sections) else None
+        return s if s is not None and s.certainty == Certainty.CHECK else None
+
+    def _review_accept_text(self) -> str:
+        need = self._cur_need()
+        if not need:
+            return ""
+        if need["kind"] == "section":
+            return "Start is right" if self._review_section() else ""
+        return need["actionText"] or "OK"
+
+    def _review_reject_text(self) -> str:
+        need = self._cur_need()
+        if not need:
+            return ""
+        kind = need["kind"]
+        if kind == "section":
+            return "Not a start (join to the one before)" if self._review_section() else ""
+        return {"suggestion": "Not a start", "part": "Not a separate part"}.get(kind, "Leave as it is")
+
+    @Slot()
+    def startReview(self) -> None:
+        e = self._entry()
+        if not e or not e.has_plan or not self._needs.rows:
+            self.message.emit("Nothing needs you in this book.")
+            return
+        self._reviewing = True
+        self.selectNeed(self._need if self._cur_need() else 0)
+        self.reviewChanged.emit()
+
+    @Slot()
+    def endReview(self) -> None:
+        if self._reviewing:
+            self._reviewing = False
+            self.reviewChanged.emit()
+
+    def _review_next(self) -> None:
+        """After an answer the answered row is gone; the same position is now the next doubt."""
+        rows = self._needs.rows
+        if not rows:
+            self.endReview()
+            self.message.emit("Nothing left to decide in this book.")
+            return
+        self.selectNeed(min(max(self._need, 0), len(rows) - 1))
+
+    @Slot(int)
+    def reviewStep(self, step: int) -> None:
+        rows = self._needs.rows
+        if rows:
+            self.selectNeed(max(0, min(len(rows) - 1, (self._need if self._cur_need() else 0) + step)))
+
+    @Slot()
+    def reviewAccept(self) -> None:
+        """Enter: the doubt is answered the suggested way (a start: it is right)."""
+        need = self._cur_need()
+        if not need:
+            return
+        if need["kind"] == "section":
+            if self._review_section() is None:       # pages in no file etc.: only moving fixes it
+                self.message.emit("This needs a start moved: use the arrow keys.")
+                return
+            self.selectSection(need["sectionIndex"])
+            self.markLooksRight()
+        else:
+            self.acceptDoubtHere()
+        self._review_next()
+
+    @Slot()
+    def reviewReject(self) -> None:
+        """Delete: not a start (a doubtful chapter joins the one before), or leave the page as it is."""
+        need = self._cur_need()
+        if not need:
+            return
+        if need["kind"] == "section":
+            i = need["sectionIndex"]
+            if self._review_section() is None:
+                self.message.emit("This needs a start moved: use the arrow keys.")
+                return
+            if i <= 0:
+                self.message.emit("This is the first section; there is nothing before it to join.")
+                return
+            n_before = len(self._entry().plan.sections)
+            self._sel = i - 1
+            self.mergeWithNext()
+            if len(self._entry().plan.sections) == n_before:     # refused (a message said why)
+                self.selectSection(i)
+                return
+        else:
+            self.dismissDoubtHere()
+        self._review_next()
+
+    @Slot(int)
+    def reviewMove(self, delta: int) -> None:
+        """Left / Right: the start (or the possible start) is a page earlier or later."""
+        need, e = self._cur_need(), self._entry()
+        if not need or not e or not e.has_plan or not delta:
+            return
+        at = self._need
+        if need["kind"] == "section":
+            i = need["sectionIndex"]
+            if not 0 <= i < len(e.plan.sections):
+                return
+            self.selectSection(i)
+            self.nudgeStart(delta)
+        elif need["kind"] == "suggestion":
+            g = e.plan.suggestions[need["itemIndex"]]
+            if g.page and 1 <= g.page + delta <= e.plan.page_count:
+                g.page += delta
+                self._refresh_plan()
+        else:
+            return
+        if 0 <= at < len(self._needs.rows):
+            self.selectNeed(at)
+
+    @Slot()
+    def acceptDoubtHere(self) -> None:
+        """Pages tab: take the suggestion for the current page's open doubt (or, on a part in
+        Needs you, say the part is right)."""
+        need = self._cur_need()
+        if need and need["kind"] == "suggestion":
+            self.acceptSuggestion(need["itemIndex"])
+            return
+        if need and need["kind"] == "part":
+            sub = self._need_part(need)
+            if sub is not None:
+                sub.certainty = Certainty.SURE
+                self._refresh_plan()
+            return
+        if self._doubt_on_page() >= 0:
+            self.acceptPageDoubt(self._doubt_on_page())
+
+    @Slot()
+    def dismissDoubtHere(self) -> None:
+        need = self._cur_need()
+        if need and need["kind"] == "suggestion":
+            self.dismissSuggestion(need["itemIndex"])
+            return
+        if need and need["kind"] == "part":     # "not a separate part": drop it
+            sub = self._need_part(need)
+            if sub is not None:
+                self._entry().plan.sections[need["sectionIndex"]].subsections.remove(sub)
+                self._refresh_plan()
+            return
+        if self._doubt_on_page() >= 0:
+            self.dismissPageDoubt(self._doubt_on_page())
+
+    # ---- export ----------------------------------------------------------
+    exporting = Property(bool, lambda s: bool(s._export_uid), notify=exportChanged)
+    exportProgress = Property(float, lambda s: s._export_progress, notify=exportChanged)
+    exportStage = Property(str, lambda s: s._export_stage, notify=exportChanged)
+    exportBookName = Property(str, lambda s: (s.entry_by_uid(s._export_uid).name
+                                              if s.entry_by_uid(s._export_uid) else ""), notify=exportChanged)
+    lastExportFolder = Property(str, lambda s: s._last_export_dir, notify=exportChanged)
+
+    @Slot()
+    def requestExport(self) -> None:
+        """The Export button: ask for a folder once, ask once about open doubts, then export."""
+        why = self._export_blocker()
+        if why:
+            self.message.emit(why)
+            return
+        if self._demo:
+            self.message.emit("Demo mode: nothing is written. Start Split+ without --demo to export.")
+            return
+        e = self._entry()
+        parts = []
+        n_sec, n_pages, n_parts = e.section_doubts(), len(e.page_doubts), e.part_doubts()
+        if n_sec:
+            parts.append(_plural(n_sec, "section") + (" still needs you" if n_sec == 1 else " still need you"))
+        if n_parts:
+            parts.append(_plural(n_parts, "part inside a chapter") + (" still needs you" if n_parts == 1 else " still need you"))
+        if n_pages:
+            parts.append(_plural(n_pages, "page") + (" still needs you" if n_pages == 1 else " still need you"))
+        if e.parts_running:
+            parts.append("the parts inside the chapters are still being found, so part-page cuts "
+                         "and part files would be left out")
+        if e.quality_running:
+            parts.append("page checks are still running, so their fixes would be left out")
+        if parts:
+            text = " and ".join(parts)
+            self.confirmExport.emit(text[0].upper() + text[1:] + " — export anyway?")
+            return
+        self.exportNow()
+
+    @Slot()
+    def exportNow(self) -> None:
+        why = self._export_blocker()
+        if why:
+            self.message.emit(why)
+            return
+        e = self._entry()
+        choice, self._existing_choice = self._existing_choice or self.settings.if_split, ""
+        book_dir = self._book_dir_for(e.plan.pdf_path, self.settings.export_options())
+        if choice == "ask" and _has_files(book_dir):
+            self.askExisting.emit(f"This book already has files in {os.path.normpath(str(book_dir))}. "
+                                  "Keep both (the new files go to a new folder), or replace the files "
+                                  "that have the same names?")
+            return
+        self._start_export(e, choice)
+
+    def _start_export(self, e: BookEntry, choice: str) -> None:
+        """Write one book on the export lane (the checks were done by the caller)."""
+        plan = copy.deepcopy(e.plan)       # he may keep editing while it writes
+        out_dir, options = self._resolve_existing(plan.pdf_path, self.settings.export_options(), choice)
+        lib = self.library()
+        self._export_uid = e.uid
+        self._export_progress, self._export_stage = 0.0, "Starting"
+        self._export_cancel = threading.Event()
+        cancel = self._export_cancel
+        uid = e.uid
+        last = [0.0]
+
+        def progress(f: float, text: str) -> None:
+            now = time.monotonic()
+            if now - last[0] < 0.1 and f < 1:
+                return
+            last[0] = now
+
+            def show():
+                if self._export_uid == uid:
+                    self._export_progress, self._export_stage = float(f), str(text)
+                    self._refresh_books()
+                    self.exportChanged.emit()
+            self._post(show)
+
+        engine, name = list(e.engine_starts), e.name
+        taken, dismissed = list(e.suggestions_taken), list(e.suggestions_dismissed)
+        corrections_base = self._corrections_dir
+        # a joined book is remembered under its name beside the parts, not Split+'s working copy
+        home = self._home_of(plan.pdf_path)
+        joined = home != plan.pdf_path
+
+        def job():
+            result = export_book(plan, Path(plan.pdf_path), out_dir, options, progress, cancel.is_set,
+                                 rgb_cleaner)
+            if engine and result.status == ExportStatus.DONE:
+                try:   # what he chose (only a finished export counts); never fails the export
+                    corrections.record(plan.fingerprint, name, plan.page_count, engine,
+                                       corrections.starts_of(plan.sections),
+                                       [s.start_page for s in plan.sections if not s.included],
+                                       taken, dismissed, base=corrections_base)
+                except Exception:  # noqa: BLE001
+                    log.exception("corrections not recorded", extra={"book": name})
+            if result.status == ExportStatus.DONE and lib is not None and result.out_dir:
+                try:   # the history behind "already split on <date>"; never fails the export
+                    lib.record_split(home, result.out_dir, len(result.files), plan.fingerprint,
+                                     identify_from=plan.pdf_path if joined else None)
+                except Exception:  # noqa: BLE001
+                    log.exception("split not recorded in the history", extra={"book": plan.pdf_path})
+            self._post(lambda: self._export_done(uid, result))
+
+        self._export_lane.submit(job)
+        self._refresh_books()
+        self.exportChanged.emit()
+        self.stateChanged.emit()
+
+    # ---- Export all ready books ---------------------------------------------
+    def _is_ready(self, e: BookEntry) -> bool:
+        """Nothing left for him to decide, nothing still running, nothing blocking. Starts
+        learned from OTHER books (a publisher rule) are not his own choice for this book:
+        such a book waits until he has had it in front of him once."""
+        return (e.has_plan and not e.running and not e.parts_running and not e.section_doubts()
+                and not e.page_doubts and not e.part_doubts() and not e.plan.suggestions
+                and not self._learned_unseen(e) and not self._export_blocker(e))
+
+    @staticmethod
+    def _learned_unseen(e: BookEntry) -> bool:
+        return e.learned is not None and getattr(e.learned, "origin", "") == "publisher" and not e.learned_seen
+
+    readyCount = Property(int, lambda s: sum(1 for e in s._entries if s._is_ready(e)), notify=stateChanged)
+
+    @Slot()
+    def exportAllReady(self) -> None:
+        """Export, one after another, every book with nothing left in doubt. Books that still
+        need him are skipped and listed. A book already split here follows the "Already split"
+        setting; when that is "Ask me", it is skipped (one question per book would defeat the point)."""
+        if self._demo:
+            self.message.emit("Demo mode: nothing is written. Start Split+ without --demo to export.")
+            return
+        if self._export_uid or self._batch_running:
+            self.message.emit("An export is already running.")
+            return
+        todo, skipped = [], []
+        for e in self._entries:
+            name = book_short(e.name)
+            if self._learned_unseen(e) and e.has_plan and not e.running:
+                skipped.append(f"{name} (starts learned from other books: open it once to check)")
+            elif not self._is_ready(e):
+                skipped.append(f"{name} (still needs you)" if e.has_plan and not e.running
+                               else f"{name} (not ready yet)")
+            elif self.settings.if_split == "ask" and _has_files(
+                    self._book_dir_for(e.plan.pdf_path, self.settings.export_options())):
+                skipped.append(f"{name} (already split here)")
+            else:
+                todo.append(e.uid)
+        if not todo:
+            self.message.emit("No book is ready to export: each one still needs you or is being read.")
+            return
+        self._batch, self._batch_done, self._batch_failed, self._batch_skipped = todo, [], [], skipped
+        self._batch_running = True
+        self._next_in_batch()
+
+    def _next_in_batch(self) -> None:
+        while self._batch:
+            e = self.entry_by_uid(self._batch.pop(0))
+            if e is None:                       # removed meanwhile
+                continue
+            if not self._is_ready(e):           # he changed it meanwhile
+                self._batch_skipped.append(f"{book_short(e.name)} (changed, now needs you)")
+                continue
+            self._start_export(e, self.settings.if_split)
+            return
+        done, failed, skipped = self._batch_done, self._batch_failed, self._batch_skipped
+        self._batch_done, self._batch_failed, self._batch_skipped = [], [], []
+        self._batch_running = False
+        lines = [f"{_plural(len(done), 'book')} exported" + (": " + ", ".join(done) if done else "") + "."]
+        if failed:
+            lines.append("Did not finish: " + "; ".join(failed) + ".")
+        if skipped:
+            lines.append("Skipped: " + ", ".join(skipped) + ".")
+        self.batchFinished.emit(" ".join(lines))
+
+    @Slot()
+    def exportKeepBoth(self) -> None:
+        self._existing_choice = "keep"
+        self.exportNow()
+
+    @Slot()
+    def exportReplace(self) -> None:
+        self._existing_choice = "replace"
+        self.exportNow()
+
+    @Slot()
+    def cancelExport(self) -> None:
+        if self._export_uid:
+            if self._batch:
+                self._batch_skipped += [f"{book_short(x.name)} (stopped)" for x in
+                                        map(self.entry_by_uid, self._batch) if x]
+                self._batch = []
+            self._export_cancel.set()
+            self._export_stage = "Stopping…"
+            self.exportChanged.emit()
+
+    def _export_done(self, uid: int, result) -> None:
+        self._export_uid = 0
+        folder = str(result.out_dir) if result.out_dir else ""
+        if folder:
+            self._last_export_dir = folder
+        if result.status == ExportStatus.DONE:
+            n = len(result.files)
+            text = f"{_plural(n, 'file')} written to {folder}."
+            if result.warnings:
+                text += " Note: " + result.warnings[0]
+            e = self.entry_by_uid(uid)
+            if e:
+                e.exported_to = folder
+            self.historyVm.refresh()
+            if self.settings.open_after_export and folder and os.path.isdir(folder) and not self._batch_running:
+                try:
+                    self._open_folder(folder)
+                except Exception:  # noqa: BLE001  never fails the export
+                    log.exception("output folder not opened", extra={"folder": folder})
+        else:
+            text = result.message
+        self._refresh_books()
+        self.exportChanged.emit()
+        self.stateChanged.emit()
+        if self._batch_running:                                     # part of "Export all ready books"
+            e = self.entry_by_uid(uid)
+            name = book_short(e.name) if e else "a book"
+            if result.status == ExportStatus.DONE:
+                self._batch_done.append(name)
+            else:
+                self._batch_failed.append(f"{name} ({text})")
+            self._next_in_batch()
+            return
+        self.exportFinished.emit(text, result.status == ExportStatus.DONE)
+
+    @Slot()
+    def openOutputFolder(self) -> None:
+        folder = self._last_export_dir or self.settings.output_dir
+        if not folder and self._entry():
+            folder = str(Path(self._home_of(self._entry().plan.pdf_path)).parent)
+        if folder and os.path.isdir(folder):
+            self._open_folder(folder)
+        else:
+            self.message.emit("The output folder does not exist yet.")
+
+    # ---- settings --------------------------------------------------------
+    def _save_settings(self) -> None:
+        try:
+            self.settings.save(self._settings_path)
+        except OSError as ex:
+            log.exception("settings not saved")
+            self.message.emit(f"Settings could not be saved: {ex}")
+        self.settingsChanged.emit()
+        self.stateChanged.emit()          # the export target shown on the Output tab
+
+    def _sp(fn, t, sig=settingsChanged):  # noqa: N805
+        return Property(t, fn, notify=sig)
+
+    outputFolder = _sp(lambda s: os.path.normpath(s.settings.output_dir) if s.settings.output_dir else "", str)
+    besideBook = _sp(lambda s: not s.settings.output_dir, bool)
+    openAfterExport = _sp(lambda s: bool(s.settings.open_after_export), bool)
+    ifSplitOptions = _sp(lambda s: [label for label, _ in IF_SPLIT_CHOICES], list)
+    ifSplitIndex = _sp(lambda s: [v for _, v in IF_SPLIT_CHOICES].index(s.settings.if_split), int)
+    lastAddFolder = _sp(lambda s: s._last_add_folder(), QUrl)
+    presetOptions = _sp(lambda s: [PRESETS[p].label for p in Preset], list)
+    presetIndex = _sp(lambda s: [p.value for p in Preset].index(s.settings.preset), int)
+    presetMeaning = _sp(lambda s: PRESETS[Preset(s.settings.preset)].meaning, str)
+    namingOptions = _sp(lambda s: [label for label, _ in s._naming_choices()], list)
+    namingIndex = _sp(lambda s: [p for _, p in s._naming_choices()].index(s.settings.chapter_pattern), int)
+    layoutOptions = _sp(lambda s: [label for label, _ in LAYOUT_CHOICES], list)
+    layoutIndex = _sp(lambda s: [v.value for _, v in LAYOUT_CHOICES].index(s.settings.paper_layout), int)
+    sizeCapOptions = _sp(lambda s: [label for label, _ in s._size_choices()], list)
+    sizeCapIndex = _sp(lambda s: [v for _, v in s._size_choices()].index(s.settings.max_mb), int)
+    includeFrontMatter = _sp(lambda s: bool(s.settings.include_front_matter), bool)
+    updateFeed = _sp(lambda s: s.settings.update_feed_url, str)
+    cocFolders = _sp(lambda s: bool(s.settings.coc_folders), bool)
+    bookmarks = _sp(lambda s: bool(s.settings.bookmarks), bool)
+    bookmarksSupported = Property(bool, lambda s: bookmarks_supported(), constant=True)
+    partFolders = _sp(lambda s: bool(s.settings.part_folders), bool)
+    partFoldersSupported = Property(bool, lambda s: part_folders_supported(), constant=True)
+    subsectionFiles = _sp(lambda s: bool(s.settings.subsection_files), bool)
+    indexFile = _sp(lambda s: bool(s.settings.index_file), bool)
+    searchableText = _sp(lambda s: bool(s.settings.searchable_text), bool)
+    midPageOptions = _sp(lambda s: [label for label, _ in MID_PAGE_CHOICES], list)
+    midPageIndex = _sp(lambda s: [v.value for _, v in MID_PAGE_CHOICES].index(s.settings.mid_page), int)
+    darkLook = _sp(lambda s: bool(s.settings.dark), bool)
+    ribbonCollapsed = _sp(lambda s: bool(s.settings.ribbon_collapsed), bool)
+    sidebarFolded = _sp(lambda s: bool(s.settings.sidebar_folded), bool)
+    pagePanelOpen = _sp(lambda s: bool(s.settings.page_panel), bool)
+    windowPlace = _sp(lambda s: s._window_place(), list)
+    lastView = _sp(lambda s: max(0, min(5, int(s.settings.last_view))), int)
+    versionText = Property(str, lambda s: f"{appinfo.APP_NAME} {appinfo.VERSION}", constant=True)
+    publisherText = Property(str, lambda s: f"by {appinfo.PUBLISHER}", constant=True)
+    # AGPL section 5(d): the About box shows the copyright, the licence, NO WARRANTY,
+    # and where the licence and the source code are.
+    legalText = Property(str, lambda s: (
+        f"© 2026 {appinfo.PUBLISHER}. {appinfo.APP_NAME} is free software under the "
+        f"{appinfo.LICENCE_NAME} (AGPL-3.0), with NO WARRANTY. The licence and the licences "
+        f"of the software it includes are in LICENSE.txt and THIRD-PARTY-LICENCES.txt in the "
+        f"{appinfo.APP_NAME} program folder."), constant=True)
+    sourceUrl = Property(str, lambda s: appinfo.SOURCE_URL, constant=True)
+
+    def _naming_choices(self) -> list[tuple[str, str]]:
+        ch = list(NAMING_CHOICES)
+        if self.settings.chapter_pattern not in [p for _, p in ch]:
+            ch.append((f"Custom: {self.settings.chapter_pattern}", self.settings.chapter_pattern))
+        return ch
+
+    def _size_choices(self) -> list[tuple[str, float]]:
+        ch = list(SIZE_CAP_CHOICES)
+        if self.settings.max_mb not in [v for _, v in ch]:
+            ch.append((f"{self.settings.max_mb:g} MB (split bigger files into parts)", self.settings.max_mb))
+        return ch
+
+    @Slot("QVariant")
+    def setOutputFolder(self, url) -> None:
+        p = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(url).toLocalFile() or str(url))
+        if p:
+            self.settings.output_dir = os.path.normpath(p)
+            self._save_settings()
+
+    @Slot(bool)
+    def setOpenAfterExport(self, on: bool) -> None:
+        self.settings.open_after_export = bool(on)
+        self._save_settings()
+
+    @Slot(int)
+    def setIfSplit(self, i: int) -> None:
+        if 0 <= i < len(IF_SPLIT_CHOICES):
+            self.settings.if_split = IF_SPLIT_CHOICES[i][1]
+            self._save_settings()
+
+    def _last_add_folder(self) -> QUrl:
+        d = self.settings.last_add_dir
+        return QUrl.fromLocalFile(d if d and os.path.isdir(d) else str(Path.home() / "Documents"))
+
+    def _remember_add_dir(self, folder: str) -> None:
+        folder = os.path.normpath(folder) if folder else ""
+        if folder and folder != self.settings.last_add_dir and os.path.isdir(folder):
+            self.settings.last_add_dir = folder
+            self._save_settings()
+
+    @Slot()
+    def useBesideBook(self) -> None:
+        """Back to the default: each book's PDFs go into a folder beside the book."""
+        self.settings.output_dir = ""
+        self._save_settings()
+
+    @Slot(int)
+    def setPreset(self, i: int) -> None:
+        presets = list(Preset)
+        if 0 <= i < len(presets):
+            self.settings.preset = presets[i].value
+            self._save_settings()
+
+    @Slot(int)
+    def setNaming(self, i: int) -> None:
+        ch = self._naming_choices()
+        if 0 <= i < len(ch):
+            self.settings.chapter_pattern = ch[i][1]
+            self._save_settings()
+
+    @Slot(int)
+    def setLayout(self, i: int) -> None:
+        if 0 <= i < len(LAYOUT_CHOICES):
+            self.settings.paper_layout = LAYOUT_CHOICES[i][1].value
+            self._save_settings()
+
+    @Slot(int)
+    def setSizeCap(self, i: int) -> None:
+        ch = self._size_choices()
+        if 0 <= i < len(ch):
+            self.settings.max_mb = float(ch[i][1])
+            self._save_settings()
+
+    @Slot(bool)
+    def setIncludeFrontMatter(self, on: bool) -> None:
+        self.settings.include_front_matter = bool(on)
+        self._save_settings()
+
+    @Slot(str)
+    def setUpdateFeed(self, text: str) -> None:
+        text = text.strip()
+        if text != self.settings.update_feed_url:
+            self.settings.update_feed_url = text
+            self._save_settings()
+
+    @Slot(bool)
+    def setCocFolders(self, on: bool) -> None:
+        self.settings.coc_folders = bool(on)
+        self._save_settings()
+
+    @Slot(bool)
+    def setBookmarks(self, on: bool) -> None:
+        self.settings.bookmarks = bool(on)
+        self._save_settings()
+
+    @Slot(bool)
+    def setPartFolders(self, on: bool) -> None:
+        self.settings.part_folders = bool(on)
+        self._save_settings()
+
+    @Slot(bool)
+    def setSubsectionFiles(self, on: bool) -> None:
+        self.settings.subsection_files = bool(on)
+        self._save_settings()
+
+    @Slot(bool)
+    def setIndexFile(self, on: bool) -> None:
+        self.settings.index_file = bool(on)
+        self._save_settings()
+
+    @Slot(bool)
+    def setSearchableText(self, on: bool) -> None:
+        self.settings.searchable_text = bool(on)
+        self._save_settings()
+
+    @Slot(int)
+    def setMidPage(self, i: int) -> None:
+        if 0 <= i < len(MID_PAGE_CHOICES):
+            self.settings.mid_page = MID_PAGE_CHOICES[i][1].value
+            self._save_settings()
+
+    # ---- the rescan list as a file ------------------------------------------
+    rescanFileName = Property(str, lambda s: s._rescan_file_name(), notify=stateChanged)
+    rescanFolder = Property(QUrl, lambda s: s._rescan_folder(), notify=stateChanged)
+
+    def _rescan_file_name(self) -> str:
+        e = self._entry()
+        return f"{book_short(e.name)} - Rescan list.csv" if e else "Rescan list.csv"
+
+    def _rescan_folder(self) -> QUrl:
+        base = self.settings.output_dir
+        if not base and self._entry():
+            base = str(Path(self._home_of(self._entry().plan.pdf_path)).parent)
+        return QUrl.fromLocalFile(base if base and Path(base).is_dir() else str(Path.home() / "Documents"))
+
+    @Slot("QVariant", result=str)
+    def exportRescanList(self, url) -> str:
+        """Save the rescan list as .csv (opens in Excel) or .txt where he chose. Returns the path, or "" if it
+        could not be written (a message says why)."""
+        e = self._entry()
+        report = e.report if e else None
+        if report is None or not getattr(report, "rescan", None):
+            self.message.emit("There is no rescan list to save for this book.")
+            return ""
+        p = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(url).toLocalFile() or str(url))
+        if not p:
+            return ""
+        if Path(p).suffix.lower() not in (".csv", ".txt"):
+            p += ".csv"
+        try:
+            from splitplus.quality import write_rescan_list
+            where = e.join.label if e.join is not None else None   # which part file to rescan
+            written = write_rescan_list(report, p, where=where)   # temp file, then rename: never half a list
+        except Exception as ex:  # noqa: BLE001
+            log.exception("rescan list not saved", extra={"path": p})
+            self.message.emit(f"The rescan list could not be saved: {ex}")
+            return ""
+        self.message.emit(f"Rescan list saved: {written}")
+        return str(written)
+
+    @Slot(bool)
+    def setDarkLook(self, on: bool) -> None:
+        self.settings.dark = bool(on)
+        self.apply_look()
+        self._save_settings()
+
+    def apply_look(self) -> None:
+        """The standard controls (lists, switches, scroll bars) follow the same light or dark look."""
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.styleHints().setColorScheme(Qt.ColorScheme.Dark if self.settings.dark else Qt.ColorScheme.Light)
+
+    @Slot(bool)
+    def setRibbonCollapsed(self, on: bool) -> None:
+        if bool(on) != self.settings.ribbon_collapsed:
+            self.settings.ribbon_collapsed = bool(on)
+            self._save_settings()
+
+    @Slot(bool)
+    def setSidebarFolded(self, on: bool) -> None:
+        if bool(on) != self.settings.sidebar_folded:
+            self.settings.sidebar_folded = bool(on)
+            self._save_settings()
+
+    @Slot(bool)
+    def setPagePanelOpen(self, on: bool) -> None:
+        if bool(on) != self.settings.page_panel:
+            self.settings.page_panel = bool(on)
+            self._save_settings()
+
+    def _window_place(self) -> list:
+        """[x, y, w, h, maximized] saved at the last close, or [] (first start, or unreadable)."""
+        try:
+            parts = self.settings.window_place.split(",")
+            if len(parts) != 5:
+                return []
+            x, y, w, h = (int(float(p)) for p in parts[:4])
+            if w < 400 or h < 300:
+                return []
+            return [x, y, w, h, parts[4].strip() == "1"]
+        except ValueError:
+            return []
+
+    @Slot(int, int, int, int, bool, int)
+    def saveWindowState(self, x: int, y: int, w: int, h: int, maximized: bool, view: int) -> None:
+        """Called once as the window closes: where it was, how big, and which place was open."""
+        place = f"{int(x)},{int(y)},{int(w)},{int(h)},{1 if maximized else 0}"
+        view = max(0, min(5, int(view)))
+        if place != self.settings.window_place or view != int(self.settings.last_view):
+            self.settings.window_place = place
+            self.settings.last_view = view
+            self._save_settings()
+
+    @Slot()
+    def openLogFolder(self) -> None:
+        try:
+            folder = appinfo.logs_dir()
+        except OSError as ex:
+            self.message.emit(f"The log folder could not be opened: {ex}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    @Slot("QVariant")
+    def scanFolder(self, url) -> None:
+        """Add folder: look for books on a worker thread; the list to choose from comes back."""
+        if self._demo:
+            self.message.emit("Demo mode: books cannot be added. Start Split+ without --demo.")
+            return
+        p = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(url).toLocalFile() or str(url))
+        self._remember_add_dir(p)
+        self.folderScanVm.start(url)
+
+    # ---- updates -----------------------------------------------------------
+    updateState = Property(str, lambda s: s._update_state, notify=updateChanged)
+    updateVersion = Property(str, lambda s: (s._update_found.manifest.version
+                                             if s._update_found and s._update_found.manifest else ""),
+                             notify=updateChanged)
+    updateButtonText = Property(str, lambda s: s._update_button_text(), notify=updateChanged)
+    updateStatus = Property(str, lambda s: s._update_status, notify=updateChanged)
+
+    def _update_button_text(self) -> str:
+        if self._update_state == "downloading":
+            return f"Downloading {round(self._update_progress * 100)}%"
+        if self._update_state == "installing":
+            return "Starting the update…"
+        if self._update_found and self._update_found.manifest:
+            return f"Update to {self._update_found.manifest.version}"
+        return ""
+
+    @Slot()
+    def checkForUpdates(self, quiet: bool = False) -> None:
+        from splitplus import update
+        if self._update_state in ("downloading", "installing"):
+            return
+        feed = self.settings.update_feed_url or None
+        self._update_status = "Checking for updates…"
+        self.updateChanged.emit()
+
+        def done(res):
+            self._post(lambda: self._update_checked(res, quiet))
+        self._update_job = update.Job(lambda _c: update.check(feed), on_done=done)
+
+    def _update_checked(self, res, quiet: bool) -> None:
+        from splitplus import update
+        if not isinstance(res, update.CheckResult):
+            self._update_status = "Could not check for updates."
+        elif res.status == update.CheckStatus.NEWER:
+            self._update_found = res
+            self._update_state = "available"
+            self._update_status = f"Version {res.manifest.version} is available."
+        elif res.status == update.CheckStatus.UP_TO_DATE:
+            self._update_status = f"Up to date ({res.current})."
+        else:
+            self._update_status = f"No update information ({res.why})."
+        self.updateChanged.emit()
+        if not quiet:
+            self.message.emit(self._update_status)
+
+    @Slot()
+    def installUpdate(self) -> None:
+        """Download, verify, then hand over to the installer; never while a job runs."""
+        from splitplus import update
+        found = self._update_found
+        if not found or self._update_state in ("downloading", "installing"):
+            return
+        if self.is_busy():
+            self.message.emit(NOT_NOW)
+            return
+        self._update_state, self._update_progress = "downloading", 0.0
+        self.updateChanged.emit()
+
+        def progress(done: int, total: int) -> None:
+            def show():
+                self._update_progress = done / total if total else 0.0
+                self.updateChanged.emit()
+            self._post(show)
+
+        def work(cancel):
+            got = update.download(found, cancel=cancel, progress=progress)
+            if got.status != update.DownloadStatus.OK:
+                return got
+            self._post(self._set_installing)
+            return update.install(got.path, found.manifest, is_busy=self.is_busy,
+                                  request_quit=lambda: self._post(self._quit_for_update))
+
+        self._update_job = update.Job(work, on_done=lambda r: self._post(lambda: self._install_result(r)))
+
+    def _set_installing(self) -> None:
+        self._update_state = "installing"
+        self.updateChanged.emit()
+
+    def _install_result(self, r) -> None:
+        from splitplus import update
+        if isinstance(r, update.InstallResult) and r.status == update.InstallStatus.LAUNCHED:
+            return  # the app is closing
+        self._update_state = "available"
+        why = getattr(r, "why", "") or str(r)
+        if isinstance(r, update.InstallResult) and r.status == update.InstallStatus.BUSY:
+            self.message.emit(why or NOT_NOW)
+        else:
+            self.message.emit(f"The update did not go ahead: {why}")
+        self.updateChanged.emit()
+
+    def _quit_for_update(self) -> None:
+        self.shutdown()
+        self.quitRequested.emit()
+
+    # ---- app life ------------------------------------------------------------
+    def show_error(self, text: str) -> None:
+        self.errorShown.emit(text)
+
+    def shutdown(self) -> None:
+        """Stop background work quickly (window closing or update). An export in
+        progress is cancelled and waited for, so it can remove its unfinished file."""
+        if self._shut:
+            return
+        self._shut = True
+        for e in self._entries:
+            e.analyse_cancel.set()
+            e.quality_cancel.set()
+        self._export_cancel.set()
+        self.folderScanVm.shutdown()
+        self.chaptersVm.shutdown()
+        self.joinVm.shutdown()
+        for lane in (self._intake, self._analyse_lane, self._quality_lane, self._export_lane):
+            lane.stop()
+        if self._export_uid:
+            self._export_lane.join(20)
+
+
+class _Unreadable(Exception):
+    pass
+
+
+class PageProvider(QQuickImageProvider):
+    """Renders page pictures: image://pages/<book uid>/<page>."""
+
+    def __init__(self, backend: Backend):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self._backend = backend
+        self._paths: dict[int, str] = {}
+        self._docs: dict[int, pymupdf.Document] = {}
+        self._lock = threading.Lock()  # PyMuPDF is not thread-safe; Qt calls us from its loader threads
+
+    def path_for(self, uid: int) -> str | None:
+        e = self._backend.entry_by_uid(uid)
+        return e.plan.pdf_path if e else self._paths.get(uid)
+
+    def forget(self, uid: int) -> None:
+        with self._lock:
+            doc = self._docs.pop(uid, None)
+            self._paths.pop(uid, None)
+            if doc is not None:
+                doc.close()
+
+    def requestImage(self, id, size, requestedSize):  # noqa: A002
+        """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned)."""
+        try:
+            head, _, query = id.partition("?")
+            uid, page = (int(x) for x in head.split("/"))
+            img = self._render(uid, page, requestedSize)
+            rot = next((int(v) for k, _, v in (p.partition("=") for p in query.split("&")) if k == "rot"), 0)
+            if rot % 360:
+                img = img.transformed(QTransform().rotate(rot % 360))
+            return img
+        except Exception:  # a missing file must never break the window: show a grey page
+            img = QImage(max(requestedSize.width(), 100), max(requestedSize.height(), 140), QImage.Format.Format_RGB32)
+            img.fill(0xFFEEEEEE)
+            return img
+
+    def _render(self, uid, page, requestedSize):
+        with self._lock:
+            doc = self._docs.get(uid)
+            if doc is None:
+                path = self.path_for(uid)
+                if not path:
+                    raise FileNotFoundError(uid)
+                doc = self._docs[uid] = pymupdf.open(path)
+                self._paths[uid] = path
+            pg = doc[min(max(page, 1), doc.page_count) - 1]
+            h = requestedSize.height() if requestedSize.height() > 0 else 400
+            zoom = h / max(pg.rect.height, 1)
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+        return img

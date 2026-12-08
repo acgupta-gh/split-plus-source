@@ -1,0 +1,153 @@
+# Changelog
+
+Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
+only; `tests/test_release.py` fails if this file, the installer script and
+appinfo disagree. Mark an entry "unreleased" until it ships.
+
+## [2.2.1] - 2026-12-08
+
+- **Split+ is free software.** It is released under the GNU Affero General
+  Public License 3.0 (it uses PyMuPDF, which is under the same licence). The
+  source code of each version is public at
+  https://github.com/acgupta-gh/split-plus-source. Split+ comes with NO
+  WARRANTY.
+- **Licences included.** The installer shows the licence, and the program
+  folder now holds `LICENSE.txt` and `THIRD-PARTY-LICENCES.txt`, the licences
+  of everything Split+ includes (Python, PyMuPDF and MuPDF, Qt for Python,
+  OpenCV, NumPy, PyWinRT). Help > About says so and links to the source.
+- The installer no longer carries two packages Split+ never used.
+- Also includes everything in 2.2.0 (join parts, new logo, start-up, History),
+  which was not published as a download.
+
+## [2.2.0] - 2026-12-07
+
+- **Join parts into one book** (Home > Join parts, Ctrl+Shift+J). For a book
+  scanned in several files: pick the parts, check their order (move up or
+  down, or take one out), and Split+ joins them into one book. Then it finds
+  the chapters across the whole book: a chapter that ran from Part 1 into
+  Part 2 comes out whole, and the contents page in Part 1 now covers the
+  chapters in Part 2. The files are named without "_P1" and saved beside the
+  parts. Your part files are never changed.
+- **Join check.** A page scanned twice where two parts meet is shown, with a
+  tick box to leave it out. Pages missing at a join appear in the rescan list
+  like any missing page. The rescan list also says which part file to rescan
+  ("Part 2, page 14"), on screen and in the saved list.
+- **Suggested, never automatic.** Files named ..._P1, ..._P2 (or "Part 1",
+  "Vol 1") in one folder, or two books in one folder whose printed page
+  numbers carry on, show a bar: "look like parts of one book. Join them?"
+  Files ending in a bare _1, _2 are never taken for parts (those are usually
+  different books or editions). "Not parts" hides the suggestion.
+- **Join only (save one PDF)** joins the parts and saves the one PDF beside
+  them without splitting. **Save joined book** (Home > Joined) does the same
+  for a joined book in the list. A file that is already there is kept; the
+  new one gets " (2)".
+- **New logo, now in the taskbar.** An open book in two halves with a gold
+  cut line and a gold +. The taskbar, the window, the shortcuts and the
+  installer all show it (the taskbar showed a blank icon before). The window
+  title reads "Split+ by AC GUPTA".
+- **Light / dark switch at the top right** (Ctrl+Shift+L), as in Tax+.
+- **Narrower left panel** that folds to icons (button at its foot, Ctrl+B).
+- **Page panel hides fully.** The first-and-last-page panel beside the
+  chapter list hides with its arrow or F6; the list then takes the whole
+  width. A slim "Pages" strip brings it back. Split+ remembers your choice.
+- **Opens as you left it:** same window size and place (if that screen is
+  still there, and never larger than the screen), and the same place
+  (Chapters, History...) in front.
+- **History:** a search box, sort by newest or by name, and per book "Open
+  the book again" and "Remove from history" (the files on disk are never
+  deleted).
+- **Recent splits on the start screen:** the last 5, one click to their
+  folder or to open the book again.
+- **Right-click a book** in the left list: Show in folder, Re-analyse,
+  Remove from the list.
+- **Faster start:** the window appears about 0.6 s sooner (places and
+  dialogs you have not opened yet are built just after it shows).
+- **Uninstall keeps your work:** History, chapter matches, learned layouts,
+  corrections and settings stay; only caches and downloads are removed.
+- **Join parts fixes:** a part moved or renamed after the check is reported
+  (the Join button no longer seems to do nothing); a join check that could
+  not run no longer reads as "no page is repeated"; parts suggested from
+  their printed page numbers keep that order; removing a joined book can no
+  longer delete the working copy of a book joined just after it.
+
+## [2.1.0] - 2026-12-07
+
+- **By chapter, across books** (new place in the left panel, Ctrl+6). Tick
+  books you have already split. Split+ matches their chapters by title. You
+  confirm each match once per subject, and Split+ remembers it. Then it either
+  copies every book's version of a chapter into one chapter folder
+  (`<Subject>\<NN Chapter>\<Book> - Ch NN - Title.pdf`), or joins them into one
+  PDF per chapter with a bookmark for each book. Nothing is overwritten. A file
+  that already exists is kept, and the new one gets " (2)".
+- **Learns from your fixes.** Open a book you have exported before and your own
+  chapter starts come back. If you made the same fix again and again for one
+  publisher (for example, every chapter one page later), Split+ applies it to
+  that publisher's next book. Each learned change is labelled "learned", and a
+  blue bar under the plan offers "Undo learned". "Export all ready" waits until
+  you have opened a book once if its fixes were learned from other books.
+- **No silent miss.** A page that looks like a chapter or paper opener but was
+  not taken now shows up as a one-click suggestion.
+- **Fast review** (Home > Check > Review, or F9). It shows one doubt at a time
+  with the page large. Enter accepts, Delete rejects, Left and Right move the
+  start one page, Up and Down go to the next doubt, Esc closes.
+- **Output beside the book** by default (a folder named after the book). The
+  Output tab's "Folder…" picks one folder for everything.
+- **Export all ready (N)** on Home splits every book that has nothing in doubt,
+  one after another, and shows one summary at the end.
+- **Already split?** The Output tab now has a choice: Ask me (default), Keep
+  both (a new "<book> (2)" folder), or Replace.
+- **Open the folder** after an export (on by default).
+- Add books and Add folder open where you last were.
+- Split+ keeps a small record of your fixes on this PC (page numbers and
+  titles only) so later engine fixes can aim at real mistakes.
+- Fixed: a rare test-time warning when switching books quickly.
+
+## [2.0.0] - 2026-12-07
+
+Split+ 2.0 is a new app, rebuilt from the ground up. Give it a textbook,
+question bank or sample-paper book (scanned or digital) and it gives back one
+clean PDF per chapter, paper or marking scheme.
+
+What is new since 1.5.3:
+
+- **Faster** than 1.5.3 at reading and planning a book.
+- **One simple window.** Your books on the left (a panel like Tax+'s), the
+  chapter plan in the middle, and a ribbon across the top (like PDFrig's) with
+  keyboard shortcuts. Settings live in a drawer, out of the way.
+- **Finds the chapters itself.** Each chapter shows its first page, title and
+  page range, marked "sure" or "check". Click one to see its first and last page
+  side by side; drag an edge to move it.
+- **"Needs you"** lists only the real doubts. **"Fixed for you"** lists what it
+  repaired by itself (turned pages, blank pages), and each fix can be undone.
+- **Missing, repeated or out-of-order pages** are found from the printed page
+  numbers, and each book gets a rescan list.
+- **Bad scans are flagged:** cut off at an edge, blurry, too faint, half-scanned
+  or shadowed. Only clear cases reach you.
+- **Chapter sections** (theory, revision, MCQs, exercises, case studies,
+  answers) become bookmarks inside each chapter, or separate files if you wish.
+- **Mid-page split:** where a part ends half-way down a page, the page is cut at
+  that line so each file holds only its own part.
+- **Bookmarks** in every output file, plus an index file for each book.
+- **Duplicate-book warning:** it tells you when a book is already in the list or
+  was already split, and where to.
+- **A whole folder at once,** with files named in your COC style.
+- **Searchable text** in scanned outputs (optional).
+- **Safe export:** your original book files are never changed.
+- **Updates itself.** When a new version is out, Split+ offers it, checks the
+  download is genuine, installs it and reopens. It waits while a job is running.
+- **Tidy after a crash.** If Split+ is closed from Task Manager or crashes,
+  its background helpers now close by themselves instead of staying in memory.
+
+Known limits (please check the plan before exporting):
+
+- **Most chapter starts are marked "check", not "sure".** Split+ asks rather
+  than guesses, so on some books the "Needs you" list is long. A start marked
+  "sure" has been right on every test book.
+- **A chapter can occasionally be missed** on books from publishers Split+ has
+  not seen before (about 9 in 100 starts on new test books). Glance through the
+  plan and add a start where two chapters run together.
+- **A section can start one page off** where its first page is printed
+  sideways or is a short intro page (for example a Mind Maps or Concept Maps
+  section).
+- **End-of-unit question sections** (such as "Value Based and HOTS Questions")
+  may come out as their own file instead of staying with the last chapter.

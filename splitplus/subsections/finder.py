@@ -1,0 +1,268 @@
+"""find_subsections: the parts inside each chapter, and part-page starts.
+
+Runs on a worker thread after the chapter plan is shown. Pages are read by a
+pool of threads (each with its own copy of the PDF); Windows OCR waits release
+Python's lock, so they run side by side. Cancelling is a normal outcome: the
+plan comes back unchanged with a note.
+"""
+from __future__ import annotations
+
+import copy
+import os
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import pymupdf
+
+from ..log import get_logger
+from ..models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
+from . import headings as hd
+from .pagelines import HEADER_ZONE, Line, PageLines, read_page
+
+log = get_logger("splitplus.subsections")
+
+THREADS = 8
+CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
+
+
+@dataclass
+class SubsectionScan:
+    plan: BookPlan
+    cancelled: bool = False
+    seconds: float = 0.0
+    pages_read: int = 0
+    pages_ocr: int = 0
+    ocr_seconds: float = 0.0     # summed over threads
+    failed_pages: int = 0
+
+
+def find_subsections(pdf_path, plan: BookPlan, progress: Callable[[float, str], None] | None = None,
+                     cancel: Callable[[], bool] | None = None) -> BookPlan:
+    """A copy of plan with each chapter's sub-sections filled in (replacing any
+    it had) and with start_y / end_y set where a section's heading sits
+    part-way down its first page. Doubtful ones carry Certainty.CHECK."""
+    return scan_subsections(pdf_path, plan, progress, cancel).plan
+
+
+# ------------------------------------------------------------ reading pages
+
+def _pages_to_read(plan: BookPlan, dropped: set[int]) -> list[int]:
+    want: set[int] = set()
+    order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
+    for i, s in enumerate(order):
+        if not s.included and s.kind != SectionKind.CHAPTER:
+            continue
+        if s.kind == SectionKind.CHAPTER and s.included:
+            want.update(range(s.start_page, s.end_page + 1))
+        if i and _adjacent(order[i - 1], s):
+            want.add(s.start_page)
+    return sorted(p for p in want if 1 <= p <= plan.page_count and p not in dropped)
+
+
+def _adjacent(prev: Section, s: Section) -> bool:
+    return prev.end_page == s.start_page - 1 and prev.end_y >= 1.0 and s.start_y <= 0.0
+
+
+def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
+                     threads: int = THREADS) -> SubsectionScan:
+    t0 = time.perf_counter()
+    out = copy.deepcopy(plan)
+    rot: dict[int, int] = {}
+    dropped: set[int] = set()
+    for f in plan.fixes:
+        if f.applied and f.kind == FixKind.ROTATE:
+            rot[f.page] = (rot.get(f.page, 0) + f.rotate_degrees) % 360
+        elif f.applied and f.kind == FixKind.DROP_BLANK:
+            dropped.add(f.page)
+    todo = _pages_to_read(plan, dropped)
+    scan = SubsectionScan(out)
+    local = threading.local()
+    docs: list[pymupdf.Document] = []
+    lock = threading.Lock()
+    path = str(Path(pdf_path))
+
+    def read(p: int) -> PageLines:
+        d = getattr(local, "doc", None)
+        if d is None:
+            d = local.doc = pymupdf.open(path)
+            with lock:
+                docs.append(d)
+        return read_page(d[p - 1], p, rot.get(p, 0))
+
+    pages: dict[int, PageLines] = {}
+    stop = False
+    ex = ThreadPoolExecutor(max_workers=max(1, min(threads, os.cpu_count() or 4)),
+                            thread_name_prefix="subsections")
+    try:
+        pending = {ex.submit(read, p): p for p in todo}
+        done = 0
+        while pending:
+            if cancel and cancel():
+                stop = True
+                break
+            finished, _ = wait(list(pending), timeout=0.25, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                p = pending.pop(fut)
+                done += 1
+                try:
+                    pl = fut.result()
+                except Exception:
+                    log.warning("page not read", exc_info=True, extra={"page": p})
+                    scan.failed_pages += 1
+                    continue
+                pages[p] = pl
+                if pl.method == "ocr":
+                    scan.pages_ocr += 1
+                    scan.ocr_seconds += pl.ocr_seconds
+            if progress and finished:
+                progress(min(0.99, done / max(1, len(todo))), f"Looking for parts of chapters: page {done} of {len(todo)}")
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
+        for d in docs:
+            d.close()
+    scan.pages_read = len(pages)
+    if stop:
+        scan.plan = copy.deepcopy(plan)
+        scan.plan.notes.append(CANCEL_NOTE)
+        scan.cancelled = True
+        scan.seconds = round(time.perf_counter() - t0, 2)
+        log.info("subsections cancelled", extra={"pages_read": len(pages)})
+        return scan
+
+    _refine_starts(out, pages)
+    for s in out.sections:
+        if s.kind == SectionKind.CHAPTER and s.included:
+            s.subsections = _parts_of(s, pages)
+    if scan.failed_pages:
+        out.notes.append(f"{scan.failed_pages} page(s) could not be read while looking for parts of chapters.")
+    scan.seconds = round(time.perf_counter() - t0, 2)
+    if progress:
+        progress(1.0, "Parts of chapters found")
+    log.info("subsections done", extra={"pages_read": scan.pages_read, "pages_ocr": scan.pages_ocr,
+                                        "seconds": scan.seconds,
+                                        "parts": sum(len(s.subsections) for s in out.sections)})
+    return scan
+
+
+# ------------------------------------------------------------ part-page starts
+
+def _top_heading_score(s: Section, ln: Line) -> float:
+    if not ln.text:
+        return 0.0
+    if s.kind == SectionKind.CHAPTER:
+        words = hd.CHAPTER_WORDS
+    elif s.kind == SectionKind.SAMPLE_PAPER:
+        words = hd.PAPER_WORDS
+    elif s.kind == SectionKind.MARKING_SCHEME:
+        words = hd.SCHEME_WORDS
+    else:
+        words = hd.CHAPTER_WORDS + hd.PAPER_WORDS
+    return max(hd.starts_like(ln.text, words), hd.title_score(ln.text, s.title))
+
+
+def _cut_above(pl: PageLines, ln: Line) -> float:
+    """The cut between the heading `ln` and the last line above it.
+
+    A line counts as "above" when it STARTS above the heading: with tight
+    spacing the text boxes of neighbouring lines overlap a little, and a line
+    whose box ends just below the heading's top is still the line before it
+    (review, 6 Dec 2026: counting only boxes that end above the heading put the
+    cut through that line and it vanished from both files). The cut is the middle
+    of the gap, or of the overlap when the boxes touch, where there is no ink.
+    """
+    above = [a for a in pl.lines if a is not ln and a.y0 < ln.y0 - 1e-6]
+    prev = max((a.y1 for a in above), default=0.0)
+    return round((prev + ln.y0) / 2, 4)
+
+
+def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
+    order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
+    for prev, s in zip(order, order[1:]):
+        if not _adjacent(prev, s):
+            continue
+        pl = pages.get(s.start_page)
+        if pl is None or pl.method == "empty":
+            continue
+        best: tuple[float, Line] | None = None
+        for ln in pl.lines:
+            if ln.y0 < HEADER_ZONE or not (ln.featured or ln.big):
+                continue
+            sc = _top_heading_score(s, ln)
+            if sc >= 0.85:
+                best = (sc, ln)
+                break   # the first heading-like line that names the section
+        if best is None:
+            continue
+        sc, ln = best
+        body_above = [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004]
+        if len(body_above) < 2:
+            continue   # nothing of the previous section on this page
+        cut = _cut_above(pl, ln)
+        if not 0.05 < cut < 0.95:
+            continue
+        s.start_y = cut
+        prev.end_page, prev.end_y = s.start_page, cut
+        doubt = sc < 0.95 or len(body_above) < 3
+        what = f"starts part-way down page {s.start_page} (cut at {round(cut * 100)}% of the page)"
+        if doubt:
+            s.certainty = Certainty.CHECK
+            s.why = (s.why + "; " if s.why else "") + what + ": check the cut"
+        elif not s.why:
+            s.why = what
+
+
+# ------------------------------------------------------------ chapter parts
+
+LEAD_WHY = "the chapter's opening part, before the first sub-heading"
+
+
+def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
+    hits: list[SubSection] = []
+    objective_like = (SubKind.OBJECTIVE, SubKind.CASE_STUDY)
+    for p in range(s.start_page, s.end_page + 1):
+        pl = pages.get(p)
+        if pl is None:
+            continue
+        for ln in pl.lines:
+            if not ln.text:
+                continue
+            if p == s.start_page and ln.y0 < s.start_y - 1e-6:
+                continue
+            if p == s.end_page and ln.y0 >= s.end_y - 1e-6:
+                continue
+            if pl.method == "text" and not ln.featured:
+                continue
+            m = hd.match_heading(ln.text)
+            if m is None:
+                continue
+            h = m.heading
+            # a bare "Answers" after objective questions is their answer key
+            if h.title == "Answers" and hits and hits[-1].kind in objective_like:
+                continue
+            if hits and hits[-1].title == h.title:
+                continue   # the same heading again (running head, "contd.")
+            body_above = [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004]
+            y = _cut_above(pl, ln) if body_above else 0.0
+            sure = m.score >= 0.95 and m.extra <= 4
+            why = f"heading '{m.text}' on page {p}"
+            if not sure:
+                why = f"heading read as '{m.text}' on page {p}; check that a new part '{h.title}' starts here"
+            hits.append(SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK,
+                                   why, h.short))
+    # a bare "Answers" heading in the middle of a chapter is the answer key of
+    # the questions above it (whose heading was missed); only the chapter's
+    # closing answers become a part of their own
+    hits = [h for i, h in enumerate(hits) if h.title != "Answers" or i == len(hits) - 1]
+    if not hits:
+        return []
+    first = hits[0]
+    if first.start_page == s.start_page:
+        first.start_y = s.start_y           # the chapter's title goes with its first part
+    else:
+        hits.insert(0, SubSection(s.start_page, s.start_y, SubKind.THEORY, "Theory", Certainty.SURE,
+                                  LEAD_WHY, "Theory"))
+    return hits

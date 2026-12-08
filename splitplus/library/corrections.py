@@ -1,0 +1,181 @@
+"""What he changed in the engine's chapter plan, kept per book (Split+ 2.1, part 4).
+
+When a book is exported, the starts the engine proposed are compared with the
+starts he exported, and the difference is saved in
+%LOCALAPPDATA%\\SplitPlus\\corrections\\<fingerprint>.json. That record is
+what later engine work is aimed by (real use, not the test key), and what the
+"learned from your earlier fix" suggestions are built from.
+
+Nothing here can fail an export: every error is logged and swallowed by the
+caller. The files hold page numbers, kinds and titles only, never page text.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from splitplus import appinfo
+from splitplus.export import safewrite
+from splitplus.log import get_logger
+
+log = get_logger(__name__)
+
+FOLDER = "corrections"
+KEEP_SESSIONS = 20          # newest exports kept per book
+MOVE_REACH = 3              # a start removed at p and added within 3 pages = "moved"
+
+
+@dataclass(frozen=True)
+class Start:
+    """One section start, as the engine proposed it or as he exported it."""
+    page: int
+    kind: str = "chapter"
+    title: str = ""
+    y: float = 0.0
+    certainty: str = "sure"
+    source: str = ""
+
+    @classmethod
+    def of(cls, section: Any) -> "Start":
+        kind = getattr(section.kind, "value", section.kind)
+        cert = getattr(section.certainty, "value", section.certainty)
+        return cls(int(section.start_page), str(kind), str(section.title or ""),
+                   round(float(getattr(section, "start_y", 0.0) or 0.0), 3), str(cert),
+                   str(getattr(section, "source", "") or ""))
+
+
+def starts_of(sections: Iterable[Any], included_only: bool = False) -> list[Start]:
+    return [Start.of(s) for s in sections if not included_only or getattr(s, "included", True)]
+
+
+@dataclass
+class Diff:
+    added: list[dict] = field(default_factory=list)      # starts he made that the engine did not
+    removed: list[dict] = field(default_factory=list)    # engine starts he took away
+    moved: list[dict] = field(default_factory=list)      # {"from": p, "to": q, "kind", "title"}
+    retitled: list[dict] = field(default_factory=list)   # {"page", "from", "to"}
+    rekinded: list[dict] = field(default_factory=list)   # {"page", "from", "to"}
+    left_out: list[int] = field(default_factory=list)    # start pages he unticked for export
+
+    def empty(self) -> bool:
+        return not (self.added or self.removed or self.moved or self.retitled or self.rekinded or self.left_out)
+
+    def count(self) -> int:
+        return (len(self.added) + len(self.removed) + len(self.moved) + len(self.retitled)
+                + len(self.rekinded) + len(self.left_out))
+
+
+def diff_starts(engine: list[Start], final: list[Start], left_out: Iterable[int] = ()) -> Diff:
+    """The engine's starts against his. A start that disappears at page p while a start of the
+    same kind appears within MOVE_REACH pages counts as moved, nearest first."""
+    eng = {s.page: s for s in engine}
+    fin = {s.page: s for s in final}
+    gone = sorted(set(eng) - set(fin))
+    new = sorted(set(fin) - set(eng))
+    d = Diff(left_out=sorted(set(left_out)))
+    for p in sorted(set(eng) & set(fin)):
+        a, b = eng[p], fin[p]
+        if a.title.strip() != b.title.strip():
+            d.retitled.append({"page": p, "from": a.title, "to": b.title})
+        if a.kind != b.kind:
+            d.rekinded.append({"page": p, "from": a.kind, "to": b.kind})
+    pairs = sorted(((abs(g - n), g, n) for g in gone for n in new
+                    if abs(g - n) <= MOVE_REACH and eng[g].kind == fin[n].kind))
+    used_g, used_n = set(), set()
+    for _, g, n in pairs:
+        if g in used_g or n in used_n:
+            continue
+        used_g.add(g)
+        used_n.add(n)
+        d.moved.append({"from": g, "to": n, "kind": fin[n].kind, "title": fin[n].title,
+                        "engine_certainty": eng[g].certainty})
+    d.moved.sort(key=lambda m: m["to"])
+    d.removed = [asdict(eng[g]) for g in gone if g not in used_g]
+    d.added = [asdict(fin[n]) for n in new if n not in used_n]
+    return d
+
+
+def folder(base: Path | None = None) -> Path:
+    return Path(base) if base is not None else appinfo.data_dir() / FOLDER
+
+
+def _path(fp: str, base: Path | None) -> Path:
+    safe = "".join(c for c in str(fp) if c.isalnum() or c in "-_")[:80] or "unknown"
+    return folder(base) / f"{safe}.json"
+
+
+def load(fp: str, base: Path | None = None) -> dict:
+    """The saved record for a book, or {} when there is none or it cannot be read."""
+    p = _path(fp, base)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        log.warning("corrections record unreadable; starting it again", extra={"path": str(p)})
+        return {}
+
+
+def record(fp: str, book: str, page_count: int, engine: list[Start], final: list[Start],
+           left_out: Iterable[int] = (), suggestions_taken: Iterable[int] = (),
+           suggestions_dismissed: Iterable[int] = (), base: Path | None = None,
+           when: str | None = None) -> Diff:
+    """Save this export's corrections for the book (newest last, KEEP_SESSIONS kept) and
+    return the difference. The engine's starts are stored once per engine version."""
+    d = diff_starts(engine, final, left_out)
+    data = load(fp, base)
+    data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
+                 "app_version": appinfo.VERSION})
+    data.setdefault("engine_starts", {})[appinfo.VERSION] = [asdict(s) for s in engine]
+    session = {"when": when or _dt.datetime.now().isoformat(timespec="seconds"),
+               "app_version": appinfo.VERSION, "changes": d.count(), **asdict(d),
+               "suggestions_taken": sorted(set(suggestions_taken)),
+               "suggestions_dismissed": sorted(set(suggestions_dismissed)),
+               "final_starts": [asdict(s) for s in final]}
+    data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
+    p = _path(fp, base)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    safewrite.atomic_write_bytes(p, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"),
+                                 overwrite=True)
+    log.info("corrections recorded", extra={"book": book, "changes": d.count(), "added": len(d.added),
+                                            "removed": len(d.removed), "moved": len(d.moved)})
+    return d
+
+
+def all_records(base: Path | None = None) -> list[dict]:
+    """Every book's record (for the engine report); unreadable files are skipped."""
+    out = []
+    root = folder(base)
+    if not root.is_dir():
+        return out
+    for p in sorted(root.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            log.warning("corrections record skipped", extra={"path": str(p)})
+            continue
+        if isinstance(data, dict):
+            out.append(data)
+    return out
+
+
+def summary(records: list[dict]) -> dict:
+    """Totals across books, for tools/corrections_report.py: how often each kind of fix was needed."""
+    t = {"books": len(records), "books_corrected": 0, "added": 0, "removed": 0, "moved": 0,
+         "retitled": 0, "rekinded": 0, "left_out": 0, "suggestions_taken": 0, "suggestions_dismissed": 0}
+    for r in records:
+        last = (r.get("sessions") or [{}])[-1]
+        if last.get("changes"):
+            t["books_corrected"] += 1
+        for k in ("added", "removed", "moved", "retitled", "rekinded", "left_out",
+                  "suggestions_taken", "suggestions_dismissed"):
+            t[k] += len(last.get(k) or [])
+    return t
+
+
+__all__ = ["Start", "Diff", "starts_of", "diff_starts", "record", "load", "all_records", "summary", "folder"]

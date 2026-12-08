@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Split+ logo (his pick, 7 Dec 2026): an open book in two halves with a
+       gold dashed cut line between them, and a gold + badge. -->
+  <rect width="64" height="64" rx="14" fill="#1565C0"/>
+  <path d="M11 17 Q20 12.5 29 17 V50 Q20 45.5 11 50 Z" fill="#FFFFFF"/>
+  <path d="M35 17 Q44 12.5 53 17 V50 Q44 45.5 35 50 Z" fill="#FFFFFF"/>
+  <path d="M15 24h10M15 29h10M15 34h7M39 24h10M39 29h10M39 34h7" stroke="#B9D7F7" stroke-width="2" stroke-linecap="round"/>
+  <path d="M32 8 V56" stroke="#F5A623" stroke-width="3" stroke-dasharray="4.5 3.5" stroke-linecap="round"/>
+  <circle cx="51" cy="51" r="10" fill="#F5A623" stroke="#1565C0" stroke-width="2"/>
+  <path d="M51 45.5v11M45.5 51h11" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>

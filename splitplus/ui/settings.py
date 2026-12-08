@@ -1,0 +1,183 @@
+"""The Output tab's values (and the window's look), kept in %LOCALAPPDATA%\\SplitPlus\\settings.json.
+
+The same file holds the updater's `update_feed_url` (splitplus.update.config
+reads it), so saving keeps every key this module does not know about.
+Writes are atomic: a temp file in the same folder, then os.replace, so a
+crash mid-save never leaves a half-written settings file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any
+
+from ..export import ExportOptions, PaperLayout, Preset
+from ..export.options import MidPage
+from ..log import get_logger
+from ..update.config import CONFIG_KEY as FEED_KEY
+
+log = get_logger(__name__)
+
+# (label shown on the Output tab, chapter name pattern). The example uses chapter 6.
+# The first is his COC scheme: <book> is the PDF's own name, e.g. 11A_WB_TB_ABC_2025-26_3.
+NAMING_CHOICES: list[tuple[str, str]] = [
+    ("COC style: Book - Ch-06 - Partnership Accounts", "{book} - Ch-{num} - {title}"),
+    ("06 Partnership Accounts", "{num} {title}"),
+    ("Chapter 06 - Partnership Accounts", "Chapter {num} - {title}"),
+]
+MID_PAGE_CHOICES: list[tuple[str, MidPage]] = [
+    ("Shared page: cut at the line", MidPage.CROP),
+    ("Shared page: whole in both", MidPage.OVERLAP),
+]
+LAYOUT_CHOICES: list[tuple[str, PaperLayout]] = [
+    ("Paper and marking scheme as two files", PaperLayout.SEPARATE),
+    ("One file: paper followed by its marking scheme", PaperLayout.COMBINED),
+    ("Two folders: Question Papers, Marking Schemes", PaperLayout.SUBFOLDERS),
+]
+IF_SPLIT_CHOICES: list[tuple[str, str]] = [     # the book's folder already exists
+    ("Ask me each time", "ask"),
+    ("Keep both (new folder \" (2)\")", "keep"),
+    ("Replace files with the same name", "replace"),
+]
+SIZE_CAP_CHOICES: list[tuple[str, float]] = [
+    ("No limit", 0), ("10 MB (split bigger files into parts)", 10),
+    ("25 MB (split bigger files into parts)", 25), ("50 MB (split bigger files into parts)", 50),
+]
+
+
+@dataclass
+class Settings:
+    output_dir: str = ""                 # "" = beside each book: <book folder>\<book name>\
+    preset: str = Preset.HIGH_CRISP.value
+    chapter_pattern: str = NAMING_CHOICES[0][1]
+    paper_layout: str = PaperLayout.SEPARATE.value
+    max_mb: float = 0
+    include_front_matter: bool = False
+    coc_folders: bool = True             # COC-named books go to <out>\<class>\<type>\<book>\
+    bookmarks: bool = True               # clickable outline in every file
+    subsection_files: bool = False       # each part of a chapter (MCQs...) also as its own file
+    index_file: bool = True              # "<book> - Index.pdf" and ".csv"
+    searchable_text: bool = False        # invisible text on scanned pages (Windows OCR)
+    mid_page: str = MidPage.CROP.value   # a page shared by two parts: cut it, or whole in both
+    part_folders: bool = False           # a book with Parts (A, B...): one folder per Part
+    dark: bool = False                   # the window's dark look
+    ribbon_collapsed: bool = False       # Ctrl+F1: tab names only
+    sidebar_folded: bool = False         # the left panel folded to icons
+    page_panel: bool = True              # F6: the page panel on the right of the chapter plan
+    window_place: str = ""               # "x,y,w,h,maximized" when the window last closed
+    last_view: int = 0                   # the place (Chapters, History...) open when it closed
+    update_feed_url: str = ""            # "" = the built-in feed
+    open_after_export: bool = True       # open the book's folder when an export finishes
+    if_split: str = "ask"                # book folder already there: ask / keep / replace
+    last_add_dir: str = ""               # where Add books / Add folder open next time
+    chapter_root: str = ""               # "By chapter": <root>\<Subject>\<NN Chapter>\; "" = ask first
+
+    # ---- file -----------------------------------------------------------
+    @classmethod
+    def load(cls, path: Path | None) -> "Settings":
+        s = cls()
+        if path is None:
+            return s
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return s
+        except (OSError, ValueError):
+            log.warning("settings unreadable; using defaults", extra={"path": str(path)})
+            return s
+        if not isinstance(data, dict):
+            return s
+        for f in fields(cls):
+            key = FEED_KEY if f.name == "update_feed_url" else f.name
+            if key not in data:
+                continue
+            val = data[key]
+            default = getattr(s, f.name)
+            try:
+                if isinstance(default, bool):
+                    val = bool(val)
+                elif isinstance(default, (int, float)):
+                    val = float(val)
+                else:
+                    val = str(val)
+            except (TypeError, ValueError):
+                continue
+            setattr(s, f.name, val)
+        s._repair()
+        return s
+
+    def save(self, path: Path | None) -> None:
+        """Atomic write; keeps keys written by other parts (and newer versions)."""
+        if path is None:
+            return
+        path = Path(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        mine = asdict(self)
+        feed = mine.pop("update_feed_url")
+        data.update(mine)
+        if feed:
+            data[FEED_KEY] = feed
+        else:
+            data.pop(FEED_KEY, None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="settings.", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _repair(self) -> None:
+        """Unknown values (hand-edited file, older version) fall back to the default."""
+        if self.preset not in {p.value for p in Preset}:
+            self.preset = Preset.HIGH_CRISP.value
+        if self.paper_layout not in {p.value for p in PaperLayout}:
+            self.paper_layout = PaperLayout.SEPARATE.value
+        if self.mid_page not in {m.value for m in MidPage}:
+            self.mid_page = MidPage.CROP.value
+        if self.if_split not in {v for _, v in IF_SPLIT_CHOICES}:
+            self.if_split = "ask"
+        if self.max_mb < 0:
+            self.max_mb = 0
+        if "{num}" not in self.chapter_pattern and "{title}" not in self.chapter_pattern:
+            self.chapter_pattern = NAMING_CHOICES[0][1]
+
+    # ---- for the exporter --------------------------------------------------
+    def export_options(self) -> ExportOptions:
+        kw: dict[str, Any] = {}
+        if part_folders_supported():          # the exporter's `part_folders` option is added separately
+            kw["part_folders"] = bool(self.part_folders)
+        return ExportOptions(preset=Preset(self.preset), chapter_pattern=self.chapter_pattern,
+                             paper_layout=PaperLayout(self.paper_layout), max_mb=float(self.max_mb),
+                             include_front_matter=bool(self.include_front_matter),
+                             mid_page=MidPage(self.mid_page), bookmarks=bool(self.bookmarks),
+                             subsection_files=bool(self.subsection_files), index_file=bool(self.index_file),
+                             searchable_text=bool(self.searchable_text), **kw)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def bookmarks_supported() -> bool:
+    """The exporter has had a `bookmarks` option since the extras landed; kept for the Output tab."""
+    return "bookmarks" in {f.name for f in fields(ExportOptions)}
+
+
+def part_folders_supported() -> bool:
+    """True once the exporter has a `part_folders` option (being added elsewhere); until then the box is greyed."""
+    return "part_folders" in {f.name for f in fields(ExportOptions)}
