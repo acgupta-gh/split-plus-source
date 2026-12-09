@@ -1,6 +1,8 @@
 """Updater tests against a real local feed (http.server on 127.0.0.1 in a thread)."""
+import ast
 import hashlib
 import json
+import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -283,7 +285,11 @@ def test_installer_changed_after_download_is_not_run(tmp_path):
     assert spy.launched == [] and not exe.exists()
 
 
-def test_install_hands_over_closes_and_reports_next_launch(tmp_path):
+def test_install_hands_over_closes_and_reports_next_launch(tmp_path, caplog):
+    # At INFO, as in the app: below it the log call never builds a record, and the
+    # KeyError that crashed the first start after the 2.3.0 update stayed hidden.
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger=client.log.name)
     exe, man = _ready(tmp_path)
     spy = Spy()
     r = update.install(exe, man, is_busy=lambda: False, request_quit=spy.quit, launcher=spy.launch,
@@ -295,9 +301,12 @@ def test_install_hands_over_closes_and_reports_next_launch(tmp_path):
     assert exe.exists()                                        # kept: it is running / the way back
     assert update.launch_report(tmp_path, current="2.1.0") == "Updated to 2.1.0."
     assert update.launch_report(tmp_path, current="2.1.0") == ""              # said once
+    assert any(getattr(r, "report", "") == "Updated to 2.1.0." for r in caplog.records)
 
 
-def test_unfinished_update_is_reported_with_installer_path(tmp_path):
+def test_unfinished_update_is_reported_with_installer_path(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger=client.log.name)
     exe, man = _ready(tmp_path)
     update.install(exe, man, is_busy=lambda: False, request_quit=lambda: None,
                    launcher=lambda c: None, state_dir=tmp_path, current="2.0.0")
@@ -326,3 +335,28 @@ def test_downloaded_installers_keep_two_plus_running(tmp_path):
     update.prune_downloads(tmp_path, current="2.0.0")
     assert _files(tmp_path) == ["SplitPlus_Setup_2.0.0.exe", "SplitPlus_Setup_2.0.10.exe",
                                 "SplitPlus_Setup_2.1.0.exe", "notes.txt"]
+
+
+def _extra_keys(call: ast.Call) -> list[str]:
+    for kw in call.keywords:
+        if kw.arg != "extra":
+            continue
+        v = kw.value
+        if isinstance(v, ast.Dict):
+            return [k.value for k in v.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        if isinstance(v, ast.Call) and getattr(v.func, "id", "") == "dict":
+            return [k.arg for k in v.keywords if k.arg]
+    return []
+
+
+def test_no_log_call_reuses_a_logrecord_field():
+    """extra={"msg": ...} (or any LogRecord field) raises KeyError when the record is
+    made: it crashed Split+ on the first start after the 2.3.0 update. Whole package."""
+    reserved = set(vars(logging.LogRecord("n", 0, "p", 0, "m", None, None))) | {"message", "asctime"}
+    root = Path(update.__file__).resolve().parents[1]
+    bad = []
+    for py in sorted(root.rglob("*.py")):
+        for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                bad += [f"{py.relative_to(root)}:{node.lineno} {k}" for k in _extra_keys(node) if k in reserved]
+    assert not bad, bad

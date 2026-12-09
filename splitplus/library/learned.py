@@ -30,7 +30,7 @@ from typing import Any
 from splitplus.library import corrections
 from splitplus.library.coc import parse_coc_name
 from splitplus.log import get_logger
-from splitplus.models import BookPlan, Certainty, Section, SectionKind
+from splitplus.models import BookPlan, Certainty, Section, SectionKind, SubKind, SubSection
 
 log = get_logger(__name__)
 
@@ -56,6 +56,7 @@ class Learned:
     changes: list[str] = field(default_factory=list)    # plain lines, one per change
     origin: str = ""                                    # "book" / "publisher" / ""
     rules: list[ShiftRule] = field(default_factory=list)
+    turns: dict[int, int] = field(default_factory=dict)  # same book: page -> degrees he exported (2.4)
 
     @property
     def count(self) -> int:
@@ -233,7 +234,58 @@ def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
             changes.append(f"p. {s.start_page}: '{s.title}' " + ("left out" if out else "exported"))
             _mark(s, WHY_BOOK)
     _restore_pairs(secs, pairs)
+    changes += _put_back_parts(secs, last.get("hand_parts") or [])
     return changes
+
+
+def _subkind(value: str) -> SubKind:
+    try:
+        return SubKind(value)
+    except ValueError:
+        return SubKind.THEORY
+
+
+def _put_back_parts(secs: list[Section], parts: list) -> list[str]:
+    """The part lines he drew last time, each into the chapter that now holds it (2.4).
+    A line at a chapter's own start, or one already there, is not added again."""
+    changes: list[str] = []
+    for d in parts:
+        try:
+            page, y = int(d["page"]), float(d["y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not 0.0 <= y < 1.0:
+            continue
+        j = _index_containing(secs, page, y)
+        if j is None:
+            continue
+        s = secs[j]                      # (a line at a chapter's own top finds no chapter: its first part begins there anyway)
+        subs = s.subsections
+        if any(sub.start_page == page and abs(sub.start_y - y) < 0.004 and sub.by_hand for sub in subs):
+            continue
+        # a guess of the finder at the same place gives way to his line
+        subs[:] = [sub for sub in subs if not (sub.start_page == page and abs(sub.start_y - y) < 0.004)]
+        title = str(d.get("title") or "")
+        subs.append(SubSection(page, y, _subkind(str(d.get("kind") or "")), title,
+                               Certainty.SURE, WHY_BOOK, short=str(d.get("short") or ""), by_hand=True))
+        subs.sort(key=lambda sub: (sub.start_page, sub.start_y))
+        name = str(d.get("short") or title or "a part")
+        changes.append(f"p. {page}: your part line '{name}' put back")
+    return changes
+
+
+def turns_of(rec: dict) -> dict[int, int]:
+    """The page turns he exported last time (page -> clockwise degrees), same book only."""
+    last = _last_session(rec)
+    out: dict[int, int] = {}
+    for k, v in ((last or {}).get("turns") or {}).items():
+        try:
+            p, deg = int(k), int(v) % 360
+        except (TypeError, ValueError):
+            continue
+        if deg in (90, 180, 270) and p >= 1:
+            out[p] = deg
+    return out
 
 
 # ------------------------------------------------------------------ 2. same publisher
@@ -327,8 +379,11 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
     out = Learned()
     try:
         rec = corrections.load(plan.fingerprint, base) if plan.fingerprint else {}
-        if rec and _last_session(rec) is not None:
+        if rec and _last_session(rec) is not None and int(rec.get("page_count") or 0) == plan.page_count:
             out.changes, out.origin = apply_same_book(plan, rec), "book"
+            out.turns = {p: d for p, d in turns_of(rec).items() if p <= plan.page_count}
+            way = {90: "right", 180: "upside down", 270: "left"}
+            out.changes += [f"p. {p}: turned {way[d]}, as you turned it" for p, d in sorted(out.turns.items())]
         else:
             key = publisher_key(book) or publisher_key(Path(plan.pdf_path).name)
             if key is not None:
@@ -358,4 +413,4 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
 
 
 __all__ = ["Learned", "ShiftRule", "SOURCE", "apply_learned", "apply_same_book", "apply_shift_rules",
-           "shift_rules", "publisher_key"]
+           "shift_rules", "publisher_key", "turns_of"]

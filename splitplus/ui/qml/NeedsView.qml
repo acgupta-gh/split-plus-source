@@ -8,6 +8,81 @@ Item {
     id: root
     objectName: "needsView"
 
+    // Right-click on a doubt (or the Menu key / Shift+F10 on the open one): the doubt is
+    // opened first, so its answers act on it and on no other. A chapter start in doubt has
+    // the chapter's answers; a page, a part or a possible start has its own two.
+    function openNeedMenu(i, atRow, at, x, y) {
+        app.selectNeed(i)
+        const menu = app.needKind === "section" ? sectionNeedMenu : otherNeedMenu
+        if (at) {
+            menu.popup(at, x, y)
+            return
+        }
+        if (atRow) {
+            needsList.positionViewAtIndex(i, ListView.Contain)
+            const it = needsList.itemAtIndex(i)
+            if (it) {
+                menu.popup(it, 40, it.height - 6)
+                return
+            }
+        }
+        menu.popup()
+    }
+
+    AppMenu {
+        id: sectionNeedMenu
+        objectName: "sectionNeedMenu"
+        MenuEntry { objectName: "needMenuLooksRight"; text: "Looks right"; keys: "Ctrl+Enter"; onTriggered: app.markLooksRight() }
+        MenuEntry {
+            objectName: "needMenuNotAStart"
+            text: "Not a start: join with the one before"
+            enabled: app.canJoinBefore
+            onTriggered: app.mergeWithPrevious()
+        }
+        MenuLine {}
+        MenuEntry { text: "Start a page earlier"; keys: "Ctrl+Left"; onTriggered: app.nudgeStart(-1) }
+        MenuEntry { text: "Start a page later"; keys: "Ctrl+Right"; onTriggered: app.nudgeStart(1) }
+        MenuLine {}
+        MenuEntry { objectName: "needMenuInChapters"; text: "Show in Chapters"; keys: "Ctrl+1"; onTriggered: app.goToPlace(0) }
+        MenuEntry { text: "Review one at a time"; keys: "F9"; onTriggered: app.startReview() }
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
+    AppMenu {
+        id: otherNeedMenu
+        objectName: "otherNeedMenu"
+        MenuEntry {
+            objectName: "needMenuTake"
+            text: app.needAction !== "" ? app.needAction : "Take the suggestion"
+            enabled: app.needAction !== ""
+            onTriggered: app.acceptDoubtHere()
+        }
+        MenuEntry {
+            objectName: "needMenuLeave"
+            text: app.needKind === "part" ? "Not a separate part"
+                  : app.needKind === "suggestion" ? "Dismiss" : "Leave as it is"
+            onTriggered: app.dismissDoubtHere()
+        }
+        MenuLine {}
+        MenuEntry {
+            objectName: "needMenuAllPages"
+            text: "Show in All pages"
+            enabled: app.needPage > 0
+            onTriggered: app.showInAllPages(app.needPage)
+        }
+        MenuEntry { text: "Review one at a time"; keys: "F9"; onTriggered: app.startReview() }
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 10
@@ -59,9 +134,11 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
                     delegate: NeedRow {
+                        objectName: "needRow_" + needIndex
                         width: needsList.width - 8
                         current: app.selectedNeed === needIndex
                         onClicked: app.selectNeed(needIndex)
+                        onMenuAsked: function(at, x, y) { root.openNeedMenu(needIndex, false, at, x, y) }
                     }
                 }
             }
@@ -138,6 +215,7 @@ Item {
                                     anchors.fill: parent
                                     bookKey: app.bookKey
                                     page: app.needPage
+                                    asScanned: true
                                 }
                             }
                         }

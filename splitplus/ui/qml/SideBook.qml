@@ -29,13 +29,13 @@ ItemDelegate {
     signal menuRequested()
     property var menuActions: ({ show: true, reanalyse: true, remove: true })
 
-    // atRow: open below the row (keyboard); otherwise at the mouse
-    function openMenu(atRow) {
+    // atRow: open below the row (keyboard); otherwise where he clicked (x, y in the row)
+    function openMenu(atRow, x, y) {
         root.menuRequested()
         if (atRow)
             bookMenu.popup(root, root.folded ? root.width : 12, root.height)
         else
-            bookMenu.popup()
+            bookMenu.popup(root, x, y)
     }
 
     height: folded ? 36 : 42
@@ -49,27 +49,27 @@ ItemDelegate {
 
     TapHandler {
         acceptedButtons: Qt.RightButton
-        onTapped: root.openMenu(false)
+        onTapped: function(point) { root.openMenu(false, point.position.x, point.position.y) }
     }
 
-    Menu {
+    AppMenu {
         id: bookMenu
         objectName: "bookMenu"
         // run after the menu has closed: Remove takes this row (and this menu) away
-        MenuItem {
+        MenuEntry {
             objectName: "bookMenuShow"
             text: "Show in folder"
             enabled: !!root.menuActions.show
             onTriggered: Qt.callLater(root.showInFolder)
         }
-        MenuItem {
+        MenuEntry {
             objectName: "bookMenuReanalyse"
             text: "Re-analyse"
             enabled: !!root.menuActions.reanalyse
             onTriggered: Qt.callLater(root.analyseAgain)
         }
-        MenuSeparator {}
-        MenuItem {
+        MenuLine {}
+        MenuEntry {
             objectName: "bookMenuRemove"
             text: "Remove from the list"
             enabled: !!root.menuActions.remove

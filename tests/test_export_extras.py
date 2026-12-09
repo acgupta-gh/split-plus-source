@@ -173,15 +173,20 @@ def test_subsection_files_off_by_default_and_named_when_on(tmp_path, tbook):
                     ExportOptions(preset=Preset.LOSSLESS, subsection_files=True))
     assert r.ok, r.message
     subs = {f.name: f for f in r.files if f.kind == "subsection"}
-    assert sorted(subs) == ["Physics - Ch-01 - Motion - MCQs.pdf", "Physics - Ch-01 - Motion - Short Answer.pdf",
-                            "Physics - Ch-01 - Motion - Theory.pdf"]
-    assert subs["Physics - Ch-01 - Motion - Theory.pdf"].source_ranges == [[1, 3]]
-    assert subs["Physics - Ch-01 - Motion - Theory.pdf"].cut_pages == [[3, 0.0, 0.48]]
-    assert subs["Physics - Ch-01 - Motion - MCQs.pdf"].source_ranges == [[3, 3]]   # page 4 begins the next part
-    assert subs["Physics - Ch-01 - Motion - Short Answer.pdf"].source_ranges == [[4, 6]]
-    assert subs["Physics - Ch-01 - Motion - Short Answer.pdf"].cut_pages == [[6, 0.0, CUT]]
+    # 2.4 (his choice): the parts go into a folder named like the chapter, numbered, beside
+    # the chapter file, which stays exactly as before
+    F = "Ch-01 - Motion/"
+    theory, mcqs, short = (F + "Physics - Ch-01 - Part 1 - Theory.pdf", F + "Physics - Ch-01 - Part 2 - MCQs.pdf",
+                           F + "Physics - Ch-01 - Part 3 - Short Answer.pdf")
+    assert sorted(subs) == sorted([theory, mcqs, short])
+    assert "Physics - Ch-01 - Motion.pdf" in {f.name for f in r.files if f.kind == "chapter"}
+    assert subs[theory].source_ranges == [[1, 3]]
+    assert subs[theory].cut_pages == [[3, 0.0, 0.48]]
+    assert subs[mcqs].source_ranges == [[3, 3]]   # page 4 begins the next part
+    assert subs[short].source_ranges == [[4, 6]]
+    assert subs[short].cut_pages == [[6, 0.0, CUT]]
     bd = tmp_path / "b" / "Physics"
-    with pymupdf.open(bd / "Physics - Ch-01 - Motion - MCQs.pdf") as d:
+    with pymupdf.open(bd / mcqs) as d:
         assert "MULTIPLE CHOICE QUESTIONS" in d[0].get_text()
         assert d.get_toc()[0][1] == "Multiple Choice Questions"
 

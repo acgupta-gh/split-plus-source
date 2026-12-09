@@ -428,18 +428,18 @@ Item {
         }
     }
 
-    Menu {
+    AppMenu {
         id: moveMenu
         property int gi: -1
         property int mj: -1
-        MenuItem {
+        MenuEntry {
             text: "A chapter of its own"
             onTriggered: root.vm.moveMember(moveMenu.gi, moveMenu.mj, -1)
         }
-        MenuSeparator {}
+        MenuLine {}
         Instantiator {
             model: root.vm.groups
-            delegate: MenuItem {
+            delegate: MenuEntry {
                 required property int index
                 required property string name
                 text: name

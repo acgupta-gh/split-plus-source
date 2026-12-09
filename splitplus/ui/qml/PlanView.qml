@@ -12,6 +12,157 @@ Item {
     signal go(int view)
     signal addBooks()
     signal addFolder()
+    signal splitAsk()
+
+    // Right-click on a chapter row (or the Menu key / Shift+F10 on the open one): the row
+    // is opened first, so every item acts on the chapter he clicked and on no other.
+    // atRow: open under the row (keys); otherwise where he clicked (at, x, y).
+    function openChapterMenu(i, atRow, at, x, y) {
+        app.selectSection(i)
+        if (at) {
+            chapterMenu.popup(at, x, y)
+            return
+        }
+        if (atRow) {
+            planList.positionViewAtIndex(i, ListView.Contain)
+            const it = planList.itemAtIndex(i)
+            if (it) {
+                chapterMenu.popup(it, 48, it.height - 6)
+                return
+            }
+        }
+        chapterMenu.popup()
+    }
+    function openPartMenu(i, k, page, check, title, at, x, y) {
+        app.selectSection(i)
+        partMenu.si = i
+        partMenu.k = k
+        partMenu.page = page
+        partMenu.check = check
+        partMenu.partTitle = title
+        partMenu.popup(at, x, y)
+    }
+
+    AppMenu {
+        id: chapterMenu
+        objectName: "chapterMenu"
+        readonly property bool rowOpen: {
+            const it = app.selectedSection >= 0 ? planList.itemAtIndex(app.selectedSection) : null
+            return !!it && it.open
+        }
+        readonly property int rowParts: {
+            const it = app.selectedSection >= 0 ? planList.itemAtIndex(app.selectedSection) : null
+            return it ? it.subCount : 0
+        }
+        MenuEntry {
+            objectName: "chapterMenuRename"
+            text: "Rename"; keys: "F2"
+            onTriggered: {
+                app.setPagePanelOpen(true)      // the name box is in the page panel
+                app.requestRename()
+            }
+        }
+        MenuEntry {
+            objectName: "chapterMenuLooksRight"
+            text: "Looks right"; keys: "Ctrl+Enter"
+            enabled: app.sectionWhy !== ""
+            onTriggered: app.markLooksRight()
+        }
+        MenuLine {}
+        // a chapter file stays one chapter: its start, end, cut, join and leave-out are greyed
+        MenuEntry { objectName: "chapterMenuStartEarlier"; text: "Start a page earlier"; keys: "Ctrl+Left"; enabled: !app.isChapterFile; onTriggered: app.nudgeStart(-1) }
+        MenuEntry { objectName: "chapterMenuStartLater"; text: "Start a page later"; keys: "Ctrl+Right"; enabled: !app.isChapterFile; onTriggered: app.nudgeStart(1) }
+        MenuEntry { objectName: "chapterMenuEndEarlier"; text: "End a page earlier"; keys: "Ctrl+Shift+Left"; enabled: !app.isChapterFile; onTriggered: app.nudgeEnd(-1) }
+        MenuEntry { objectName: "chapterMenuEndLater"; text: "End a page later"; keys: "Ctrl+Shift+Right"; enabled: !app.isChapterFile; onTriggered: app.nudgeEnd(1) }
+        MenuLine {}
+        MenuEntry {
+            objectName: "chapterMenuSplit"
+            text: "Split in two…"
+            enabled: app.canSplit
+            onTriggered: root.splitAsk()
+        }
+        MenuEntry {
+            objectName: "chapterMenuPartsEditor"
+            text: "Split into parts…"; keys: "Ctrl+P"
+            enabled: app.sectionIsChapter
+            onTriggered: app.partsEditor.openSelected()
+        }
+        MenuEntry { objectName: "chapterMenuJoinNext"; text: "Join with next"; keys: "Ctrl+J"; enabled: !app.isChapterFile; onTriggered: app.mergeWithNext() }
+        MenuEntry {
+            objectName: "chapterMenuJoinBefore"
+            text: "Join with the one before"
+            enabled: app.canJoinBefore
+            onTriggered: app.mergeWithPrevious()
+        }
+        MenuEntry {
+            objectName: "chapterMenuLeaveOut"
+            text: app.sectionIncluded ? "Leave out of export" : "Export this one"
+            enabled: !app.isChapterFile
+            onTriggered: app.toggleIncluded()
+        }
+        MenuLine {}
+        MenuEntry {
+            objectName: "chapterMenuParts"
+            text: chapterMenu.rowOpen ? "Hide its parts" : "Show its parts" + (chapterMenu.rowParts ? " (" + chapterMenu.rowParts + ")" : "")
+            enabled: chapterMenu.rowParts > 0
+            onTriggered: {
+                const it = planList.itemAtIndex(app.selectedSection)
+                if (it) it.open = !it.open
+            }
+        }
+        MenuEntry {
+            objectName: "chapterMenuUndo"
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
+
+    // Right-click on a part inside a chapter (MCQs, exercises...): that part only
+    AppMenu {
+        id: partMenu
+        objectName: "partMenu"
+        property int si: -1
+        property int k: -1
+        property int page: 0
+        property bool check: false
+        property string partTitle: ""
+        MenuEntry {
+            text: partMenu.partTitle + "  ·  from p. " + partMenu.page
+            enabled: false
+        }
+        MenuLine {}
+        MenuEntry {
+            objectName: "partMenuLooksRight"
+            text: "Looks right"
+            enabled: partMenu.check
+            onTriggered: app.partLooksRight(partMenu.si, partMenu.k)
+        }
+        MenuEntry {
+            objectName: "partMenuDrop"
+            text: "Not a separate part"
+            onTriggered: app.dropPart(partMenu.si, partMenu.k)
+        }
+        MenuEntry {
+            objectName: "partMenuEdit"
+            text: "Move or name it…"; keys: "Ctrl+P"
+            onTriggered: app.partsEditor.openFor(partMenu.si)
+        }
+        MenuLine {}
+        MenuEntry {
+            objectName: "partMenuShowPage"
+            text: "Show in All pages"
+            onTriggered: app.showInAllPages(partMenu.page)
+        }
+        MenuEntry {
+            objectName: "partMenuUndo"
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
 
     // ---- no books at all: one big, friendly drop zone
     DropZone {
@@ -265,9 +416,14 @@ Item {
                     cacheBuffer: 0      // rows are made as they come into view; a book switch never cancels one half-made
                     highlightFollowsCurrentItem: false
                     delegate: SectionRow {
+                        objectName: "sectionRow_" + index
                         width: planList.width - 10
                         current: app.selectedSection === index
                         onClicked: app.selectSection(index)
+                        onMenuAsked: function(at, x, y) { root.openChapterMenu(index, false, at, x, y) }
+                        onPartMenuAsked: function(k, page, check, partTitle, at, x, y) {
+                            root.openPartMenu(index, k, page, check, partTitle, at, x, y)
+                        }
                     }
                     ScrollBar.vertical: ScrollBar {}
                     Connections {

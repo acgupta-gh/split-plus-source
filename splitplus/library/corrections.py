@@ -124,9 +124,13 @@ def load(fp: str, base: Path | None = None) -> dict:
 def record(fp: str, book: str, page_count: int, engine: list[Start], final: list[Start],
            left_out: Iterable[int] = (), suggestions_taken: Iterable[int] = (),
            suggestions_dismissed: Iterable[int] = (), base: Path | None = None,
-           when: str | None = None) -> Diff:
+           when: str | None = None, hand_parts: Iterable[dict] = (),
+           turns: dict | None = None) -> Diff:
     """Save this export's corrections for the book (newest last, KEEP_SESSIONS kept) and
-    return the difference. The engine's starts are stored once per engine version."""
+    return the difference. The engine's starts are stored once per engine version.
+
+    hand_parts: the part lines he drew (page, y, kind, title, short); turns: page ->
+    clockwise degrees in force (2.4): both are put back when he opens the book again."""
     d = diff_starts(engine, final, left_out)
     data = load(fp, base)
     data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
@@ -136,7 +140,9 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
                "app_version": appinfo.VERSION, "changes": d.count(), **asdict(d),
                "suggestions_taken": sorted(set(suggestions_taken)),
                "suggestions_dismissed": sorted(set(suggestions_dismissed)),
-               "final_starts": [asdict(s) for s in final]}
+               "final_starts": [asdict(s) for s in final],
+               "hand_parts": [dict(h) for h in hand_parts],
+               "turns": {str(int(k)): int(v) % 360 for k, v in (turns or {}).items() if int(v) % 360}}
     data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
     p = _path(fp, base)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -178,4 +184,16 @@ def summary(records: list[dict]) -> dict:
     return t
 
 
-__all__ = ["Start", "Diff", "starts_of", "diff_starts", "record", "load", "all_records", "summary", "folder"]
+__all__ = ["Start", "Diff", "starts_of", "diff_starts", "record", "load", "all_records", "summary", "folder", "hand_parts_of"]
+
+
+def hand_parts_of(sections: Iterable[Any]) -> list[dict]:
+    """The part lines he drew in the parts editor, for the record (2.4)."""
+    out = []
+    for s in sections:
+        for sub in getattr(s, "subsections", None) or []:
+            if getattr(sub, "by_hand", False):
+                kind = getattr(sub.kind, "value", str(sub.kind))
+                out.append({"page": int(sub.start_page), "y": round(float(sub.start_y), 5), "kind": kind,
+                            "title": str(sub.title or ""), "short": str(sub.short or "")})
+    return out

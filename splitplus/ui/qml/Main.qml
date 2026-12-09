@@ -23,7 +23,8 @@ ApplicationWindow {
     palette.base: Theme.field
     palette.highlight: Theme.accent
 
-    // 0 chapters, 1 needs you, 2 fixed for you, 3 rescan list, 4 history, 5 by chapter (across books)
+    // 0 chapters, 1 needs you, 2 fixed for you, 3 rescan list, 4 history, 5 by chapter (across books),
+    // 6 all pages (2.4: the grid where pages are picked and turned)
     property int view: 0
     property bool closeConfirmed: false
     // Start-up speed (7 Dec 2026): the places other than Chapters, the review, and the
@@ -34,20 +35,23 @@ ApplicationWindow {
     readonly property bool allBuilt: needsPlace.status === Loader.Ready && fixedPlace.status === Loader.Ready
                                      && rescanPlace.status === Loader.Ready && historyPlace.status === Loader.Ready
                                      && chaptersPlace.status === Loader.Ready && reviewLoader.status === Loader.Ready
+                                     && allPagesPlace.status === Loader.Ready
                                      && folderScanLoader.status === Loader.Ready && joinLoader.status === Loader.Ready
                                      && shortcutsLoader.status === Loader.Ready
     function buildNow() {
         built = true
-        const all = [needsPlace, fixedPlace, rescanPlace, historyPlace, chaptersPlace, reviewLoader,
+        const all = [needsPlace, fixedPlace, rescanPlace, historyPlace, chaptersPlace, allPagesPlace, reviewLoader,
                      folderScanLoader, joinLoader, shortcutsLoader]
         for (let i = 0; i < all.length; i++) all[i].want = true
     }
     function shown(loader) { return loader.item !== null && loader.item.visible }
     readonly property bool dialogOpen: shown(folderScanLoader) || confirmDialog.visible || resultDialog.visible
                                        || errorDialog.visible || closeDialog.visible || splitDialog.visible
+                                       || unexportedDialog.visible
                                        || sourceDialog.visible || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader)
-    readonly property bool keysOn: !dialogOpen
+    // the parts editor has its own keys (Ctrl+Z among them): the window's are off while it is open
+    readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
     function need(loader) { loader.want = true; return loader.item }
     function openFolderScan() { const d = need(folderScanLoader); if (!d.visible) d.open() }
@@ -58,6 +62,10 @@ ApplicationWindow {
     function addBooks() { fileDialog.open() }
     function addFolder() { addFolderDialog.open() }
     function joinParts() { joinFileDialog.open() }
+    function splitChapterFile(folder) {
+        chapterFileDialog.currentFolder = (folder && folder.toString() !== "") ? folder : app.lastAddFolder
+        chapterFileDialog.open()
+    }
     function go(v) {
         if (v < 0) { nextToCheck(); return }
         view = v
@@ -73,6 +81,37 @@ ApplicationWindow {
         view = 1
         app.selectNeed(app.selectedNeed < 0 ? 0 : (app.selectedNeed + 1) % app.needsCount)
     }
+    // Turn from the ribbon or the keys: in All pages the picked pages, elsewhere the page in view
+    function turn(deg) { if (view === 6) app.turnPicked(deg); else app.turnPage(deg) }
+    function askSplit() {
+        splitSpin.value = Math.min(app.lastPage, app.firstPage + Math.max(1, Math.floor(app.sectionPages / 2)))
+        splitDialog.open()
+    }
+    // The Menu key or Shift+F10 (2.4): the right-click menu of what is picked in the place in
+    // front, opened under it: the chapter (Chapters), the doubt (Needs you), the picked page
+    // (All pages); with nothing picked there, the book's own menu in the left panel.
+    function openMenuHere() {
+        if (view === 0 && app.hasPlan && app.selectedSection >= 0) {
+            planView.openChapterMenu(app.selectedSection, true)
+            return
+        }
+        if (view === 1 && app.selectedNeed >= 0 && shown(needsPlace)) {
+            needsPlace.item.openNeedMenu(app.selectedNeed, true)
+            return
+        }
+        if (view === 6 && app.hasPlan && app.currentPage > 0 && shown(allPagesPlace)) {
+            allPagesPlace.item.openPageMenu()
+            return
+        }
+        if (app.hasBook && (view <= 3 || view === 6))
+            sidebar.openBookMenu()
+    }
+    // typing in a box: the Menu key is the box's own (cut, copy, paste)
+    readonly property bool typing: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+    Connections {
+        target: app
+        function onGoToPlace(v) { win.go(v) }
+    }
     function showToast(text) { toast.text = text; toast.open(); toastTimer.restart() }
     // for screenshots and tests
     function showTab(i) { ribbon.current = i }
@@ -83,6 +122,12 @@ ApplicationWindow {
         if (app.exporting && !closeConfirmed) {
             close.accepted = false
             closeDialog.open()
+            return
+        }
+        // his edits not exported yet would be lost without a word (review, 9 Dec 2026)
+        if (app.unexportedCount > 0 && !closeConfirmed) {
+            close.accepted = false
+            unexportedDialog.open()
             return
         }
         // remember where the window was, how big, and the place open (his pick, 7 Dec 2026).
@@ -170,11 +215,11 @@ ApplicationWindow {
                 onAddBooks: win.addBooks()
                 onAddFolder: win.addFolder()
                 onJoinParts: win.joinParts()
+                onSplitChapterFile: win.splitChapterFile("")
+                view: win.view
+                onTurnPages: function(degrees) { win.turn(degrees) }
                 onChooseOutputFolder: folderDialog.open()
-                onSplitAsk: {
-                    splitSpin.value = Math.min(app.lastPage, app.firstPage + Math.max(1, Math.floor(app.sectionPages / 2)))
-                    splitDialog.open()
-                }
+                onSplitAsk: win.askSplit()
                 onUpdateSourceAsk: { sourceField.text = app.updateFeed; sourceDialog.open() }
                 onShowShortcuts: win.openShortcutsDialog()
                 onShowAbout: aboutDialog.open()
@@ -191,14 +236,16 @@ ApplicationWindow {
                 currentIndex: win.view
 
                 PlanView {
+                    id: planView
                     onGo: function(v) { win.go(v) }
+                    onSplitAsk: win.askSplit()
                     onAddBooks: win.addBooks()
                     onAddFolder: win.addFolder()
                 }
                 LazyPlace { id: needsPlace; place: 1; sourceComponent: Component { NeedsView {} } }
                 LazyPlace { id: fixedPlace; place: 2; sourceComponent: Component { FixedView {} } }
                 LazyPlace { id: rescanPlace; place: 3; sourceComponent: Component { RescanView {} } }
-                LazyPlace { id: historyPlace; place: 4; sourceComponent: Component { HistoryView { onGoTo: function(v) { win.go(v) } } } }
+                LazyPlace { id: historyPlace; place: 4; sourceComponent: Component { HistoryView { onGoTo: function(v) { win.go(v) }; onSplitChapterFile: function(f) { win.splitChapterFile(f) } } } }
                 LazyPlace {
                     id: chaptersPlace
                     place: 5
@@ -209,6 +256,8 @@ ApplicationWindow {
                         }
                     }
                 }
+                // the StackLayout shows its children by ORDER: this must stay the 7th (view 6)
+                LazyPlace { id: allPagesPlace; place: 6; sourceComponent: Component { AllPagesView {} } }
             }
         }
     }
@@ -245,6 +294,7 @@ ApplicationWindow {
     Key { sequence: "Ctrl+4"; onActivated: win.go(3) }
     Key { sequence: "Ctrl+5"; onActivated: win.go(4) }
     Key { sequence: "Ctrl+6"; onActivated: win.go(5) }
+    Key { sequence: "Ctrl+7"; onActivated: win.go(6) }
     Key { sequence: "Ctrl+Left"; onActivated: app.nudgeStart(-1) }
     Key { sequence: "Ctrl+Right"; onActivated: app.nudgeStart(1) }
     Key { sequence: "Ctrl+Shift+Left"; onActivated: app.nudgeEnd(-1) }
@@ -254,17 +304,21 @@ ApplicationWindow {
     Key { sequence: "F2"; onActivated: app.requestRename() }
     Key { sequence: "Ctrl+Z"; onActivated: app.undoEdit() }
     Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
+    Key { sequence: "Ctrl+Shift+P"; onActivated: win.splitChapterFile("") }
+    Key { sequence: "Ctrl+P"; onActivated: app.partsEditor.openSelected() }
     Key { sequence: "Ctrl+Up"; onActivated: app.selectSectionOffset(-1) }
     Key { sequence: "Ctrl+Down"; onActivated: app.selectSectionOffset(1) }
     Key { sequence: "Alt+Up"; onActivated: app.selectEntryOffset(-1) }
     Key { sequence: "Alt+Down"; onActivated: app.selectEntryOffset(1) }
-    Key { sequence: "Ctrl+R"; onActivated: app.turnPage(90) }
-    Key { sequence: "Ctrl+Shift+R"; onActivated: app.turnPage(270) }
+    Key { sequence: "Ctrl+R"; onActivated: win.turn(90) }
+    Key { sequence: "Ctrl+Shift+R"; onActivated: win.turn(270) }
+    Key { sequence: "Ctrl+U"; onActivated: win.turn(180) }
     Key { sequence: "Ctrl+F1"; onActivated: app.setRibbonCollapsed(!app.ribbonCollapsed) }
     Key { sequence: "Ctrl+B"; onActivated: app.setSidebarFolded(!app.sidebarFolded) }
     Key { sequence: "F6"; onActivated: app.setPagePanelOpen(!app.pagePanelOpen) }
     Key { sequence: "Ctrl+Shift+L"; onActivated: app.setDarkLook(!app.darkLook) }
     Key { sequence: "F1"; onActivated: win.openShortcutsDialog() }
+    Key { sequences: ["Menu", "Shift+F10"]; enabled: win.keysOn && !win.typing; onActivated: win.openMenuHere() }
 
     // ---- drag PDFs anywhere onto the window -----------------------------------
     DropArea {
@@ -350,6 +404,13 @@ ApplicationWindow {
         nameFilters: ["PDF parts (*.pdf)"]
         onAccepted: app.joinParts.open(selectedFiles)
     }
+    FileDialog {
+        id: chapterFileDialog
+        title: "A chapter file to split into parts (the file itself is not changed)"
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["PDF files (*.pdf)"]
+        onAccepted: app.addChapterFiles(selectedFiles)
+    }
     Lazy { id: joinLoader; sourceComponent: Component { JoinDialog {} } }
     Connections {   // the dialog opens itself on ready(); if it was not built yet, build and open it
         target: app.joinParts
@@ -365,6 +426,15 @@ ApplicationWindow {
         needed: want || app.reviewing
         sourceComponent: Component { ReviewView {} }
         onLoaded: if (app.reviewing) item.forceActiveFocus()
+    }
+
+    Lazy {
+        id: partsLoader
+        anchors.fill: parent
+        z: 50
+        needed: want || app.partsEditor.isOpen
+        sourceComponent: Component { PartsEditor {} }
+        onLoaded: if (app.partsEditor.isOpen) item.forceActiveFocus()
     }
 
     AskDialog {
@@ -405,7 +475,24 @@ ApplicationWindow {
         text: "Closing now stops the export. Finished files are kept; the one being written is removed."
         acceptText: "Stop and close"
         rejectText: "Keep exporting"
-        onAccepted: { win.closeConfirmed = true; app.cancelExport(); win.close() }
+        onAccepted: {
+            app.cancelExport()
+            if (app.unexportedCount > 0) {
+                unexportedDialog.open()        // other books' edits: asked about too
+                return
+            }
+            win.closeConfirmed = true
+            win.close()
+        }
+    }
+    AskDialog {
+        id: unexportedDialog
+        objectName: "unexportedDialog"
+        title: "Changes not exported"
+        text: app.unexportedText
+        acceptText: "Close"
+        rejectText: "Cancel"
+        onAccepted: { win.closeConfirmed = true; win.close() }
     }
     AskDialog {
         id: splitDialog
@@ -481,14 +568,18 @@ ApplicationWindow {
                     ["Ctrl+E", "Export"], ["F8", "Next thing to check"],
                     ["F5", "Analyse again"], ["Shift+F5", "Stop analysing"],
                     ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"],
-                    ["Ctrl+1 … 6", "Chapters, Needs you, Fixed, Rescan, History, By chapter"],
+                    ["Ctrl+1 … 7", "Chapters, Needs you, Fixed, Rescan, History, By chapter, All pages"],
                     ["Ctrl+Up / Down", "Previous / next chapter"],
                     ["Ctrl+Left / Right", "Start a page earlier / later"],
                     ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
-                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join parts of a book"],
-                    ["Ctrl+R", "Turn the page right"], ["Ctrl+Shift+R", "Turn the page left"],
+                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join parts of a book"], ["Ctrl+Shift+P", "Split a chapter file into parts"],
+                    ["Ctrl+R", "Turn the page (or the picked pages) right"], ["Ctrl+Shift+R", "Turn left"],
+                    ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
+                    ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"],
+                    ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
                     ["F9", "Review: one doubt at a time (Enter, Delete, arrows, Esc)"],
+                    ["Ctrl+P", "Split the chapter into parts (1-9 name, Enter keeps, Delete removes)"],
                     ["F1", "This list"]
                 ]
                 delegate: RowLayout {

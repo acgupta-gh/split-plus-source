@@ -15,6 +15,7 @@ Rectangle {
     signal addBooks()
     signal addFolder()
     signal toggleFold()
+    function openBookMenu() { return bookList.openCurrentMenu() }
 
     implicitWidth: folded ? Theme.sideFolded : Theme.sideWidth
     color: Theme.side
@@ -104,6 +105,16 @@ Rectangle {
             onClicked: root.navigate(0)
         }
         SideItem {
+            objectName: "navAllPages"
+            Layout.fillWidth: true
+            folded: root.folded
+            glyph: ""
+            name: "All pages"
+            sub: app.hasPlan ? (app.markedCount ? app.markedCount + " to look at" : "Turn pages") : ""
+            active: root.view === 6
+            onClicked: root.navigate(6)
+        }
+        SideItem {
             objectName: "navNeeds"
             Layout.fillWidth: true
             folded: root.folded
@@ -164,6 +175,19 @@ Rectangle {
         ListView {
             id: bookList
             objectName: "bookList"
+            // the Menu key / Shift+F10 with nothing picked in the place in front: the
+            // selected book's own menu, opened under its row
+            function openCurrentMenu() {
+                for (let i = 0; i < count; i++) {
+                    const it = itemAtIndex(i)
+                    if (it && it.current) {
+                        positionViewAtIndex(i, ListView.Contain)
+                        it.openMenu(true)
+                        return true
+                    }
+                }
+                return false
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -196,7 +220,7 @@ Rectangle {
                 width: bookList.width
                 folded: root.folded
                 current: app.selectedBook === entryIndex
-                onClicked: { app.selectBook(entryIndex); if (root.view > 3) root.navigate(0) }
+                onClicked: { app.selectBook(entryIndex); if (root.view === 4 || root.view === 5) root.navigate(0) }
                 onRemove: app.removeBook(entryIndex)
                 onMenuRequested: menuActions = app.bookActions(entryIndex)
                 onShowInFolder: app.showBookInFolder(entryIndex)

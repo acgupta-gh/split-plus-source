@@ -64,6 +64,7 @@ class SubSection:
     certainty: Certainty = Certainty.SURE
     why: str = ""                    # what was read, or what is doubtful
     short: str = ""                  # for file names: "MCQs"; "" = use the title
+    by_hand: bool = False            # placed by him in the parts editor (2.4): the chapter's parts become files
 
     @property
     def label(self) -> str:

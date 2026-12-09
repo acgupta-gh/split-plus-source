@@ -359,7 +359,9 @@ def launch_report(state_dir: Path | None = None, current: str = appinfo.VERSION,
         where = rec.get("installer", "") if isinstance(rec, dict) else ""
         msg = (f"The update to {target or 'the new version'} did not finish; still on {current}."
                + (f" The installer is at {where}." if where else ""))
-    log.info("launch report", extra={"msg": msg})
+    # "msg" is a LogRecord field: extra={"msg": ...} raised KeyError and crashed
+    # the first start after the 2.3.0 update (8 Dec 2026); tests ran below INFO.
+    log.info("launch report", extra={"report": msg})
     prune_downloads(downloads if downloads is not None else (state_dir / "updates"), current)
     return msg
 

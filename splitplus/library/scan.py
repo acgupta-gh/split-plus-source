@@ -14,6 +14,7 @@ hung for 2+ minutes; cloud-only files download when opened):
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import threading
@@ -48,6 +49,9 @@ class ScanEntry:
     fingerprint: str = ""
     page_count: int | None = None
     duplicate: DuplicateInfo | None = None
+    # a file of an earlier split (a chapter, a part, the index): it sits in a folder holding
+    # Split+'s record (split_manifest.json), or under one. The book it came from, else "".
+    split_of: str = ""
 
     @property
     def is_duplicate(self) -> bool:
@@ -116,6 +120,42 @@ def _walk(root: Path, recursive: bool, skip_dups: bool, out: queue.Queue, stop: 
         out.put(_DONE)
 
 
+SPLIT_RECORD = "split_manifest.json"     # = export.exporter.MANIFEST_NAME (not imported: keeps this light)
+
+
+def _split_of(folder: Path, root: Path, cache: dict[str, str | None]) -> str | None:
+    """The book an exported file came from when `folder` (or one above it, up to the scanned
+    root) holds Split+'s record of an export; None when no folder there holds one."""
+    chain: list[str] = []
+    here = folder
+    found: str | None = None
+    while True:
+        key = os.path.normcase(str(here))
+        if key in cache:
+            found = cache[key]
+            break
+        chain.append(key)
+        record = here / SPLIT_RECORD
+        if record.is_file():
+            found = "a book"
+            try:
+                data = json.loads(record.read_text(encoding="utf-8"))
+                src = data.get("source") if isinstance(data, dict) else None
+                name = (data.get("book") if isinstance(data, dict) else "") or \
+                    (Path(src["name"]).stem if isinstance(src, dict) and src.get("name") else "")
+                if isinstance(name, str) and name.strip():
+                    found = name.strip()
+            except (OSError, ValueError, TypeError):
+                pass
+            break
+        if os.path.normcase(str(here)) == os.path.normcase(str(root)) or here.parent == here:
+            break
+        here = here.parent
+    for key in chain:
+        cache[key] = found
+    return found
+
+
 def _preference(e: ScanEntry) -> tuple:
     """Which copy counts as the original: outside _Duplicates, no _copy
     marker, not parked in _Year unknown / _Unidentified, then COC order."""
@@ -150,6 +190,7 @@ def scan_folder(path: str | Path, recursive: bool = True, skip_duplicates_folder
     threading.Thread(target=_walk, args=(root, recursive, skip_duplicates_folders, q, stop),
                      name="splitplus-scan", daemon=True).start()
     deadline = t0 + time_limit
+    split_dirs: dict[str, str | None] = {}     # folder -> the book of the split record in or above it
     while True:
         if cancelled():
             res.cancelled = True
@@ -174,7 +215,8 @@ def scan_folder(path: str | Path, recursive: bool = True, skip_duplicates_folder
         res.books.append(ScanEntry(
             path=fpath, name=os.path.basename(fpath), relative=os.path.relpath(fpath, root),
             size=st.st_size, coc=parse_coc_name(fpath), in_duplicates_folder=in_dups, cloud_only=cloud,
-            status=NOT_DOWNLOADED if cloud else NOT_CHECKED))
+            status=NOT_DOWNLOADED if cloud else NOT_CHECKED,
+            split_of=_split_of(Path(fpath).parent, root, split_dirs) or ""))
         if len(res.books) % 25 == 0:
             tick(0.0, f"Found {len(res.books)} PDFs")
     stop.set()

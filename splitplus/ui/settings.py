@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..export import ExportOptions, PaperLayout, Preset
-from ..export.options import MidPage
+from ..export.options import COMPRESSIONS, Compression, MidPage
 from ..log import get_logger
 from ..update.config import CONFIG_KEY as FEED_KEY
 
@@ -42,16 +42,32 @@ IF_SPLIT_CHOICES: list[tuple[str, str]] = [     # the book's folder already exis
     ("Keep both (new folder \" (2)\")", "keep"),
     ("Replace files with the same name", "replace"),
 ]
+# 2.4: how part files are named (in the folder named like the chapter), and his part names
+PART_NAMING_CHOICES: list[tuple[str, str]] = [
+    ("Book - Ch-06 - Part 2 - MCQs", "{book} - Ch-{num} - Part {pnum} - {part}"),
+    ("Part 2 - MCQs", "Part {pnum} - {part}"),
+    ("06.2 MCQs", "{num}.{pnum} {part}"),
+]
+DEFAULT_PART_NAMES = ("Theory", "Examples", "MCQs", "Exercise", "Very Short Answer", "Short Answer",
+                      "Long Answer", "Case Study", "Answers")
 SIZE_CAP_CHOICES: list[tuple[str, float]] = [
     ("No limit", 0), ("10 MB (split bigger files into parts)", 10),
     ("25 MB (split bigger files into parts)", 25), ("50 MB (split bigger files into parts)", 50),
 ]
+# 2.4: how each file is made smaller (label, value); meanings in export.options.COMPRESSIONS
+COMPRESSION_CHOICES: list[tuple[str, Compression]] = [(COMPRESSIONS[c][0], c) for c in Compression]
+# 2.4 changed the default quality from High Crisp to Lossless + Smaller (identical), his
+# choice (9 Dec 2026). A settings file older than this still holding the old default is
+# moved to the new one ONCE; after that his own choice sticks.
+SETTINGS_VERSION = 2
 
 
 @dataclass
 class Settings:
     output_dir: str = ""                 # "" = beside each book: <book folder>\<book name>\
-    preset: str = Preset.HIGH_CRISP.value
+    preset: str = Preset.LOSSLESS.value
+    compression: str = Compression.IDENTICAL.value
+    settings_version: int = SETTINGS_VERSION   # a file without it was written before 2.4
     chapter_pattern: str = NAMING_CHOICES[0][1]
     paper_layout: str = PaperLayout.SEPARATE.value
     max_mb: float = 0
@@ -74,6 +90,8 @@ class Settings:
     if_split: str = "ask"                # book folder already there: ask / keep / replace
     last_add_dir: str = ""               # where Add books / Add folder open next time
     chapter_root: str = ""               # "By chapter": <root>\<Subject>\<NN Chapter>\; "" = ask first
+    part_names: str = "\n".join(DEFAULT_PART_NAMES)   # his part names, one a line: keys 1-9 in the parts editor
+    part_pattern: str = PART_NAMING_CHOICES[0][1]       # part file names (2.4)
 
     # ---- file -----------------------------------------------------------
     @classmethod
@@ -106,6 +124,14 @@ class Settings:
             except (TypeError, ValueError):
                 continue
             setattr(s, f.name, val)
+        try:
+            version = int(data.get("settings_version", 0))
+        except (TypeError, ValueError):
+            version = 0
+        if version < 2 and s.preset == Preset.HIGH_CRISP.value:   # the old default: moved once
+            s.preset = Preset.LOSSLESS.value
+            log.info("quality setting moved to the 2.4 default", extra={"was": Preset.HIGH_CRISP.value})
+        s.settings_version = max(version, SETTINGS_VERSION)
         s._repair()
         return s
 
@@ -145,7 +171,9 @@ class Settings:
     def _repair(self) -> None:
         """Unknown values (hand-edited file, older version) fall back to the default."""
         if self.preset not in {p.value for p in Preset}:
-            self.preset = Preset.HIGH_CRISP.value
+            self.preset = Preset.LOSSLESS.value
+        if self.compression not in {c.value for c in Compression}:
+            self.compression = Compression.IDENTICAL.value
         if self.paper_layout not in {p.value for p in PaperLayout}:
             self.paper_layout = PaperLayout.SEPARATE.value
         if self.mid_page not in {m.value for m in MidPage}:
@@ -156,6 +184,8 @@ class Settings:
             self.max_mb = 0
         if "{num}" not in self.chapter_pattern and "{title}" not in self.chapter_pattern:
             self.chapter_pattern = NAMING_CHOICES[0][1]
+        if "{pnum}" not in self.part_pattern and "{part}" not in self.part_pattern:
+            self.part_pattern = PART_NAMING_CHOICES[0][1]
 
     # ---- for the exporter --------------------------------------------------
     def export_options(self) -> ExportOptions:
@@ -167,7 +197,17 @@ class Settings:
                              include_front_matter=bool(self.include_front_matter),
                              mid_page=MidPage(self.mid_page), bookmarks=bool(self.bookmarks),
                              subsection_files=bool(self.subsection_files), index_file=bool(self.index_file),
-                             searchable_text=bool(self.searchable_text), **kw)
+                             searchable_text=bool(self.searchable_text), part_pattern=self.part_pattern,
+                             compression=Compression(self.compression), **kw)
+
+    def names(self) -> list[str]:
+        """His part names, in order, blanks and repeats left out (at most 30)."""
+        out: list[str] = []
+        for line in str(self.part_names or "").splitlines():
+            n = " ".join(line.split())[:60]
+            if n and n.lower() not in {x.lower() for x in out}:
+                out.append(n)
+        return out[:30]
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

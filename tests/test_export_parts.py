@@ -139,8 +139,9 @@ def test_subsection_files_and_combined_papers_carry_the_part(tmp_path, ebook):
                     opts(subsection_files=True, paper_layout=PaperLayout.COMBINED))
     assert r.ok, r.message
     names = {f.name: f for f in r.files}
-    assert "Economics - Part B - Ch-01 - Introduction - MCQs.pdf" in names
-    assert names["Economics - Part B - Ch-01 - Introduction - MCQs.pdf"].book_part == PB
+    mcqs = "Part B - Ch-01 - Introduction/Economics - Part B - Ch-01 - Part 2 - MCQs.pdf"   # 2.4: a folder per chapter
+    assert mcqs in names, sorted(names)
+    assert names[mcqs].book_part == PB
     assert "Economics - Practice Papers - Paper 01 - with Marking Scheme.pdf" in names
 
 

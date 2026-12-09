@@ -587,7 +587,7 @@ def test_window_runs_with_real_backend_without_qml_warnings(qapp, make_backend, 
         b.selectSection(1)
         b.nudgeEnd(1)
         ribbon = win.findChild(QObject, "ribbon")
-        for tab in range(5):                   # every ribbon tab, then every place on the left
+        for tab in range(6):                   # every ribbon tab, then every place on the left
             ribbon.setProperty("current", tab)
             QTest.qWait(60)
         for view in range(5):
@@ -1210,6 +1210,65 @@ def test_his_earlier_fix_comes_back_marked_learned_and_can_be_undone(make_backen
     assert [s.start_page for s in e.plan.sections] == engine
     assert all(s.included for s in e.plan.sections)
     assert b.learnedText == ""
+
+
+def test_his_part_lines_and_turns_come_back_with_the_book(make_backend, tmp_path):
+    """2.4 (his pick, 9 Dec): the part lines he drew and the pages he turned are kept with
+    the export record; the same book opened again gets them back, as his own, with the
+    learned notice; Undo learned takes them away again."""
+    import pymupdf
+    from splitplus.models import SubKind, SubSection
+    from splitplus.subsections import cutline
+    b = make_backend()
+    b.setOpenAfterExport(False)
+    e = _sure_book(b, tmp_path / "book.pdf")
+    ch = e.plan.sections[1]
+    page = ch.start_page + 1
+    with pymupdf.open(e.plan.pdf_path) as d:
+        y, _ = cutline.snap(cutline.page_gaps(d[page - 1]), 0.5)
+    assert y is not None and 0 < y < 1
+    ch.subsections.append(SubSection(page, y, SubKind.EXERCISES, "Exercise", short="Exercise", by_hand=True))
+    turned = e.plan.sections[2].start_page + 1
+    b.selectPage(turned)
+    b.turnPage(270)                                   # he turns a page left
+    _export(b)
+
+    b.reanalyse()
+    assert wait_until(lambda: e.state == BookState.HELD)
+    b.addAnyway()
+    assert wait_until(lambda: ready(b, e)) and e.has_plan
+    hand = [(x.start_page, round(x.start_y, 5), x.short) for s in e.plan.sections for x in s.subsections if x.by_hand]
+    assert hand == [(page, round(y, 5), "Exercise")]
+    assert b._turn_map() == {str(turned): 270}
+    fix = next(f for f in e.plan.fixes if f.page == turned)
+    assert fix.reason == "Turned by you."                     # his, so the page checks leave it alone
+    assert "learned" in b.learnedText
+
+    b.undoLearned()
+    assert not any(x.by_hand for s in e.plan.sections for x in s.subsections)
+    assert b._turn_map() == {}
+
+
+def test_a_remembered_turn_is_the_pages_whole_turn(make_backend, tmp_path, monkeypatch):
+    """Review 9 Dec (F2): the turn kept with his part lines is the page's whole turn: it
+    replaces a turn already on the page (turns add up), else the line he drew on the
+    turned page would be measured on another picture."""
+    from splitplus.library import learned
+    from splitplus.models import FixKind, PageFix
+    from splitplus.ui.models import Backend
+    real = Backend._learn
+
+    def learn(self, e, plan):
+        starts, snap, _got = real(self, e, plan)
+        plan.fixes.append(PageFix(3, FixKind.ROTATE, 180, "Turned for you.", True))   # already on the page
+        return starts, snap, learned.Learned(changes=["p. 3: turned right, as you turned it"], origin="book",
+                                             turns={3: 90})
+    monkeypatch.setattr(Backend, "_learn", learn)
+    b = make_backend()
+    (e,) = b.add_paths([make_book(tmp_path / "book.pdf")])
+    assert wait_until(lambda: ready(b, e)) and e.has_plan
+    assert b._turn_map() == {"3": 90}
+    assert [f.reason for f in e.plan.fixes if f.page == 3 and f.kind == FixKind.ROTATE] == ["Turned by you."]
 
 
 def test_export_all_ready_waits_for_a_look_at_starts_learned_from_other_books(make_backend, tmp_path):

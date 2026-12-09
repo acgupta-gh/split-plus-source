@@ -17,6 +17,7 @@ ItemDelegate {
     required property string rangeText
     required property string actionText
     property bool current: false
+    signal menuAsked(var at, real x, real y)          // right-click on the row, where
 
     padding: 0
     hoverEnabled: true
@@ -28,6 +29,12 @@ ItemDelegate {
         border.width: root.current ? 1 : 0
     }
     contentItem: Item {
+        MouseArea {
+            id: rowClick
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onClicked: function(ev) { root.menuAsked(rowClick, ev.x, ev.y) }
+        }
         RowLayout {
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
             spacing: 10

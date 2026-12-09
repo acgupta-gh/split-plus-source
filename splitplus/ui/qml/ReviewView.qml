@@ -89,7 +89,9 @@ Rectangle {
                         anchors.fill: parent
                         bookKey: app.bookKey
                         page: app.needPage
-                        turn: app.needTurn
+                        // a sideways-page question previews the suggested turn (Enter takes it);
+                        // anything else shows the page as it will be exported
+                        turn: app.needTurn !== 0 ? app.needTurn : (app.pageTurns[String(app.needPage)] || 0)
                         selectable: false
                     }
                 }

@@ -55,6 +55,23 @@ class BookEntry:
     # parts become files of their own; as bookmarks inside the chapter a wrong
     # guess costs nothing, and 59 such questions buried his 1 real one (8 Dec 2026)
     ask_parts: bool = False
+    # a chapter (or part) file split later (2.4): the whole file is one chapter, no chapter
+    # finding, no page checks; only the parts HE draws are written, to a folder beside it;
+    # the file itself is only read
+    whole_file: bool = False
+    file_info: object = None           # library.splitfile.SplitFileInfo when Split+'s record lists it
+    detect_whole: bool = True
+    learned_turns: dict = field(default_factory=dict)   # page -> degrees put back from his last export          # look for that record when added (False: he chose how to open it)
+    # his edits (plan, turns, part lines) since the last finished export: closing the window or
+    # an update asks first while any book has some. A count, not a flag: an edit made WHILE an
+    # export writes is not covered by it (the export works on a copy taken when it started).
+    edits: int = 0
+    exported_edits: int = 0
+    batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
+
+    @property
+    def unexported(self) -> bool:
+        return self.edits != self.exported_edits
 
     @property
     def has_plan(self) -> bool:

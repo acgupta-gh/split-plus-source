@@ -20,6 +20,10 @@ ItemDelegate {
     required property string partHeader    // "Part A: ..." above the first chapter of a Part, else ""
     property bool current: false
     property bool open: false
+    // right-click: on the row, or on one of its parts (k = the part's place in the chapter)
+    // (at: the item clicked, x / y: the click in it, so the menu opens where he clicked)
+    signal menuAsked(var at, real x, real y)
+    signal partMenuAsked(int k, int page, bool check, string partTitle, var at, real x, real y)
 
     readonly property int headH: partHeader !== "" ? 30 : 0
     height: headH + 60 + (open ? subBox.implicitHeight + 6 : 0)
@@ -41,6 +45,14 @@ ItemDelegate {
     }
 
     contentItem: Item {
+        // a right-click anywhere on the row (a part's own line has its own, above this one)
+        MouseArea {
+            id: rowClick
+            objectName: "rowRightClick"
+            anchors { fill: parent; topMargin: root.headH }
+            acceptedButtons: Qt.RightButton
+            onClicked: function(ev) { root.menuAsked(rowClick, ev.x, ev.y) }
+        }
         // the Part's name, small and upper-case like the left panel's headings; it is not a chapter
         // (not a row of the list, not a file), and a click on it does nothing
         Item {
@@ -77,15 +89,24 @@ ItemDelegate {
                     anchors.fill: parent
                     anchors.margins: 1
                     source: "image://pages/" + app.bookKey + "/" + root.thumb
+                            + ((app.pageTurns[String(root.thumb)] || 0) ? "?rot=" + app.pageTurns[String(root.thumb)] : "")
                     sourceSize.height: 110
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
                 }
             }
+            // the name takes every pixel the row has left (preferred 0 + fill: the other columns
+            // keep their own widths) and is cut only at that edge; the whole name on hover.
+            // (It was cut at ~14 letters while ~150 px stood empty: review, 9 Dec 2026.)
             ColumnLayout {
+                objectName: "rowTitleBox"
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                Layout.minimumWidth: 0
                 spacing: 1
                 Label {
+                    id: titleLabel
+                    objectName: "rowTitle"
                     Layout.fillWidth: true
                     text: root.title
                     elide: Text.ElideRight
@@ -93,13 +114,32 @@ ItemDelegate {
                     font.weight: Font.DemiBold
                     font.strikeout: !root.included
                     color: root.included ? Theme.text : Theme.faint
+                    HoverHandler { id: titleHover }
+                    ToolTip.visible: titleHover.hovered && titleLabel.truncated
+                    ToolTip.text: root.title
+                    ToolTip.delay: 400
                 }
-                Label {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: root.subtitle
-                    elide: Text.ElideRight
-                    font.pixelSize: 12
-                    color: Theme.subtext
+                    Layout.preferredHeight: 22
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: implicitWidth
+                        text: root.subtitle
+                        elide: Text.ElideRight
+                        font.pixelSize: 12
+                        color: Theme.subtext
+                    }
+                    Badge {
+                        // only a doubt is marked: a column of green "sure" pills on every
+                        // row was noise (his "screen too busy", 8 Dec 2026). It sits under the
+                        // name, so no empty column is kept for it on the rows that are sure.
+                        objectName: "rowBadge"
+                        kind: root.certainty
+                        visible: root.certainty === "check"
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
             ToolButton {
@@ -114,7 +154,9 @@ ItemDelegate {
                 onClicked: root.open = !root.open
             }
             ColumnLayout {
-                Layout.preferredWidth: 92
+                objectName: "rowRange"
+                Layout.preferredWidth: 80
+                Layout.rightMargin: 10
                 spacing: 1
                 Label {
                     text: root.rangeText
@@ -127,14 +169,6 @@ ItemDelegate {
                     color: Theme.subtext
                 }
             }
-            Badge {
-                // only a doubt is marked: a column of green "sure" pills on every
-                // row was noise (his "screen too busy", 8 Dec 2026); the space stays
-                objectName: "rowBadge"
-                kind: root.certainty
-                opacity: root.certainty === "check" ? 1 : 0
-                Layout.rightMargin: 10
-            }
         }
         Column {
             id: subBox
@@ -143,28 +177,43 @@ ItemDelegate {
             spacing: 2
             Repeater {
                 model: root.open ? root.subsections : []
-                delegate: RowLayout {
+                delegate: Item {
+                    id: partLine
                     required property var modelData
+                    objectName: "partLine_" + modelData.k
                     width: subBox.width
-                    Rectangle { width: 5; height: 5; radius: 3; color: modelData.check ? Theme.check : Theme.faint }
-                    Label {
-                        Layout.fillWidth: true
-                        text: modelData.title
-                        elide: Text.ElideRight
-                        font.pixelSize: 13
-                        color: Theme.text
+                    height: line.implicitHeight
+                    function askMenu(x, y) {
+                        root.partMenuAsked(modelData.k, modelData.page, modelData.check, modelData.title, partLine, x, y)
                     }
-                    Label {
-                        text: modelData.kind
-                        font.pixelSize: 12
-                        color: modelData.check ? Theme.check : Theme.faint
+                    RowLayout {
+                        id: line
+                        anchors.fill: parent
+                        Rectangle { width: 5; height: 5; radius: 3; color: partLine.modelData.check ? Theme.check : Theme.faint }
+                        Label {
+                            Layout.fillWidth: true
+                            text: partLine.modelData.title
+                            elide: Text.ElideRight
+                            font.pixelSize: 13
+                            color: Theme.text
+                        }
+                        Label {
+                            text: partLine.modelData.kind
+                            font.pixelSize: 12
+                            color: partLine.modelData.check ? Theme.check : Theme.faint
+                        }
+                        Label {
+                            Layout.preferredWidth: 78
+                            horizontalAlignment: Text.AlignRight
+                            text: partLine.modelData.rangeText
+                            font.pixelSize: 12
+                            color: Theme.subtext
+                        }
                     }
-                    Label {
-                        Layout.preferredWidth: 78
-                        horizontalAlignment: Text.AlignRight
-                        text: modelData.rangeText
-                        font.pixelSize: 12
-                        color: Theme.subtext
+                    MouseArea {      // above the row's own right-click: this part's menu
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onClicked: function(ev) { partLine.askMenu(ev.x, ev.y) }
                     }
                 }
             }

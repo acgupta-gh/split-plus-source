@@ -8,6 +8,8 @@ plan or the options have is found BEFORE the first byte is written.
 from __future__ import annotations
 
 import errno
+import hashlib
+import io
 import json
 import os
 import threading
@@ -25,8 +27,8 @@ from .. import appinfo
 from ..fingerprint import fingerprint
 from ..log import get_logger
 from ..models import BookPlan, FixKind, Section, SectionKind, SubSection
-from . import index, naming, pages, safewrite, textlayer
-from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, ExportOptions,
+from . import compress, index, naming, pages, safewrite, textlayer
+from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
                       MidPage, PaperLayout, Preset)
 
 log = get_logger("splitplus.export")
@@ -35,6 +37,7 @@ MANIFEST_NAME = "split_manifest.json"
 INDEX_SUFFIX = "Index"          # "<book> - Index.pdf" / ".csv"
 OCR_THREADS = 8
 CAP_MARGIN = 0.94  # pack to 94% of the cap; the saved size is then checked
+TOP_SAME = 0.004   # a part this close to the chapter's own start is at its top (partsvm.SAME)
 
 
 class ExportStatus(str, Enum):
@@ -205,7 +208,43 @@ def _numbers(plan: BookPlan) -> dict[int, int]:
     return nums
 
 
+def whole_file_part_pattern(pattern: str, numbered: bool) -> str:
+    """The part-name pattern for a chapter file split later: {book} is then the file's own
+    name, which already says the chapter ("DEF - Ch-02 - Ledger"), so "{book} - Ch-{num}"
+    becomes "{book}"; with no chapter number known, {num} drops out ("{num}.{pnum} {part}"
+    -> "{pnum} {part}")."""
+    p = pattern.replace("{book} - Ch-{num}", "{book}")
+    if not numbered:
+        p = p.replace("{num}.", "").replace("{num} - ", "").replace("{num}", "")
+    p = p.strip(" -.")
+    return p if ("{pnum}" in p or "{part}" in p) else "{book} - Part {pnum} - {part}"
+
+
+def _whole_file_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
+    """A chapter file split later: one file per part HE drew (never the finder's guesses),
+    straight into book_dir. Refused when there is nothing to split."""
+    secs = [s for s in plan.sections if s.included]
+    if len(secs) != 1 or secs[0].kind != SectionKind.CHAPTER \
+            or (secs[0].start_page, secs[0].end_page) != (1, plan.page_count):
+        raise _Refused("A chapter file is split as one chapter covering the whole file; this plan is not that.")
+    s = secs[0]
+    parts = chapter_parts(s, only_hand=True)
+    if len(parts) < 2:
+        raise _Refused("There is nothing to write yet: draw a line where each part begins "
+                       "(Split into parts…, Ctrl+P). Nothing was written.")
+    raw = naming.parse_number(s.number)
+    pattern = whole_file_part_pattern(o.part_pattern, raw is not None)
+    crop = MidPage(o.mid_page) == MidPage.CROP
+    title = s.title or book
+    jobs = _sub_jobs(s, _seg(s, crop, ""), book_dir, "", pattern, book, raw or 0, title, crop,
+                     pfolder=book_dir, only_hand=True)
+    _unique_stems(jobs, reserved=set(), book_dir=book_dir)
+    return jobs
+
+
 def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
+    if o.whole_file:
+        return _whole_file_jobs(plan, o, book, book_dir)
     secs = plan.sections
     for i, s in enumerate(secs):
         if s.paired_with is None:
@@ -268,8 +307,9 @@ def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> l
         stem = naming.fit_stem(folder, pattern, book, num, title)
         segs = [_seg(x, crop, _part_label(x)) for x in group]
         jobs.append(_Job(kind, title or stem, folder, stem, segs, part, num, str(s.number or "").strip()))
-        if o.subsection_files and s.kind == SectionKind.CHAPTER and len(s.subsections) >= 2:
-            jobs.extend(_sub_jobs(s, segs[0], folder, pattern, book, num, title or stem, crop, part))
+        if s.kind == SectionKind.CHAPTER and (o.subsection_files or any(x.by_hand for x in s.subsections)):
+            jobs.extend(_sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
+                                  book, num, title or stem, crop, part))
     _unique_stems(jobs, reserved={naming.safe_name(f"{book} - {INDEX_SUFFIX}").lower()}, book_dir=book_dir)
     return jobs
 
@@ -288,32 +328,86 @@ def _seg(s: Section, crop: bool, label: str) -> _Seg:
     return _Seg(s, s.start_page, y0, s.end_page, y1, label, subs)
 
 
-def _sub_jobs(s: Section, whole: _Seg, folder: Path, pattern: str, book: str, num: int,
-              title: str, crop: bool, part: str = "") -> list[_Job]:
-    """One extra file per sub-section of a chapter."""
-    out: list[_Job] = []
-    subs = whole.subs
-    seen: dict[str, int] = {}
-    for k, sub in enumerate(subs):
-        if k + 1 < len(subs):
-            nxt = subs[k + 1]
-            p1, y1 = (nxt.start_page - 1, 1.0) if nxt.start_y <= 0.0 else (nxt.start_page, nxt.start_y)
+def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, float, int, float, SubSection | None]]:
+    """The parts a chapter is cut into, in order: (p0, y0, p1, y1, its sub-section).
+
+    Once he has placed or kept a part in the parts editor (by_hand), only his lines
+    cut the chapter: the finder's other guesses stay bookmarks ("nothing is cut
+    unless accepted"). only_hand None = decide that way; True / False = force it.
+
+    Every bit of the chapter is in exactly one part: the stretch before the first
+    sub-section (when the first does not begin where the chapter does) is a part
+    of its own. It takes the name of the sub-section at the chapter's very top
+    ("Theory"), a guess or not, as the parts editor shows it; with none there it
+    has no sub-section (None) and so no name. A sub-section that begins at the
+    very foot of a page begins at the top of the next. Parts with nothing in them
+    are left out. Fewer than two parts = the chapter is one piece."""
+    def at(page: int, y: float) -> tuple[int, float]:
+        return (page + 1, 0.0) if y >= 1.0 - 1e-6 else (page, max(0.0, y))
+
+    start, end = at(s.start_page, s.start_y), (s.end_page, s.end_y)
+    if only_hand is None:
+        only_hand = any(x.by_hand for x in s.subsections)
+    subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
+    marks: list[tuple[tuple[int, float], SubSection | None]] = []
+    for sub in subs:
+        if only_hand and not sub.by_hand:
+            continue
+        a = at(sub.start_page, sub.start_y)
+        if start <= a < end:
+            marks.append((a, sub))
+    if not marks or marks[0][0] > start:
+        # the chapter's first part: named by the sub-section at its top (as the editor's
+        # _sub_at_top), even a finder's guess, which never cuts but names the part it opens
+        top = next((x for x in subs if x.start_page == s.start_page
+                    and abs(x.start_y - s.start_y) < TOP_SAME), None)
+        marks.insert(0, (start, top))
+    out: list[tuple[int, float, int, float, SubSection | None]] = []
+    for k, (a, sub) in enumerate(marks):
+        if k + 1 < len(marks):
+            b = marks[k + 1][0]
+            p1, y1 = (b[0] - 1, 1.0) if b[1] <= 0.0 else b
         else:
-            p1, y1 = s.end_page, s.end_y
-        p0, y0 = sub.start_page, sub.start_y
+            p1, y1 = end
+        if (p1, y1) <= a or (p1 < a[0]):
+            continue
+        out.append((a[0], a[1], p1, y1, sub))
+    return out
+
+
+def part_folder_pattern(chapter_pattern: str) -> str:
+    """The folder of a chapter's part files is named like the chapter without the
+    book's name ("Ch-02 - Ledger"), as he asked."""
+    return chapter_pattern.replace("{book} - ", "").replace("{book}", "").strip(" -") or "{title}"
+
+
+def _part_folder(folder: Path, pattern: str, book: str, num: int, title: str) -> Path:
+    return folder / naming.fit_stem(folder, part_folder_pattern(pattern), book, num, title)
+
+
+def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_pattern: str,
+              book: str, num: int, title: str, crop: bool, part: str = "",
+              pfolder: Path | None = None, only_hand: bool | None = None) -> list[_Job]:
+    """One extra file per part of a chapter, in a folder named like the chapter
+    (or in pfolder when given: a chapter file split later)."""
+    parts = chapter_parts(s, only_hand=only_hand)
+    if len(parts) < 2:
+        return []
+    out: list[_Job] = []
+    if pfolder is None:
+        pfolder = _part_folder(folder, chapter_pattern, book, num, title)
+    for n, (p0, y0, p1, y1, sub) in enumerate(parts, start=1):
+        name = naming.clean(sub.label) if sub is not None and (sub.short or sub.title) else ""
+        lit = name.replace("{", "(").replace("}", ")")
+        pat = part_pattern.replace("{pnum}", str(n)).replace("{part}", lit)
+        stem = naming.fit_stem(pfolder, pat, book, num, title)
         if not crop:
             y0, y1 = 0.0, 1.0
-        if (p1, y1) <= (p0, y0):
-            continue
-        label = naming.clean(sub.label) or "Part"
-        seen[label.lower()] = seen.get(label.lower(), 0) + 1
-        if seen[label.lower()] > 1:
-            label = f"{label} {seen[label.lower()]}"
-        sub_pattern = pattern + " - " + label.replace("{", "(").replace("}", ")")
-        stem = naming.fit_stem(folder, sub_pattern, book, num, title)
-        seg = _Seg(s, p0, y0, p1, y1, sub.title, [SubSection(p0, y0, sub.kind, sub.title, sub.certainty,
-                                                              sub.why, sub.short)])
-        out.append(_Job("subsection", f"{title} - {sub.title}", folder, stem, [seg], part, num,
+        shown = (sub.title or sub.label) if sub is not None and (sub.short or sub.title) else f"Part {n}"
+        mark = [SubSection(p0, y0, sub.kind, sub.title, sub.certainty, sub.why, sub.short)] \
+            if sub is not None and sub.title else []
+        seg = _Seg(s, p0, y0, p1, y1, shown, mark)
+        out.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
                         str(s.number or "").strip()))
     return out
 
@@ -474,6 +568,7 @@ class _Run:
                  total_pages: int):
         self.src, self.source, self.book_dir, self.plan, self.o = src, source, book_dir, plan, o
         self.spec = PRESETS[Preset(o.preset)]
+        self.compression = Compression(o.compression)
         self.fixes, self.cleaner = fixes, cleaner
         self.progress, self.cancel = progress, cancel
         self.cap = int(o.max_mb * 1024 * 1024) if o.max_mb else 0
@@ -513,12 +608,38 @@ class _Run:
                 if toc:
                     doc.set_toc(toc)
                     marks = [e[1] for e in toc]
-            with open(tmp, "w+b") as f:
-                _save_pdf(doc, _Sink(f))
-                size, sha = safewrite.flush_and_hash(f)
+            if self.compression is Compression.OFF:
+                with open(tmp, "w+b") as f:
+                    _save_pdf(doc, _Sink(f))
+                    size, sha = safewrite.flush_and_hash(f)
+                return tmp, size, sha, marks
+            buf = io.BytesIO()
+            _save_pdf(doc, buf)
         finally:
             doc.close()
+        plain = buf.getvalue()
+        del buf
+        try:
+            got = compress.shrink(plain, self.compression, lambda k, n: self._shrink_step(title, k, n))
+        except _Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001  making it smaller is a bonus: the plain file is right
+            log.exception("compression failed; the file is saved without it", extra={"file": title})
+            got = compress.Outcome(None, f"compression failed ({type(e).__name__})")
+        if got.data is None:
+            log.info("file saved without compression", extra={"file": title, "why": got.reason})
+        else:
+            log.info("file made smaller", extra={"file": title, "before": len(plain), "after": len(got.data),
+                                                 "resaved": got.pictures_resaved, "kept": got.pages_kept})
+        with open(tmp, "w+b") as f:   # the uncompressed file when the smaller one was not the same
+            f.write(got.data if got.data is not None else plain)
+            size, sha = safewrite.flush_and_hash(f)
         return tmp, size, sha, marks
+
+    def _shrink_step(self, title: str, k: int, n: int) -> None:
+        self._check_cancel()
+        if self.progress and k % 10 == 0:
+            self.progress(min(0.99, self.done / self.total), f"{title}: checking page {k + 1} of {n}")
 
     def write_job(self, job: _Job) -> None:
         self.current = job.stem + ".pdf"
@@ -631,6 +752,96 @@ def _write_index(run: _Run, book: str, o: ExportOptions) -> None:
         run.index_paths.append(path)
 
 
+def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pages.PageFixes],
+                     cleaner: pages.Cleaner | None = None) -> None:
+    """Every part line he drew must sit in a white gap of its page AS IT WILL BE EXPORTED
+    (the turn in force applied), measured with no reach: the line must already be in a gap.
+    A page turned after its line was drawn has its print somewhere else, and a cut there
+    would put the top of a printed line in one file and its bottom in the next.
+    A page the export cleans is measured on the cleaned picture (straightening moves its
+    lines), as the parts editor measures it; its cut is then settled in that picture."""
+    from ..subsections import cutline
+    for s in plan.sections:
+        if not s.included or s.kind != SectionKind.CHAPTER or not any(x.by_hand for x in s.subsections):
+            continue
+        for n, (p0, y0, _p1, _y1, sub) in enumerate(chapter_parts(s, only_hand=True)):
+            if n == 0 or sub is None or not sub.by_hand or not 1e-6 < y0 < 1 - 1e-6:
+                continue        # the chapter's own start, or a page break: nothing is cut
+            fx = fixes.get(p0)
+            if fx is not None and fx.drop:
+                continue
+            clean = cleaner if (fx is not None and fx.clean) else None
+            y, _why = cutline.snap(cutline.page_gaps(src[p0 - 1], fx.rotate if fx else 0, clean=clean),
+                                   y0, reach=0.0)
+            if y is None:
+                name = s.title or (f"Chapter {s.number}" if s.number else "a chapter")
+                raise _Refused(f"The part line on page {p0} of “{name}” cuts through printed text on the "
+                               "page as it will be exported (was the page turned after the line was drawn?). "
+                               "Move it to a white gap in Split into parts… (Ctrl+P). Nothing was written.")
+
+
+def _old_record(book_dir: Path) -> list[dict]:
+    """The files the last export into book_dir listed (its split_manifest.json); [] when there
+    is none or it cannot be read (then nothing is ever removed)."""
+    try:
+        data = json.loads((book_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    files = data.get("files") if isinstance(data, dict) else None
+    return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _prune_old_parts(run: _Run, old: list[dict], whole: bool) -> list[Path]:
+    """Replace: the part files the PREVIOUS export listed that this one did not write again (a
+    part renamed, or its line removed) go, after the new files and record are in place. Only
+    files of kind "subsection" that the old record lists, inside a part folder under the book
+    folder (for a chapter file's parts: the book folder itself), still byte-identical to what
+    that export wrote (its sha256): never the source, never a file this export wrote, never
+    anything the old record does not list. A part folder left empty goes too. Never fails
+    the export: a file that cannot be removed is left where it is."""
+    removed: list[Path] = []
+    try:
+        base = run.book_dir.resolve()
+        keep = {os.path.normcase(str(p.resolve())) for p in (*run.written, run.source)}
+        for f in old:
+            name = f.get("name")
+            if f.get("kind") != "subsection" or not isinstance(name, str) or not name.strip():
+                continue
+            rel = Path(name)
+            if rel.is_absolute() or rel.drive or ".." in rel.parts or (len(rel.parts) < 2 and not whole):
+                continue
+            path = (base / rel).resolve()
+            if base not in path.parents or os.path.normcase(str(path)) in keep or not path.is_file():
+                continue
+            if path.stat().st_size != f.get("size_bytes") or _sha256(path) != f.get("sha256"):
+                continue        # changed since that export (his own notes on it?): not Split+'s any more
+            try:
+                os.remove(path)
+            except OSError:
+                log.warning("old part file not removed", exc_info=True, extra={"file": name})
+                continue
+            removed.append(path)
+        for d in sorted({p.parent for p in removed}, key=lambda p: len(p.parts), reverse=True):
+            if d != base:
+                try:
+                    d.rmdir()               # only when empty
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001  the export itself is done and recorded
+        log.exception("old part files not checked")
+    if removed:
+        log.info("old part files removed", extra={"count": len(removed)})
+    return removed
+
+
 def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: ExportOptions | None = None,
                 progress: Callable[[float, str], None] | None = None,
                 cancel: Callable[[], bool] | None = None,
@@ -679,9 +890,17 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             fixes = _fix_map(plan)
             book = naming.safe_name(o.book_name or source.stem, "Book")
             book_dir = out_dir / book if o.book_subfolder else out_dir
+            if o.whole_file and os.path.normcase(os.path.abspath(book_dir)) == \
+                    os.path.normcase(os.path.abspath(source.parent)):
+                # its parts go to a folder of their own: the record of the export the file
+                # came from (split_manifest.json beside it) must never be touched
+                raise _Refused(f"The parts of '{source.name}' must go to a new folder, not the one it is in.")
             jobs = _plan_jobs(plan, o, book, book_dir)
             if not jobs:
                 raise _Refused("Nothing to export: no sections are ticked for export.")
+            if MidPage(o.mid_page) == MidPage.CROP:
+                _check_hand_cuts(src, plan, fixes, cleaner)
+            old_files = _old_record(book_dir) if o.overwrite else []
             exported = sorted({p for j in jobs for p, *_ in j.pages()})
             total_pages = sum(1 for j in jobs for _ in j.pages())
             to_clean = [p for p in exported if p in fixes and fixes[p].clean and not fixes[p].drop]
@@ -710,10 +929,12 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
-            if o.index_file and run.files:
+            if o.index_file and run.files and not o.whole_file:
                 _write_index(run, book, o)
             run.current = MANIFEST_NAME
             manifest = _write_manifest(run, ExportStatus.DONE, fp, o)
+            if old_files:
+                _prune_old_parts(run, old_files, o.whole_file)
         except _Cancelled:
             run.cleanup()
             manifest = None

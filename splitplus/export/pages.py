@@ -162,6 +162,15 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
             img = _check_cleaned(cleaner(render(page, dpi, rot, gray=False)), page_no)
         else:
             img = render(page, dpi, rot, gray=spec.grayscale)
+        if item.cut and fx.clean:
+            # the line was placed on the page as measured; cleaning straightened it, so the
+            # cut goes to the white row of THIS picture (the same for both parts of the page)
+            from ..subsections.cutline import settle_cut
+            y0, y1 = settle_cut(img, y0), settle_cut(img, y1)
+            item.y0, item.y1 = y0, y1
+            if y1 <= y0:   # two of his lines fell into one white gap of the straightened page
+                raise ValueError(f"page {page_no}: two part lines on this page meet once it is straightened; "
+                                 "move one of them (Split into parts…, Ctrl+P)")
         if item.cut:
             h = img.shape[0]
             a, b = int(round(y0 * h)), max(int(round(y0 * h)) + 1, int(round(y1 * h)))

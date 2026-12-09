@@ -67,6 +67,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         PagePicture {
+            objectName: root.fieldName ? root.fieldName + "Picture" : ""
             anchors.fill: parent
             bookKey: root.bookKey
             page: root.page

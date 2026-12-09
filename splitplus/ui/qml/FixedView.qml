@@ -127,6 +127,7 @@ Item {
                                     anchors.fill: parent
                                     bookKey: app.bookKey
                                     page: app.currentPage
+                                    asScanned: true
                                 }
                             }
                         }

@@ -9,6 +9,7 @@ Item {
     id: root
     objectName: "historyView"
     signal goTo(int v)          // "Open the book again" sends 0 (Chapters)
+    signal splitChapterFile(var folder)   // "Split a chapter file of it…": the picker opens in its folder
 
     readonly property bool filtered: app.history.filterText.trim() !== ""
 
@@ -252,21 +253,25 @@ Item {
         }
     }
 
-    Menu {
+    AppMenu {
         id: rowMenu
         objectName: "historyRowMenu"
         property int rec: -1
         property string bookTitle: ""
-        MenuItem {
+        MenuEntry {
             text: "Open the book again"
             onTriggered: root.openAgain(rowMenu.rec)
         }
-        MenuItem {
+        MenuEntry {
             text: "Open folder"
             onTriggered: app.history.openFolder(rowMenu.rec)
         }
-        MenuSeparator {}
-        MenuItem {
+        MenuEntry {
+            text: "Split a chapter file of it…"
+            onTriggered: root.splitChapterFile(app.history.folderUrl(rowMenu.rec))
+        }
+        MenuLine {}
+        MenuEntry {
             text: "Remove from history…"
             onTriggered: root.askForget(rowMenu.rec, rowMenu.bookTitle)
         }

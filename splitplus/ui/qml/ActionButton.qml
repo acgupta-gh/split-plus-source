@@ -5,6 +5,7 @@ import QtQuick.Controls
 Button {
     id: root
     property string glyph: ""
+    property bool flip: false           // mirror the icon (Turn left uses the Turn right arrow)
     implicitHeight: 32
     implicitWidth: Math.max(48, row.implicitWidth + leftPadding + rightPadding)
     font.pixelSize: 13
@@ -26,11 +27,13 @@ Button {
             anchors.centerIn: parent
             spacing: 6
             Icon {
+                id: ico
                 visible: root.glyph !== ""
                 glyph: root.glyph
                 size: 13
                 anchors.verticalCenter: parent.verticalCenter
                 color: label.color
+                transform: Scale { origin.x: ico.width / 2; xScale: root.flip ? -1 : 1 }
             }
             Text {
                 id: label

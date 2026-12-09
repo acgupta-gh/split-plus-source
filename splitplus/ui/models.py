@@ -26,10 +26,13 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from splitplus import appinfo
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
+from splitplus.export.exporter import chapter_parts
+from splitplus.export.options import COMPRESSIONS, Compression
 from splitplus.fingerprint import fingerprint
 from splitplus.library import DupKind, Library, check_book, coc_export_target, default_library, parse_coc_name
 from splitplus.library import corrections, joinparts, learned
 from splitplus.library.identity import identify
+from splitplus.library.splitfile import exported_info
 from splitplus.log import get_logger
 from splitplus.models import (BookMode, BookPlan, Certainty, FixKind, PageFix, Section, SectionKind,
                               SubKind)
@@ -39,10 +42,12 @@ from splitplus.ui.chaptersvm import ChapterFolders
 from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
 from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
 from splitplus.ui.listmodel import DictListModel
+from splitplus.ui.partsvm import PartsEditor
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane
+from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
 
 log = get_logger(__name__)
 
@@ -72,6 +77,8 @@ TURNED_BY_YOU = "Turned by you."
 LEFT_OUT_BY_YOU = "Left out by you."
 SUGGEST_LABEL = {FixKind.ROTATE: "Turn it", FixKind.DROP_BLANK: "Leave it out", FixKind.CLEAN: "Clean it"}
 NOT_NOW = "Not now: a job is running. Update when it has finished."
+CHAPTER_FILE_STAYS = ("This is a chapter file: it stays one chapter, from its first page to its last. "
+                      "To cut it into parts, use Split into parts… (Ctrl+P).")
 
 
 def rgb_cleaner(img: np.ndarray) -> np.ndarray:
@@ -104,6 +111,29 @@ def _plan_shape(plan: BookPlan) -> list[tuple]:
             for s in plan.sections]
 
 
+def _keep_hand_parts(current: list[Section], found: list[Section]) -> None:
+    """The part search's answer replaces each chapter's parts; the lines HE drew in the parts
+    editor while it ran (by_hand) are carried over, and a guess at the same place gives way
+    to his. (found and current have the same shape: _plan_shape checked it.)"""
+    for cur, new in zip(current, found):
+        hand = [x for x in cur.subsections if x.by_hand]
+        if not hand:
+            continue
+        at = {(x.start_page, round(x.start_y, 4)) for x in hand}
+        rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at]
+        new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))
+
+
+def whole_file_plan(pdf_path: str, fp: str, pages: int, info=None) -> BookPlan:
+    """A chapter (or part) file opened to be split into parts: the whole file is one chapter,
+    named as Split+'s record names it (else by the file's name)."""
+    title = (getattr(info, "title", "") or "").strip() or Path(pdf_path).stem
+    number = (getattr(info, "number", "") or "").strip()
+    s = Section(1, pages, SectionKind.CHAPTER, title, number, Certainty.SURE,
+                why="a chapter file: the whole file is one chapter", source="file")
+    return BookPlan(pdf_path, fp, pages, sections=[s])
+
+
 _EPS = 1e-6
 PAGES_WOULD_BE_LOST = ("Nothing before or after this section would take those pages, so they would be in no file. "
                     "To leave pages out, split them off and untick that part.")
@@ -133,10 +163,12 @@ class Backend(QObject):
     selectedSectionChanged = Signal()
     renameRequested = Signal()
     pageSelectionChanged = Signal()          # the page / fix / doubt the Pages tab acts on
+    pickedChanged = Signal()                 # the pages picked in "All pages"
     settingsChanged = Signal()
     updateChanged = Signal()
     exportChanged = Signal()
     message = Signal(str)                    # short notice (toast)
+    goToPlace = Signal(int)                  # the window shows this place (0 chapters ... 6 all pages)
     askOutputFolder = Signal()               # Export needs a folder first
     askExisting = Signal(str)                # the book's folder exists: keep both / replace / cancel
     confirmExport = Signal(str)              # "2 sections still need you — export anyway?"
@@ -145,6 +177,7 @@ class Backend(QObject):
     reviewChanged = Signal()                 # the full-window review opened or closed
     errorShown = Signal(str)                 # an unexpected error, in plain words
     raiseWindow = Signal()                   # a second launch asked for this window
+    wholeFileReady = Signal(int)             # a chapter file (uid) is ready: the parts editor opens on it
     quitRequested = Signal()
 
     def __init__(self, entries: list[BookEntry] | None = None, *, demo: bool = False,
@@ -176,6 +209,9 @@ class Backend(QObject):
         self._batch_skipped: list[str] = []
         self._batch_running = False      # "Export all ready books" is under way (its summary is due)
         self._undo: dict[int, list[tuple]] = {}    # per book uid: (sections, suggestions, sel, what) before each edit
+        self._export_edits = 0           # the book's edit count when the running export took its copy
+        self._add_batches = 0            # books added together share a number (BookEntry.batch)
+        self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
         self._entries: list[BookEntry] = list(entries or [])
         self._demo = demo
         self._lib = library             # None: the real history, opened when first needed (not in demo)
@@ -225,11 +261,16 @@ class Backend(QObject):
                                      "rangeText", "actionText", "turn"], self)
         self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
         self._rescan = DictListModel(["page", "printed", "why", "where"], self)
+        # "All pages" (2.4): one row per page of the book, for the grid where he turns pages
+        self._grid = DictListModel(["page", "turn", "leftOut", "mark", "markText", "picked", "start"], self)
+        self._picked: set[int] = set()   # pages picked in the grid (click / Shift / Ctrl)
+        self._anchor = 0                 # the page a Shift+click range runs from
         self.folderScanVm = FolderScan(self)
         self.historyVm = History(self)
         # "By chapter"; chapter_maps_path None = %LOCALAPPDATA%\SplitPlus\chapter_maps.json (demo saves none)
         self.chaptersVm = ChapterFolders(self, chapter_maps_path, demo=demo)
         self.joinVm = JoinParts(self)
+        self.partsVm = PartsEditor(self)      # 2.4: a chapter cut into parts by hand
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
             queued = time.time()
@@ -247,10 +288,12 @@ class Backend(QObject):
     needs = Property(QObject, lambda s: s._needs, constant=True)
     fixes = Property(QObject, lambda s: s._fixes, constant=True)
     rescan = Property(QObject, lambda s: s._rescan, constant=True)
+    allPages = Property(QObject, lambda s: s._grid, constant=True)
     folderScan = Property(QObject, lambda s: s.folderScanVm, constant=True)
     history = Property(QObject, lambda s: s.historyVm, constant=True)
     byChapter = Property(QObject, lambda s: s.chaptersVm, constant=True)
     joinParts = Property(QObject, lambda s: s.joinVm, constant=True)
+    partsEditor = Property(QObject, lambda s: s.partsVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -289,6 +332,8 @@ class Backend(QObject):
     def _book_row(self, e: BookEntry) -> dict[str, Any]:
         pages = (f"{e.plan.page_count} pages" if e.plan.page_count
                  else "" if e.state == BookState.FAILED else "Opening…")
+        if e.whole_file and pages:
+            pages = f"{pages} · chapter file"
         if e.join is not None:
             pages = f"{pages} · joined from {len(e.join.parts)} parts" if pages else f"Joined from {len(e.join.parts)} parts"
         if e.uid == self._export_uid:
@@ -333,18 +378,21 @@ class Backend(QObject):
 
     @staticmethod
     def _sub_rows(s: Section) -> list[dict[str, Any]]:
-        """The parts of a chapter (MCQs, exercises...): title, kind, pages, and whether it is a guess."""
-        subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
+        """The parts of a chapter (MCQs, exercises...): title, kind, pages, and whether it is a guess.
+        `k` is the part's place in the chapter's own list (the rows are sorted by page), so a
+        right-click acts on that part and no other; `page` is the page it starts on."""
+        subs = sorted(enumerate(s.subsections), key=lambda x: (x[1].start_page, x[1].start_y))
         out = []
-        for i, sub in enumerate(subs):
+        for i, (k, sub) in enumerate(subs):
             end = s.end_page
             if i + 1 < len(subs):
-                nxt = subs[i + 1]
+                nxt = subs[i + 1][1]
                 end = nxt.start_page if nxt.start_y > 0 else nxt.start_page - 1
             end = max(end, sub.start_page)
             out.append({"title": sub.title or SUB_KIND_LABEL.get(sub.kind, sub.kind.value),
                         "kind": SUB_KIND_LABEL.get(sub.kind, str(sub.kind.value).replace("_", " ").capitalize()),
-                        "rangeText": _range(sub.start_page, end), "check": sub.certainty == Certainty.CHECK})
+                        "rangeText": _range(sub.start_page, end), "check": sub.certainty == Certainty.CHECK,
+                        "k": k, "page": sub.start_page})
         return out
 
     @staticmethod
@@ -431,6 +479,8 @@ class Backend(QObject):
                               "rotate": f.rotate_degrees if f.kind == FixKind.ROTATE else 0,
                               "label": self._fix_label(f), "reason": f.reason, "applied": f.applied})
             rescan = self._rescan_rows(e)
+        self._picked = {p for p in self._picked if e and e.has_plan and 1 <= p <= e.plan.page_count}
+        self._grid.set_rows(self._grid_rows(e) if e and e.has_plan else [])
         self._sections.set_rows(sections)
         self._needs.set_rows(needs)
         self._fixes.set_rows(fixes)
@@ -442,6 +492,131 @@ class Backend(QObject):
         self._refresh_books()
         self.stateChanged.emit()
         self.pageSelectionChanged.emit()
+
+    # ---- "All pages" (2.4): every page small, the odd ones marked ----------
+    MAYBE_TURN = 0.20     # a turn guess this sure is worth a glance (no upright page measured above 0.12)
+    SIDEWAYS_AXIS = 0.80  # the lines run up the page (decide.py asks him from here too)
+
+    def _page_marks(self, e: BookEntry) -> dict[int, tuple[str, str]]:
+        """Page -> (mark, words) for pages worth a glance in the grid. Marks only:
+        nothing here turns a page. "doubt": the page checks asked him (Needs you);
+        "auto" / "mine": a turn is in force; "maybe": the picture looks sideways or
+        upside down, too unsure to ask; "wide": a landscape page in a portrait book."""
+        out: dict[int, tuple[str, str]] = {}
+        turns = self._turn_map()
+        report = e.report if e.quality_done else None
+        metrics = list(getattr(report, "pages", None) or [])
+        portrait = sum(1 for m in metrics if m.height_pt >= m.width_pt > 0)
+        mostly_portrait = portrait * 2 > len(metrics)
+        for m in metrics:
+            if str(m.page) in turns or m.error:
+                continue
+            rot, conf = m.image_rotation, m.image_rotation_conf
+            if rot == 180 and conf >= self.MAYBE_TURN:
+                out[m.page] = ("maybe", "Upside down?")
+            elif rot in (90, 270) and conf >= self.MAYBE_TURN:
+                # image_rotation is the clockwise turn that would make it upright
+                out[m.page] = ("maybe", "Sideways? Turn right" if rot == 90 else "Sideways? Turn left")
+            elif m.extra.get("sideways_axis_conf", 0.0) >= self.SIDEWAYS_AXIS:
+                out[m.page] = ("maybe", "Sideways?")     # lines run up the page; which way is not known
+            elif mostly_portrait and m.width_pt > m.height_pt * 1.05:
+                out[m.page] = ("wide", "Wide page")
+        mine = {f.page for f in e.plan.fixes if f.kind == FixKind.ROTATE and f.applied and f.reason == TURNED_BY_YOU}
+        for k, deg in turns.items():
+            p = int(k)
+            out[p] = ("mine", f"Turned {deg}° by you") if p in mine else ("auto", f"Turned {deg}° for you")
+        for d in e.page_doubts:
+            turn = d.suggested is not None and d.suggested.kind == FixKind.ROTATE
+            why = d.why.lower()
+            if turn or "sideways" in why or "way up" in why:
+                deg = d.suggested.rotate_degrees % 360 if turn else 0
+                text = {90: "Turn right? Needs you", 270: "Turn left? Needs you",
+                        180: "Upside down? Needs you"}.get(deg) or \
+                    ("Sideways? Needs you" if "sideways" in why else "Which way up? Needs you")
+                out[d.page] = ("doubt", text)
+        return out
+
+    # what "Pick marked" picks and counts: pages that look turned the wrong way. Not "Wide page":
+    # a landscape table is usually right as it is, and one Turn right would turn it wrongly.
+    PICKABLE = ("doubt", "maybe")
+
+    def _grid_rows(self, e: BookEntry) -> list[dict[str, Any]]:
+        plan = e.plan
+        turns = self._turn_map()
+        left = {f.page for f in plan.fixes if f.kind == FixKind.DROP_BLANK and f.applied}
+        marks = self._page_marks(e)
+        starts: dict[int, str] = {}
+        for s in plan.sections:
+            starts.setdefault(s.start_page, s.title or (f"Chapter {s.number}" if s.number else s.kind.value.replace("_", " ").capitalize()))
+        rows = []
+        for p in range(1, plan.page_count + 1):
+            mark, text = marks.get(p, ("", ""))
+            rows.append({"page": p, "turn": turns.get(str(p), 0), "leftOut": p in left, "mark": mark,
+                         "markText": text, "picked": p in self._picked, "start": starts.get(p, "")})
+        return rows
+
+    def _refresh_grid(self) -> None:
+        """Only the picked pages changed: update the rows in place (pictures are not reloaded)."""
+        e = self._entry()
+        if e and e.has_plan:
+            self._grid.set_rows([dict(r, picked=r["page"] in self._picked) for r in self._grid.rows])
+        self.pickedChanged.emit()
+
+    def _picked_pages(self) -> list[int]:
+        return sorted(self._picked)
+
+    pickedPages = Property("QVariantList", lambda s: s._picked_pages(), notify=pickedChanged)
+    pickedCount = Property(int, lambda s: len(s._picked), notify=pickedChanged)
+    markedCount = Property(int, lambda s: sum(1 for r in s._grid.rows if r["mark"] in s.PICKABLE),
+                           notify=stateChanged)
+
+    @Slot(int, bool, bool)
+    def pickPage(self, page: int, shift: bool = False, ctrl: bool = False) -> None:
+        """A click on a page in the grid: alone it picks only that page; Ctrl adds or removes
+        it; Shift picks the run from the last clicked page (Ctrl+Shift adds the run)."""
+        e = self._entry()
+        if not e or not e.has_plan or not 1 <= page <= e.plan.page_count:
+            return
+        if shift and self._anchor:
+            a, b = sorted((self._anchor, page))
+            run = set(range(a, b + 1))
+            self._picked = (self._picked | run) if ctrl else run
+        elif ctrl:
+            self._picked ^= {page}
+            self._anchor = page
+        else:
+            self._picked = {page}
+            self._anchor = page
+        self._page = page
+        self.pageSelectionChanged.emit()
+        self._refresh_grid()
+
+    @Slot()
+    def pickAllPages(self) -> None:
+        e = self._entry()
+        if e and e.has_plan:
+            self._picked = set(range(1, e.plan.page_count + 1))
+            self._refresh_grid()
+
+    @Slot()
+    def pickNoPages(self) -> None:
+        self._picked = set()
+        self._anchor = 0
+        self._refresh_grid()
+
+    @Slot()
+    def pickMarkedPages(self) -> None:
+        """Pick the pages marked sideways / upside down (not those already turned, and not the
+        wide pages: those are usually tables printed across the page, right as they are)."""
+        self._picked = {r["page"] for r in self._grid.rows if r["mark"] in self.PICKABLE}
+        self._refresh_grid()
+
+    @Slot(int)
+    def turnPicked(self, degrees: int) -> None:
+        """Turn every picked page clockwise by 90 / 180 / 270 (added to the turn each has).
+        One step for Undo, however many pages. With none picked: the current page."""
+        pages = self._picked_pages() or ([self._page] if self._page else [])
+        self._turn_pages(pages, degrees)
 
     @staticmethod
     def _problem_row(plan: BookPlan, problem: str, at: int) -> dict[str, Any]:
@@ -491,6 +666,13 @@ class Backend(QObject):
     selectedBook = _p(lambda s: s._book, int)
     analysing = _p(lambda s: bool(s._entry() and s._entry().state in (BookState.QUEUED, BookState.ANALYSING)), bool)
     hasPlan = _p(lambda s: bool(s._entry() and s._entry().has_plan), bool)
+    # every page picture shows the page as it will be exported: {"<page>": degrees} of the turns
+    # in force (the app's and his). 2.4: the pictures used to ignore turns, so a turn he made
+    # looked like nothing and was pressed again (turns add up), and a page the app had already
+    # turned still looked sideways, so his turn went on top of it.
+    pageTurns = _p(lambda s: s._turn_map(), "QVariantMap")
+    # pages the export cleans (straightens): {"<page>": true}; the parts editor shows them cleaned
+    pageCleans = _p(lambda s: s._clean_map(), "QVariantMap")
     bookState = _p(lambda s: s._entry().state.value if s._entry() else "", str)
     bookMessage = _p(lambda s: s._book_message(), str)
     progress = _p(lambda s: s._entry().progress if s._entry() else 0.0, float)
@@ -526,6 +708,20 @@ class Backend(QObject):
     joinSuggestion = _p(lambda s: suggestion_text(s._join_suggest) if s._join_suggest else "", str)
     bookJoined = _p(lambda s: bool(s._entry() and s._entry().join is not None), bool)
     bookPartsText = _p(lambda s: s._parts_text(), str)
+    # books whose edits (chapters, turns, part lines) have not been exported yet: closing the
+    # window asks first, and an update waits (both would lose them without a word)
+    unexportedCount = _p(lambda s: s._unexported_count(), int)
+    unexportedText = _p(lambda s: s._unexported_text(), str)
+
+    def _unexported_count(self) -> int:
+        return sum(1 for e in list(self._entries) if e.has_plan and e.unexported)
+
+    def _unexported_text(self) -> str:
+        n = self._unexported_count()
+        if not n:
+            return ""
+        return (f"{_plural(n, 'book')} {'has' if n == 1 else 'have'} changes not exported yet. "
+                "Closing loses them: close anyway?")
 
     def _parts_text(self) -> str:
         e = self._entry()
@@ -686,6 +882,13 @@ class Backend(QObject):
         No folder chosen = beside the book: <book folder>\\<book name>\\ (his choice, 7 Dec 2026).
         The COC tree is not added there: the book already sits in its own class/type folder.
         A book joined from parts counts as sitting beside its parts (see _home_of)."""
+        if self._whole_entry(pdf_path) is not None:
+            # a chapter file split later: its parts always go to a new folder beside it, named
+            # like it; its pages are copied as they are (re-saving them would lower their
+            # quality a second time); no index (2.4)
+            return Path(pdf_path).parent, dataclasses.replace(
+                options, book_subfolder=True, whole_file=True, book_name=Path(pdf_path).stem,
+                preset=Preset.LOSSLESS, index_file=False)
         pdf_path = self._home_of(pdf_path)
         if not self.settings.output_dir:
             return Path(pdf_path).parent, dataclasses.replace(options, book_subfolder=True)
@@ -693,6 +896,12 @@ class Backend(QObject):
         if self.settings.coc_folders and parse_coc_name(pdf_path):
             return coc_export_target(pdf_path, root, mirror_tree=True, options=options)
         return root, options
+
+    def _whole_entry(self, pdf_path: str) -> BookEntry | None:
+        """The listed chapter file (split into parts) at this path, if it is one."""
+        key = os.path.normcase(os.path.abspath(pdf_path))
+        return next((x for x in self._entries if x.whole_file
+                     and os.path.normcase(os.path.abspath(x.plan.pdf_path)) == key), None)
 
     def _book_dir_for(self, pdf_path: str, options) -> Path:
         """The folder the exporter will write this book into (as export_book computes it)."""
@@ -733,15 +942,29 @@ class Backend(QObject):
         probs = e.plan.check()
         return ("The plan has a problem: " + probs[0]) if probs else ""
 
+    @staticmethod
+    def _hand_parts(e: BookEntry) -> int:
+        """A chapter file: how many part files his lines make (fewer than 2 = nothing to write)."""
+        secs = [s for s in e.plan.sections if s.included]
+        n = len(chapter_parts(secs[0], only_hand=True)) if len(secs) == 1 else 0
+        return n if n >= 2 else 0
+
     def _summary(self) -> str:
         e = self._entry()
         if not e or not e.has_plan:
             return ""
+        if e.whole_file:
+            n = self._hand_parts(e)
+            return (f"{_plural(n, 'part file')} from {e.plan.page_count} pages" if n
+                    else f"A chapter file of {e.plan.page_count} pages: draw where its parts begin")
         n = len([s for s in e.plan.sections if s.included])
         return f"{_plural(n, 'file')} from {e.plan.page_count} pages"
 
     def _export_label(self) -> str:
         e = self._entry()
+        if e and e.has_plan and e.whole_file:
+            n = self._hand_parts(e)
+            return f"Export {n} parts" if n else "Export parts"
         n = len([s for s in e.plan.sections if s.included]) if e and e.has_plan else 0
         return f"Export {n} PDF" + ("" if n == 1 else "s") if n else "Export"
 
@@ -756,6 +979,9 @@ class Backend(QObject):
             return "No sections are ticked for export."
         if e.plan.check():
             return "The plan has a problem: " + e.plan.check()[0]
+        if e.whole_file and not self._hand_parts(e):
+            return ("Draw a line where each part of this chapter file begins first "
+                    "(Split into parts…, Ctrl+P). The file itself is never changed.")
         return ""
 
     # selected section
@@ -781,7 +1007,10 @@ class Backend(QObject):
     undoText = _p(lambda s: s._undo_text(), str)
     canMerge = _sel_prop(lambda s: s._merge_blocker() == "", bool)
     canSplit = _sel_prop(lambda s: bool(s._section() and s._section().page_count > 1
-                                        and s._section().paired_with is None), bool)
+                                        and s._section().paired_with is None
+                                        and not s._entry().whole_file), bool)
+    # a chapter file stays one chapter: its start / end / cut / join / leave out are greyed out
+    isChapterFile = _p(lambda s: bool(s._entry() and s._entry().whole_file), bool)
 
     def _kind_text(self) -> str:
         s = self._section()
@@ -811,6 +1040,25 @@ class Backend(QObject):
             return e.plan.sections[need["sectionIndex"]].subsections[need["itemIndex"]]
         except (AttributeError, IndexError):
             return None
+
+    def _turn_map(self) -> dict[str, int]:
+        """Page -> clockwise degrees it is turned in the export (only pages that are turned)."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return {}
+        out: dict[str, int] = {}
+        for f in e.plan.fixes:
+            if f.kind == FixKind.ROTATE and f.applied:
+                k = str(f.page)
+                out[k] = (out.get(k, 0) + f.rotate_degrees) % 360
+        return {k: v for k, v in out.items() if v}
+
+    def _clean_map(self) -> dict[str, bool]:
+        """Pages cleaned in the export (straightened, borders whitened): {"<page>": True}."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return {}
+        return {str(f.page): True for f in e.plan.fixes if f.kind == FixKind.CLEAN and f.applied}
 
     def _doubt_on_page(self) -> int:
         e = self._entry()
@@ -863,6 +1111,7 @@ class Backend(QObject):
         self._sel = -1
         self._fix = self._need = -1
         self._page = 0
+        self._picked, self._anchor = set(), 0
         if 0 <= i < len(self._entries):
             self._entries[i].learned_seen = True
         self._refresh_plan()
@@ -923,7 +1172,17 @@ class Backend(QObject):
 
     @Slot("QVariantList")
     def addUrls(self, urls: list) -> None:
-        """From the file picker or a drop: keep the PDFs, say what was skipped."""
+        """From the file picker or a drop: keep the PDFs, say what was skipped. A file Split+
+        exported (its record lists it) opens as a chapter file to split into parts."""
+        self._add_urls(urls, None)
+
+    @Slot("QVariantList")
+    def addChapterFiles(self, urls: list) -> None:
+        """"Split a chapter file…": each PDF opens as ONE chapter, straight into the parts
+        editor; its parts go to a new folder beside it and the file itself is only read."""
+        self._add_urls(urls, True)
+
+    def _add_urls(self, urls: list, whole: bool | None) -> None:
         paths, skipped = [], []
         for u in urls:
             p = QUrl(u).toLocalFile() if not isinstance(u, QUrl) else u.toLocalFile()
@@ -938,20 +1197,24 @@ class Backend(QObject):
         if skipped:
             self.message.emit(f"Only PDF files can be added; skipped {', '.join(skipped[:3])}"
                               + (" …" if len(skipped) > 3 else "") + ".")
-        self.add_paths(paths)
+        self.add_paths(paths, whole=whole)
 
-    def add_paths(self, paths: list[str | Path], chosen: bool = False) -> list[BookEntry]:
+    def add_paths(self, paths: list[str | Path], chosen: bool = False,
+                  whole: bool | None = None) -> list[BookEntry]:
         """Add books and start their analysis in the background. Returns the new entries.
 
         Each is first checked against the list and the split history (on the
         intake thread); a likely duplicate waits for "Add anyway" or "Skip".
         `chosen`: he already picked these from a folder scan that showed their
-        duplicate status, so they are not asked about again."""
+        duplicate status, so they are not asked about again.
+        `whole` (2.4): True = open each as a chapter file to split into parts; False = as a
+        book; None = a chapter file when Split+'s own record lists it (one it exported)."""
         if self._demo:
             self.message.emit("Demo mode: books cannot be added. Start Split+ without --demo.")
             return []
         known = {os.path.normcase(os.path.abspath(e.plan.pdf_path)) for e in self._entries}
         added: list[BookEntry] = []
+        self._add_batches += 1
         for p in paths:
             p = os.path.abspath(str(p))
             key = os.path.normcase(p)
@@ -960,7 +1223,8 @@ class Backend(QObject):
                 continue
             known.add(key)
             e = BookEntry(Path(p).stem, BookPlan(p, "", 0), progress=0.0, state=BookState.QUEUED,
-                          stage="Waiting for its turn", check_duplicates=not chosen)
+                          stage="Waiting for its turn", check_duplicates=not chosen,
+                          whole_file=bool(whole), detect_whole=whole is None, batch=self._add_batches)
             self._entries.append(e)
             added.append(e)
             self._start(e)
@@ -1147,8 +1411,16 @@ class Backend(QObject):
             self._post(lambda: self._failed(e, gen, msg))
             return
 
+        info = None
+        if e.whole_file or e.detect_whole:   # a file Split+ wrote: split it into parts, not into chapters
+            try:
+                info = exported_info(path)
+            except Exception:  # noqa: BLE001  not knowing only means it opens as a book
+                log.exception("split record not read", extra={"book": path})
+        whole = e.whole_file or info is not None
+
         dup = None
-        if others is not None:
+        if others is not None and not whole:
             try:
                 dup = check_book(path, others, library=lib, use_history=lib is not None)
             except Exception:  # noqa: BLE001  the check is a courtesy; never stop a book for it
@@ -1159,18 +1431,24 @@ class Backend(QObject):
         def opened():
             if self._alive(e, gen):
                 e.plan = BookPlan(path, fp, n)
+                e.whole_file, e.file_info = whole, info
                 if dup is not None:
                     e.state, e.stage, e.duplicate = BookState.HELD, "", dup
                     self.message.emit(f"'{e.name}' is {dup.message}. Add it anyway, or skip it?")
                 self._refresh_plan()
         self._post(opened)
         if dup is None:
-            self._analyse_lane.submit(lambda: self._analyse_job(e, gen))
+            plan = whole_file_plan(path, fp, n, info) if whole else None
+            self._analyse_lane.submit(lambda: self._analyse_job(e, gen, plan))
 
-    def _analyse_job(self, e: BookEntry, gen: int) -> None:
+    def _analyse_job(self, e: BookEntry, gen: int, whole: BookPlan | None = None) -> None:
         cancel = e.analyse_cancel
         if cancel.is_set() or e.generation != gen:
             self._post(lambda: self._analysis_done(e, gen, None))
+            return
+        if whole is not None:   # a chapter file: no chapter finding, nothing learned from other books
+            snap = ([], (copy.deepcopy(whole.sections), []), None)
+            self._post(lambda: self._analysis_done(e, gen, whole, snap))
             return
 
         def started():
@@ -1237,6 +1515,7 @@ class Backend(QObject):
             return
         e.plan = plan
         self._undo.pop(e.uid, None)       # edits to the plan this one replaces cannot be undone into it
+        e.exported_edits = e.edits        # ... and are gone: nothing of his is left unexported
         if extra is None:
             extra = (corrections.starts_of(plan.sections), (copy.deepcopy(plan.sections), list(plan.suggestions)),
                      None)
@@ -1244,10 +1523,24 @@ class Backend(QObject):
         e.engine_starts, e.engine_plan, e.learned = extra
         if e.learned is not None and not e.learned.count:
             e.learned = None
+        e.learned_turns = {}
+        if e.learned is not None:
+            # his turns from the last export of this book: his own turns again, so the page
+            # checks treat them as his (his turn wins, no question about the page comes back)
+            # the recorded turn is the page's whole turn (turns add up): it replaces any turn
+            # already on the page, or his part lines on it would be measured on another picture
+            for p, deg in sorted((getattr(e.learned, "turns", None) or {}).items()):
+                if not 1 <= p <= plan.page_count:
+                    continue
+                plan.fixes = [f for f in plan.fixes if not (f.page == p and f.kind == FixKind.ROTATE)]
+                plan.fixes.append(PageFix(p, FixKind.ROTATE, deg, TURNED_BY_YOU, True))
+                e.learned_turns[p] = deg
         e.learned_seen = self._entry() is e
         e.suggestions_taken, e.suggestions_dismissed = [], []
         e.state, e.progress, e.stage = BookState.READY, 1.0, ""
-        e.quality_running, e.quality_progress = True, 0.0
+        # a chapter file's pages were checked when its book was split: no page checks again
+        e.quality_running, e.quality_progress = not e.whole_file, 0.0
+        e.quality_done = e.whole_file
         e.parts_running, e.parts_done = True, False
         if self._entry() is e:
             self._sel = -1
@@ -1257,7 +1550,17 @@ class Backend(QObject):
             self.message.emit(e.learned.message(e.name))
         # the parts inside chapters come first (quick, and they decide what Needs you shows), then the page checks
         self._quality_lane.submit(lambda: self._parts_job(e, gen))
-        self._quality_lane.submit(lambda: self._quality_job(e, gen))
+        if not e.whole_file:
+            self._quality_lane.submit(lambda: self._quality_job(e, gen))
+        elif self._entry() is e or (gen == 1 and e.batch not in self._screen_batches):
+            # a chapter file just added (it opens in a moment) or analysed again: in front, and
+            # straight into the parts editor (the finder's guesses follow as dashed lines).
+            # Of several added together only the first takes the screen; the others wait in
+            # the list (the screen jumping from one parts editor to the next lost his place).
+            self._screen_batches.add(e.batch)
+            if self._entry() is not e and e in self._entries:
+                self.selectBook(self._entries.index(e))
+            self.wholeFileReady.emit(e.uid)
 
     def _parts_job(self, e: BookEntry, gen: int) -> None:
         """Worker thread: find MCQs, exercises, answers... inside each chapter, and part-page cuts."""
@@ -1292,6 +1595,7 @@ class Backend(QObject):
             # he moved a boundary or confirmed a start while the search ran: its answer no longer fits; ask again
             self._quality_lane.submit(lambda: self._parts_job(e, gen))
             return
+        _keep_hand_parts(e.plan.sections, found.sections)
         e.plan.sections = found.sections
         e.parts_running, e.parts_done = False, True
         self._refresh_plan()
@@ -1332,9 +1636,21 @@ class Backend(QObject):
         e.quality_running = False
         e.quality_progress = 1.0
         if report is not None and not getattr(report, "cancelled", False):
+            # pages he turned or left out himself while the checks ran are his: the app's own
+            # turn does not replace his, and its question about the page is answered already.
+            # Both go into the Undo step of his turn, so Ctrl+Z returns to what the app chose
+            # (its turn, its question), not to a page with no turn at all.
             have = {(f.page, f.kind) for f in e.plan.fixes}
-            e.plan.fixes.extend(f for f in report.fixes if (f.page, f.kind) not in have)
-            e.page_doubts = list(report.needs_you)
+            for f in report.fixes:
+                if (f.page, f.kind) not in have:
+                    e.plan.fixes.append(f)
+                elif f.kind == FixKind.ROTATE:
+                    self._app_turn_under_his(e, f)
+            his = {f.page for f in e.plan.fixes if f.reason in (TURNED_BY_YOU, LEFT_OUT_BY_YOU)}
+            e.page_doubts = [d for d in report.needs_you if d.page not in his]
+            for d in report.needs_you:
+                if d.page in his:
+                    self._answered_by_his_turn(e, d)
             e.report = report
             e.quality_done = True
             if e.join is None:
@@ -1352,10 +1668,64 @@ class Backend(QObject):
         e = self._entry()
         if not e or not e.has_plan:
             return
+        e.edits += 1
         stack = self._undo.setdefault(e.uid, [])
         stack.append((copy.deepcopy(e.plan.sections), copy.deepcopy(list(getattr(e.plan, "suggestions", []))),
-                      self._sel, what))
+                      self._sel, what, None))
         del stack[:-self.UNDO_DEPTH]
+
+    def _remember_pages(self, what: str, turns: list, doubts: list, sections: list | None = None) -> None:
+        """An Undo step for page fixes: each page's fix before the edit, (page, old) for its
+        turn or (page, old, kind) for another kind (old None = it had no such fix), and the
+        doubts the edit answered. `sections`: a copy of the sections when the edit also moved
+        part lines (a turned page's lines are measured again); Undo then puts those back too."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return
+        e.edits += 1
+        stack = self._undo.setdefault(e.uid, [])
+        stack.append((sections, None, self._sel, what, (turns, doubts)))
+        del stack[:-self.UNDO_DEPTH]
+
+    def _undo_pages(self, e: BookEntry, turns: list, doubts: list) -> None:
+        for t in turns:
+            p, old, kind = (*t, FixKind.ROTATE)[:3]
+            fix = next((f for f in e.plan.fixes if f.page == p and f.kind == kind), None)
+            if old is None:
+                if fix is not None:
+                    e.plan.fixes.remove(fix)
+                    self._fix = -1          # the list shifted: the picked fix may be another one now
+            elif fix is not None:
+                fix.rotate_degrees, fix.applied, fix.reason = old
+            else:
+                e.plan.fixes.append(PageFix(p, kind, old[0], old[2], old[1]))
+        open_pages = {d.page for d in e.page_doubts}
+        e.page_doubts = sorted(e.page_doubts + [d for d in doubts if d.page not in open_pages],
+                               key=lambda d: d.page)
+        if not 0 <= self._fix < len(e.plan.fixes):
+            self._fix = -1
+
+    def _page_steps(self, e: BookEntry, page: int) -> list[tuple]:
+        """The Undo steps of his page fixes that touched this page, oldest first."""
+        return [st for st in self._undo.get(e.uid, [])
+                if st[4] is not None and any(t[0] == page for t in st[4][0])]
+
+    def _app_turn_under_his(self, e: BookEntry, app_fix: PageFix) -> None:
+        """The page checks would turn a page he turned himself while they ran: his turn stays,
+        and the Undo step that made his turn now goes back to the app's turn, not to none."""
+        for st in self._page_steps(e, app_fix.page):
+            turns = st[4][0]
+            for i, t in enumerate(turns):
+                if t[0] == app_fix.page and (len(t) < 3 or t[2] == FixKind.ROTATE) and t[1] is None:
+                    turns[i] = (app_fix.page, (app_fix.rotate_degrees, app_fix.applied, app_fix.reason))
+                    return
+
+    def _answered_by_his_turn(self, e: BookEntry, doubt) -> None:
+        """A question the page checks have about a page he already decided: it is answered,
+        and comes back only if he undoes his first decision about that page."""
+        steps = self._page_steps(e, doubt.page)
+        if steps and not any(d.page == doubt.page for d in steps[0][4][1]):
+            steps[0][4][1].append(doubt)
 
     def _forget_last(self) -> None:
         """The edit was refused: drop the copy taken for it."""
@@ -1375,16 +1745,31 @@ class Backend(QObject):
         stack = self._undo.get(e.uid) if e else None
         if not stack or e.uid == self._export_uid or not e.has_plan:
             return
-        secs, sugg, sel, what = stack.pop()
-        e.plan.sections = secs
-        e.plan.suggestions = sugg
-        self._sel = sel if 0 <= sel < len(secs) else -1
+        secs, sugg, sel, what, pages = stack.pop()
+        e.edits += 1
+        if pages is not None:             # page turns: only those pages go back
+            self._undo_pages(e, *pages)
+        if secs is not None:              # (a turn that moved part lines puts them back too)
+            e.plan.sections = secs
+            if sugg is not None:
+                e.plan.suggestions = sugg
+            self._sel = sel if 0 <= sel < len(secs) else -1
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         self.message.emit(f"Undone: {what}.")
 
     def _name_of(self, s: Section) -> str:
         return s.title or (f"Chapter {s.number}" if s.number else "This section")
+
+    def _chapter_file_refuses(self) -> bool:
+        """A chapter file is one chapter covering the whole file (its export refuses anything
+        else): edits that would move, cut, join or leave out that chapter are refused here,
+        with the reason, rather than by the export afterwards with another one."""
+        e = self._entry()
+        if e is not None and e.whole_file and e.has_plan:
+            self.message.emit(CHAPTER_FILE_STAYS)
+            return True
+        return False
 
     @Slot()
     def requestRename(self) -> None:
@@ -1405,7 +1790,7 @@ class Backend(QObject):
         """The selected section starts on `page` (typed, or a page earlier/later);
         the one before ends on the page before. Says what changed, or why not."""
         e, s = self._entry(), self._section()
-        if not e or not s or e.uid == self._export_uid or page == s.start_page:
+        if not e or not s or e.uid == self._export_uid or page == s.start_page or self._chapter_file_refuses():
             return
         secs = e.plan.sections
         prev = secs[self._sel - 1] if self._sel > 0 else None
@@ -1432,7 +1817,7 @@ class Backend(QObject):
     def moveEndTo(self, page: int) -> None:
         """The selected section ends on `page`; the one after starts on the page after."""
         e, s = self._entry(), self._section()
-        if not e or not s or e.uid == self._export_uid or page == s.end_page:
+        if not e or not s or e.uid == self._export_uid or page == s.end_page or self._chapter_file_refuses():
             return
         secs = e.plan.sections
         nxt = secs[self._sel + 1] if self._sel + 1 < len(secs) else None
@@ -1487,6 +1872,8 @@ class Backend(QObject):
     def mergeWithPrevious(self) -> None:
         """Join the selected section to the one before it (its start was not a start)."""
         e = self._entry()
+        if self._chapter_file_refuses():
+            return
         if not e or self._sel <= 0 or e.uid == self._export_uid:
             if e and self._sel == 0:
                 self.message.emit("This is the first section; there is nothing before it to join.")
@@ -1502,8 +1889,8 @@ class Backend(QObject):
         self.mergeWithNext()
         stack = self._undo.get(e.uid)
         if len(e.plan.sections) < n and stack:     # Undo opens the chapter he was on, not the one before
-            secs, sugg, _, what = stack[-1]
-            stack[-1] = (secs, sugg, keep, what)
+            secs, sugg, _, what, pages = stack[-1]
+            stack[-1] = (secs, sugg, keep, what, pages)
 
     def _nudge(self, start: bool, delta: int) -> bool:
         """Move the selected section's first or last page by `delta`, moving the
@@ -1578,6 +1965,12 @@ class Backend(QObject):
             return
         secs, sugg = e.engine_plan
         e.plan.sections, e.plan.suggestions = copy.deepcopy(secs), list(sugg)
+        for p, deg in (getattr(e, "learned_turns", None) or {}).items():   # the turns it put back go too
+            e.plan.fixes = [f for f in e.plan.fixes if not (
+                f.page == p and f.kind == FixKind.ROTATE and f.reason == TURNED_BY_YOU and f.rotate_degrees == deg)]
+        e.learned_turns = {}
+        self._fix = -1
+        e.edits += 1
         e.learned = None
         self._undo.pop(e.uid, None)
         self._sel = -1
@@ -1605,7 +1998,7 @@ class Backend(QObject):
     def toggleIncluded(self) -> None:
         """Leave the selected section out of the export, or put it back."""
         e, s = self._entry(), self._section()
-        if s and e.uid != self._export_uid:
+        if s and e.uid != self._export_uid and not self._chapter_file_refuses():
             self._remember(f"{'leaving out' if s.included else 'putting back'} “{self._name_of(s)}”")
             s.included = not s.included
             self._refresh_plan()
@@ -1635,6 +2028,8 @@ class Backend(QObject):
     @Slot()
     def mergeWithNext(self) -> None:
         """Join the selected section and the one after it into one file."""
+        if self._chapter_file_refuses():
+            return
         why = self._merge_blocker()
         e = self._entry()
         if why or e.uid == self._export_uid:
@@ -1661,7 +2056,7 @@ class Backend(QObject):
     def splitSectionAt(self, page: int) -> None:
         """Cut the selected section in two; the second part starts on `page`."""
         e, s = self._entry(), self._section()
-        if not s or e.uid == self._export_uid:
+        if not s or e.uid == self._export_uid or self._chapter_file_refuses():
             return
         if s.paired_with is not None:
             self.message.emit("Papers and marking schemes stay in pairs; splitting is for chapters.")
@@ -1698,29 +2093,108 @@ class Backend(QObject):
     @Slot(int)
     def turnPage(self, degrees: int) -> None:
         """Turn the current page clockwise by 90 / 180 / 270 degrees (added to any turn already set)."""
+        self._turn_pages([self._page] if self._page else [], degrees)
+
+    def _turn_pages(self, pages: list[int], degrees: int) -> None:
+        """Turn these pages clockwise (added to any turn already in force), as one Undo step.
+        The old state of each page's turn and its open doubt are kept so Undo puts back
+        exactly these pages and nothing else (a whole-list copy would also undo fixes the
+        page checks added in the meantime)."""
         e = self._page_edit_ok()
-        if not e or degrees % 90:
+        if not e or degrees % 90 or not pages:
             return
-        fix = next((f for f in e.plan.fixes if f.page == self._page and f.kind == FixKind.ROTATE), None)
-        if fix is None:
-            e.plan.fixes.append(PageFix(self._page, FixKind.ROTATE, degrees % 360, TURNED_BY_YOU, True))
-            self._fix = len(e.plan.fixes) - 1
-        else:
-            base = fix.rotate_degrees if fix.applied else 0
-            new = (base + degrees) % 360
-            if new == 0:
-                fix.applied = False
+        pages = [p for p in pages if 1 <= p <= e.plan.page_count]
+        if not degrees % 360 or not pages:
+            return
+        lines = self._hand_lines_on(e, pages)
+        before = copy.deepcopy(e.plan.sections) if lines else None
+        turns, doubts = [], []
+        for p in pages:
+            fix = next((f for f in e.plan.fixes if f.page == p and f.kind == FixKind.ROTATE), None)
+            turns.append((p, None if fix is None else (fix.rotate_degrees, fix.applied, fix.reason)))
+            if fix is None:
+                e.plan.fixes.append(PageFix(p, FixKind.ROTATE, degrees % 360, TURNED_BY_YOU, True))
+                fix = e.plan.fixes[-1]
             else:
-                fix.rotate_degrees, fix.applied, fix.reason = new, True, TURNED_BY_YOU
-            self._fix = e.plan.fixes.index(fix)
-        self._drop_doubt_on_page(e)
+                base = fix.rotate_degrees if fix.applied else 0
+                new = (base + degrees) % 360
+                if new == 0:
+                    fix.applied = False
+                else:
+                    fix.rotate_degrees, fix.applied, fix.reason = new, True, TURNED_BY_YOU
+            if p == self._page:
+                self._fix = e.plan.fixes.index(fix)
+            doubts += [d for d in e.page_doubts if d.page == p]
+            e.page_doubts = [d for d in e.page_doubts if d.page != p]
+        way = {90: "right", 180: "upside down", 270: "left"}[degrees % 360]
+        what = f"turn page {pages[0]} {way}" if len(pages) == 1 else f"turn {len(pages)} pages {way}"
+        note = self._resnap_lines(e, lines, degrees) if lines else ""
+        self._remember_pages(what, turns, doubts, before)
         self._refresh_plan()
+        if note:
+            self.message.emit(note)
+        elif len(pages) > 1:
+            self.message.emit(f"Turned {len(pages)} pages {way}. Ctrl+Z puts them back.")
+
+    @staticmethod
+    def _hand_lines_on(e: BookEntry, pages: list[int]) -> list[tuple[Section, Any]]:
+        """His part lines that cut part-way down one of these pages: (chapter, line)."""
+        ps = set(pages)
+        return [(s, x) for s in e.plan.sections for x in s.subsections
+                if x.by_hand and x.start_page in ps and 1e-6 < x.start_y < 1 - 1e-6]
+
+    def _resnap_lines(self, e: BookEntry, lines: list, degrees: int) -> str:
+        """His part lines on pages just turned: the print has moved, so each line goes to the
+        nearest white gap of the page as it now is (cutline.snap, as the parts editor places
+        lines); upside down, first to the same place counted from the other edge. A line
+        with no gap near it is removed. The caller keeps the sections from before in the
+        same Undo step. Returns what to tell him ("" when no line had to move)."""
+        from splitplus.subsections import cutline
+        from splitplus.ui.partsvm import SAME
+        moved, gone = [], []
+        for s, x in lines:
+            p, y = x.start_page, x.start_y
+            if degrees % 360 == 180:
+                y = 1.0 - y
+            try:
+                sy, _why = cutline.snap(self.partsVm.gaps(p), y)
+            except Exception:  # noqa: BLE001  an unreadable page: the line cannot be checked there
+                log.warning("part line not measured after a turn", exc_info=True, extra={"page": p})
+                sy = None
+            at = None if sy is None else ((p + 1, 0.0) if sy >= 1.0 else (p, sy))
+            if at is not None and not (s.start_page, s.start_y) < at < (s.end_page, s.end_y):
+                at = None
+            if at is not None and any(o is not x and o.start_page == at[0] and abs(o.start_y - at[1]) < SAME
+                                      for o in s.subsections):
+                at = None           # another line is there already
+            if at is None:
+                s.subsections.remove(x)
+                gone.append(p)
+            elif at != (x.start_page, x.start_y):
+                x.start_page, x.start_y = at
+                moved.append(p)
+            s.subsections.sort(key=lambda o: (o.start_page, o.start_y))
+        bits = []
+        if moved:
+            pp = ", ".join(map(str, sorted(set(moved))))
+            bits.append(f"The part line on page {pp} moved to the nearest white gap of the turned page: "
+                        "check it in Split into parts (Ctrl+P)." if len(moved) == 1 else
+                        f"The part lines on pages {pp} moved to the nearest white gaps of the turned pages: "
+                        "check them in Split into parts (Ctrl+P).")
+        if gone:
+            pp = ", ".join(map(str, sorted(set(gone))))
+            bits.append(f"The part line on page {pp} was removed: on the turned page it would cut through print."
+                        if len(gone) == 1 else
+                        f"{len(gone)} part lines (pages {pp}) were removed: on the turned pages they would "
+                        "cut through print.")
+        return " ".join(bits) + (" Ctrl+Z puts the page and its lines back." if bits else "")
 
     @Slot()
     def leaveOutPage(self) -> None:
         e = self._page_edit_ok()
         if not e:
             return
+        e.edits += 1
         fix = next((f for f in e.plan.fixes if f.page == self._page and f.kind == FixKind.DROP_BLANK), None)
         if fix is None:
             e.plan.fixes.append(PageFix(self._page, FixKind.DROP_BLANK, 0, LEFT_OUT_BY_YOU, True))
@@ -1736,6 +2210,7 @@ class Backend(QObject):
         e = self._page_edit_ok()
         if not e:
             return
+        e.edits += 1
         for f in e.plan.fixes:
             if f.page == self._page and f.kind == FixKind.DROP_BLANK:
                 f.applied = False
@@ -1755,37 +2230,55 @@ class Backend(QObject):
     def undoFix(self, i: int) -> None:
         e = self._entry()
         if e and e.has_plan and 0 <= i < len(e.plan.fixes):
+            e.edits += 1
             e.plan.fixes[i].applied = not e.plan.fixes[i].applied  # undo, or redo
             self._refresh_plan()
 
+    def _doubt_edit_ok(self, i: int) -> BookEntry | None:
+        e = self._entry()
+        if not e or not e.has_plan or not 0 <= i < len(e.page_doubts):
+            return None
+        if e.uid == self._export_uid:
+            self.message.emit("This book is being exported; its pages can be changed when that ends.")
+            return None
+        return e
+
     @Slot(int)
     def acceptPageDoubt(self, i: int) -> None:
-        """Take the suggested fix for a doubtful page (it then shows under Fixed for you)."""
-        e = self._entry()
-        if not e or not 0 <= i < len(e.page_doubts):
+        """Take the suggested fix for a doubtful page (it then shows under Fixed for you).
+        One Undo step: the page's fix as it was and the question come back."""
+        e = self._doubt_edit_ok(i)
+        if not e:
             return
         d = e.page_doubts.pop(i)
+        turns = []
         if d.suggested is not None:
             fix = copy.copy(d.suggested)
             fix.applied = True
+            old = next((f for f in e.plan.fixes if f.page == fix.page and f.kind == fix.kind), None)
+            turns.append((fix.page, None if old is None else (old.rotate_degrees, old.applied, old.reason), fix.kind))
             e.plan.fixes = [f for f in e.plan.fixes if not (f.page == fix.page and f.kind == fix.kind)]
             e.plan.fixes.append(fix)
+        self._remember_pages(f"taking the fix for page {d.page}", turns, [d])
         self._refresh_plan()
 
     @Slot(int)
     def dismissPageDoubt(self, i: int) -> None:
-        """Leave the page as it is."""
-        e = self._entry()
-        if e and 0 <= i < len(e.page_doubts):
-            e.page_doubts.pop(i)
-            self._refresh_plan()
+        """Leave the page as it is. One Undo step: the question comes back."""
+        e = self._doubt_edit_ok(i)
+        if not e:
+            return
+        d = e.page_doubts.pop(i)
+        self._remember_pages(f"leaving page {d.page} as it is", [], [d])
+        self._refresh_plan()
 
     @Slot(int)
     def acceptSuggestion(self, i: int) -> None:
         """A possible start from Needs you becomes a real start: the section that holds its
         page is cut there, and the new piece takes the suggestion's name."""
         e = self._entry()
-        if not e or not e.has_plan or e.uid == self._export_uid or not 0 <= i < len(e.plan.suggestions):
+        if not e or not e.has_plan or e.uid == self._export_uid or not 0 <= i < len(e.plan.suggestions) \
+                or self._chapter_file_refuses():
             return
         g = e.plan.suggestions[i]
         sec = self._section_of(e.plan, g.page) if g.page else -1
@@ -1810,6 +2303,7 @@ class Backend(QObject):
             new.certainty, new.why = Certainty.SURE, ""
         if g.page:
             e.suggestions_taken.append(g.page)       # only now: a refused one was not taken
+        e.edits += 1
         e.plan.suggestions.pop(i)
         self._refresh_plan()
 
@@ -1819,6 +2313,7 @@ class Backend(QObject):
         e = self._entry()
         if e and e.has_plan and 0 <= i < len(e.plan.suggestions):
             g = e.plan.suggestions.pop(i)
+            e.edits += 1
             if g.page:
                 e.suggestions_dismissed.append(g.page)
             self._refresh_plan()
@@ -1960,10 +2455,7 @@ class Backend(QObject):
             self.acceptSuggestion(need["itemIndex"])
             return
         if need and need["kind"] == "part":
-            sub = self._need_part(need)
-            if sub is not None:
-                sub.certainty = Certainty.SURE
-                self._refresh_plan()
+            self.partLooksRight(need["sectionIndex"], need["itemIndex"])
             return
         if self._doubt_on_page() >= 0:
             self.acceptPageDoubt(self._doubt_on_page())
@@ -1975,13 +2467,73 @@ class Backend(QObject):
             self.dismissSuggestion(need["itemIndex"])
             return
         if need and need["kind"] == "part":     # "not a separate part": drop it
-            sub = self._need_part(need)
-            if sub is not None:
-                self._entry().plan.sections[need["sectionIndex"]].subsections.remove(sub)
-                self._refresh_plan()
+            self.dropPart(need["sectionIndex"], need["itemIndex"])
             return
         if self._doubt_on_page() >= 0:
             self.dismissPageDoubt(self._doubt_on_page())
+
+    # ---- a part inside a chapter (MCQs, exercises...): from Needs you or its right-click menu
+    def _part_at(self, si: int, k: int):
+        """The chapter and its k-th part, or (None, None); never while this book exports."""
+        e = self._entry()
+        if not e or not e.has_plan or e.uid == self._export_uid:
+            return None, None
+        if not 0 <= si < len(e.plan.sections) or not 0 <= k < len(e.plan.sections[si].subsections):
+            return None, None
+        s = e.plan.sections[si]
+        return s, s.subsections[k]
+
+    def _part_name(self, sub) -> str:
+        return sub.title or SUB_KIND_LABEL.get(sub.kind, "Part")
+
+    @Slot(int, int)
+    def partLooksRight(self, si: int, k: int) -> None:
+        """The part starts where it was read: no longer a doubt. One Undo step."""
+        s, sub = self._part_at(si, k)
+        if sub is None or sub.certainty != Certainty.CHECK:
+            return
+        self._remember(f"“looks right” on “{self._part_name(sub)}”")
+        sub.certainty = Certainty.SURE
+        self._refresh_plan()
+
+    @Slot(int, int)
+    def dropPart(self, si: int, k: int) -> None:
+        """Not a separate part: its pages stay in the chapter, it is no longer cut out or
+        bookmarked as a part. One Undo step (Ctrl+Z puts it back)."""
+        s, sub = self._part_at(si, k)
+        if sub is None:
+            return
+        name = self._part_name(sub)
+        self._remember(f"dropping the part “{name}”")
+        del s.subsections[k]
+        self._refresh_plan()
+        self.message.emit(f"“{name}” is no longer a separate part; its pages stay in the chapter. "
+                          "Ctrl+Z undoes it.")
+
+    @Slot(int)
+    def showInAllPages(self, page: int) -> None:
+        """A right-click's "Show in All pages": that page picked (and scrolled to) in the grid."""
+        e = self._entry()
+        if not e or not e.has_plan or not 1 <= page <= e.plan.page_count:
+            return
+        self.pickPage(page, False, False)
+        self.goToPlace.emit(6)
+
+    @Slot(int)
+    def showInChapters(self, page: int) -> None:
+        """All pages' right-click "Show its chapter": the chapter holding that page opened in
+        Chapters, its first and last page on the right."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return
+        si = self._section_of(e.plan, page)
+        if si < 0:
+            self.message.emit(f"Page {page} is in no chapter (left out with the front or back matter).")
+            return
+        self.selectSection(si)
+        self.selectPage(page)
+        self.setPagePanelOpen(True)
+        self.goToPlace.emit(0)
 
     # ---- export ----------------------------------------------------------
     exporting = Property(bool, lambda s: bool(s._export_uid), notify=exportChanged)
@@ -2010,7 +2562,7 @@ class Backend(QObject):
             parts.append(_plural(n_parts, "part inside a chapter") + (" still needs you" if n_parts == 1 else " still need you"))
         if n_pages:
             parts.append(_plural(n_pages, "page") + (" still needs you" if n_pages == 1 else " still need you"))
-        if e.parts_running:
+        if e.parts_running and not e.whole_file:
             parts.append("the parts inside the chapters are still being found, so part-page cuts "
                          "and part files would be left out")
         if e.quality_running:
@@ -2031,7 +2583,9 @@ class Backend(QObject):
         choice, self._existing_choice = self._existing_choice or self.settings.if_split, ""
         book_dir = self._book_dir_for(e.plan.pdf_path, self.settings.export_options())
         if choice == "ask" and _has_files(book_dir):
-            self.askExisting.emit(f"This book already has files in {os.path.normpath(str(book_dir))}. "
+            what = "The parts of this chapter file" if e.whole_file else "This book"
+            self.askExisting.emit(f"{what} already {'have' if e.whole_file else 'has'} files in "
+                                  f"{os.path.normpath(str(book_dir))}. "
                                   "Keep both (the new files go to a new folder), or replace the files "
                                   "that have the same names?")
             return
@@ -2041,8 +2595,9 @@ class Backend(QObject):
         """Write one book on the export lane (the checks were done by the caller)."""
         plan = copy.deepcopy(e.plan)       # he may keep editing while it writes
         out_dir, options = self._resolve_existing(plan.pdf_path, self.settings.export_options(), choice)
-        lib = self.library()
+        lib = None if e.whole_file else self.library()    # a chapter file is not a book of the history
         self._export_uid = e.uid
+        self._export_edits = e.edits     # what this export covers (later edits stay unexported)
         self._export_progress, self._export_stage = 0.0, "Starting"
         self._export_cancel = threading.Event()
         cancel = self._export_cancel
@@ -2063,6 +2618,11 @@ class Backend(QObject):
             self._post(show)
 
         engine, name = list(e.engine_starts), e.name
+        hand = corrections.hand_parts_of(plan.sections)
+        turned: dict[int, int] = {}
+        for f in plan.fixes:
+            if f.kind == FixKind.ROTATE and f.applied:
+                turned[f.page] = (turned.get(f.page, 0) + f.rotate_degrees) % 360
         taken, dismissed = list(e.suggestions_taken), list(e.suggestions_dismissed)
         corrections_base = self._corrections_dir
         # a joined book is remembered under its name beside the parts, not Split+'s working copy
@@ -2077,7 +2637,8 @@ class Backend(QObject):
                     corrections.record(plan.fingerprint, name, plan.page_count, engine,
                                        corrections.starts_of(plan.sections),
                                        [s.start_page for s in plan.sections if not s.included],
-                                       taken, dismissed, base=corrections_base)
+                                       taken, dismissed, base=corrections_base,
+                                       hand_parts=hand, turns=turned)
                 except Exception:  # noqa: BLE001
                     log.exception("corrections not recorded", extra={"book": name})
             if result.status == ExportStatus.DONE and lib is not None and result.out_dir:
@@ -2193,6 +2754,7 @@ class Backend(QObject):
             e = self.entry_by_uid(uid)
             if e:
                 e.exported_to = folder
+                e.exported_edits = self._export_edits
             self.historyVm.refresh()
             if self.settings.open_after_export and folder and os.path.isdir(folder) and not self._batch_running:
                 try:
@@ -2247,6 +2809,9 @@ class Backend(QObject):
     presetOptions = _sp(lambda s: [PRESETS[p].label for p in Preset], list)
     presetIndex = _sp(lambda s: [p.value for p in Preset].index(s.settings.preset), int)
     presetMeaning = _sp(lambda s: PRESETS[Preset(s.settings.preset)].meaning, str)
+    compressionOptions = _sp(lambda s: [label for label, _ in COMPRESSION_CHOICES], list)
+    compressionIndex = _sp(lambda s: [v.value for _, v in COMPRESSION_CHOICES].index(s.settings.compression), int)
+    compressionMeaning = _sp(lambda s: COMPRESSIONS[Compression(s.settings.compression)][1], str)
     namingOptions = _sp(lambda s: [label for label, _ in s._naming_choices()], list)
     namingIndex = _sp(lambda s: [p for _, p in s._naming_choices()].index(s.settings.chapter_pattern), int)
     layoutOptions = _sp(lambda s: [label for label, _ in LAYOUT_CHOICES], list)
@@ -2333,6 +2898,12 @@ class Backend(QObject):
         presets = list(Preset)
         if 0 <= i < len(presets):
             self.settings.preset = presets[i].value
+            self._save_settings()
+
+    @Slot(int)
+    def setCompression(self, i: int) -> None:
+        if 0 <= i < len(COMPRESSION_CHOICES):
+            self.settings.compression = COMPRESSION_CHOICES[i][1].value
             self._save_settings()
 
     @Slot(int)
@@ -2571,6 +3142,9 @@ class Backend(QObject):
         if self.is_busy():
             self.message.emit(NOT_NOW)
             return
+        if self._unexported_count():
+            self.message.emit(self._not_now_unexported())
+            return
         self._update_state, self._update_progress = "downloading", 0.0
         self.updateChanged.emit()
 
@@ -2585,10 +3159,17 @@ class Backend(QObject):
             if got.status != update.DownloadStatus.OK:
                 return got
             self._post(self._set_installing)
-            return update.install(got.path, found.manifest, is_busy=self.is_busy,
+            # an edit made while it downloaded counts too: the update closes the app
+            return update.install(got.path, found.manifest,
+                                  is_busy=lambda: self.is_busy() or bool(self._unexported_count()),
                                   request_quit=lambda: self._post(self._quit_for_update))
 
         self._update_job = update.Job(work, on_done=lambda r: self._post(lambda: self._install_result(r)))
+
+    def _not_now_unexported(self) -> str:
+        n = self._unexported_count()
+        return (f"Not now: {_plural(n, 'book')} {'has' if n == 1 else 'have'} changes not exported yet. "
+                "Export them first; the update closes Split+.")
 
     def _set_installing(self) -> None:
         self._update_state = "installing"
@@ -2627,6 +3208,7 @@ class Backend(QObject):
         self.folderScanVm.shutdown()
         self.chaptersVm.shutdown()
         self.joinVm.shutdown()
+        self.partsVm.shutdown()
         for lane in (self._intake, self._analyse_lane, self._quality_lane, self._export_lane):
             lane.stop()
         if self._export_uid:
@@ -2659,12 +3241,16 @@ class PageProvider(QQuickImageProvider):
                 doc.close()
 
     def requestImage(self, id, size, requestedSize):  # noqa: A002
-        """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned)."""
+        """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned);
+        '&clean=1': cleaned as the export cleans it (turned first, then straightened)."""
         try:
             head, _, query = id.partition("?")
             uid, page = (int(x) for x in head.split("/"))
             img = self._render(uid, page, requestedSize)
-            rot = next((int(v) for k, _, v in (p.partition("=") for p in query.split("&")) if k == "rot"), 0)
+            args = {k: v for k, _, v in (p.partition("=") for p in query.split("&")) if k}
+            rot = int(args.get("rot", 0) or 0)
+            if args.get("clean") == "1":
+                return self._cleaned(img, rot)
             if rot % 360:
                 img = img.transformed(QTransform().rotate(rot % 360))
             return img
@@ -2672,6 +3258,20 @@ class PageProvider(QQuickImageProvider):
             img = QImage(max(requestedSize.width(), 100), max(requestedSize.height(), 140), QImage.Format.Format_RGB32)
             img.fill(0xFFEEEEEE)
             return img
+
+    @staticmethod
+    def _cleaned(img: QImage, rot: int) -> QImage:
+        rgb = img.convertToFormat(QImage.Format.Format_RGB888)
+        w, h, bpl = rgb.width(), rgb.height(), rgb.bytesPerLine()
+        arr = np.frombuffer(rgb.constBits(), np.uint8, count=bpl * h).reshape(h, bpl)[:, : w * 3]
+        arr = arr.reshape(h, w, 3)
+        if rot % 360:
+            arr = np.rot90(arr, k=-(rot % 360) // 90)
+        out = np.ascontiguousarray(rgb_cleaner(np.ascontiguousarray(arr)))
+        if out.ndim == 2:
+            out = np.ascontiguousarray(np.dstack([out] * 3))
+        oh, ow = out.shape[:2]
+        return QImage(out.data, ow, oh, ow * 3, QImage.Format.Format_RGB888).copy()
 
     def _render(self, uid, page, requestedSize):
         with self._lock:

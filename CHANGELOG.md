@@ -4,6 +4,48 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.4.0] - 2026-12-10
+
+- **Turning pages now shows.** Every page picture shows the page as it will be
+  saved, turns included. Before, a turn seemed to do nothing, so it was easy to
+  press it again (turns add up) or to turn a page the app had already turned.
+- **All pages** (left panel, Ctrl+7): every page of the book small, with marks
+  for pages that look sideways or upside down and for pages already turned.
+  Pick one or many (click, Shift, Ctrl, Ctrl+A, "Pick marked") and turn them
+  together with the buttons, Ctrl+R / Ctrl+Shift+R / Ctrl+U or the right-click
+  menu. Each turn is one Ctrl+Z step.
+- **Right-click menus** on a chapter row, a page picture, a Needs-you row and a
+  part line, each acting on what was clicked. The Menu key or Shift+F10 opens
+  the menu of what is picked.
+- **Split a chapter into parts yourself** (chapter menu "Split into parts…",
+  Chapters > Parts, Ctrl+P): click on a page to draw a line, drag it, name it
+  from your list (1-9) or type a name. A line always lands in a white gap
+  between lines of print, never through text or a picture, also on pages that
+  are straightened when they are cleaned. Part files go in a folder beside the
+  chapter file.
+- **Split a chapter file later** (Home > Chapter file, Ctrl+Shift+P, or History
+  "…" > "Split a chapter file of it…"): open a chapter PDF made earlier and
+  draw its part lines; the parts go in a new folder and the chapter file is
+  never changed.
+- **Your part lines and turns are remembered.** Open the same book again and
+  they come back as you left them (shown in the learned bar; "Undo learned"
+  removes them).
+- **Smaller files.** New choice "Quality and size": Compression off / Smaller
+  (identical) / Much smaller (looks identical). The new default is Lossless +
+  Smaller (identical): every page is checked to look exactly the same. A book
+  whose pages share one list of pictures went from 869 MB of chapter files to
+  131 MB. "Much smaller" re-saves pictures and keeps any page where a mark as
+  small as a decimal point would fade. If you used "High Crisp", 2.4 moves you
+  to Lossless once.
+- The Output tab fits the window again: file choices moved to a new **Files**
+  tab (key tip F).
+- Fixed: the first start after an update could close at once (it said
+  "Updated to …" never).
+- Also: turning a page re-checks its part lines; an export refuses a part line
+  that would cut through print; unsaved changes are asked about when you close
+  or update; "Add folder" shows earlier split outputs unticked; "Replace" removes
+  only old part files it made itself and that are unchanged.
+
 ## [2.3.0] - 2026-12-08
 
 - **Cleaner chapter names.** Where the contents page is badly scanned, the

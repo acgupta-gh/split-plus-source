@@ -99,7 +99,7 @@ def test_undo_fix_and_looks_right(ui):
 
 # ---------------------------------------------------------------- ribbon and left panel
 
-TABS = ("home", "chapters", "pages", "output", "help")
+TABS = ("home", "chapters", "pages", "output", "files", "help")
 
 
 def find_item(item, name):
@@ -113,7 +113,7 @@ def find_item(item, name):
     return None
 
 
-def test_ribbon_has_its_five_tabs(ui):
+def test_ribbon_has_its_six_tabs(ui):
     win, backend, _ = ui
     ribbon = win.findChild(QObject, "ribbon")
     for i, key in enumerate(TABS):

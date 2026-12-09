@@ -265,7 +265,7 @@ def test_cleaner_returning_garbage_fails_cleanly(tmp_path):
 def test_high_crisp_resaves_scans_and_copies_text_pages(tmp_path):
     pdf = make_book(tmp_path / "Mixed.pdf", 6, scanned={2, 3}, bilevel={4})
     plan = plan_for(pdf, [Section(1, 6, SectionKind.CHAPTER, "A", "1")])
-    r_hc = export_book(plan, pdf, tmp_path / "hc", ExportOptions())
+    r_hc = export_book(plan, pdf, tmp_path / "hc", ExportOptions(preset=Preset.HIGH_CRISP))  # 2.4: no longer the default
     r_ll = export_book(plan, pdf, tmp_path / "ll", LOSSLESS)
     assert r_hc.ok and r_ll.ok
     assert r_hc.files[0].size_bytes < r_ll.files[0].size_bytes
@@ -346,7 +346,9 @@ def test_cancel_half_way_keeps_finished_files_only(tmp_path, book):
         polls["n"] += 1
         return polls["n"] > 12  # chapter 1 has 8 pages; stop inside chapter 2
 
-    r = export_book(textbook_plan(book), book, tmp_path / "o", LOSSLESS, cancel=cancel)
+    # compression off: its page checks also poll cancel (2.4), which would move the count
+    r = export_book(textbook_plan(book), book, tmp_path / "o",
+                    ExportOptions(preset=Preset.LOSSLESS, compression="off"), cancel=cancel)
     assert r.status == ExportStatus.CANCELLED and r.cancelled and not r.ok
     bd = tmp_path / "o" / "Physics Book"
     assert all_files(bd) == ["Physics Book - Ch-01 - Motion.pdf", MANIFEST_NAME]

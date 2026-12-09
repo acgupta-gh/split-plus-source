@@ -31,10 +31,10 @@ class PresetSpec:
 PRESETS: dict[Preset, PresetSpec] = {
     Preset.HIGH_CRISP: PresetSpec(
         "High Crisp", 200, 82, False,
-        "Default. Scanned pages re-saved at 200 dpi in colour (JPEG 82): sharp print, much smaller files."),
+        "Scanned pages re-saved at 200 dpi in colour (JPEG 82): sharp print, much smaller files."),
     Preset.LOSSLESS: PresetSpec(
         "Lossless", 0, 100, False,
-        "Every page copied exactly as it is in the book; largest files, fastest export."),
+        "Default. Every page copied exactly as it is in the book; largest files, fastest export."),
     Preset.BALANCED: PresetSpec(
         "Balanced", 150, 78, False,
         "Scanned pages at 150 dpi in colour (JPEG 78): smaller, still easy to read on a screen."),
@@ -44,6 +44,29 @@ PRESETS: dict[Preset, PresetSpec] = {
     Preset.MOBILE_COMPACT: PresetSpec(
         "Mobile Compact", 120, 65, False,
         "Scanned pages at 120 dpi in colour (JPEG 65): smallest, for phones; fine print may blur."),
+}
+
+
+class Compression(str, Enum):
+    """2.4 (his dialogs, 9 Dec 2026): how each written file is made smaller; see export.compress."""
+    OFF = "off"
+    IDENTICAL = "identical"
+    LOOKS_IDENTICAL = "looks_identical"
+
+
+# label shown on the Output tab, meaning in his terms
+COMPRESSIONS: dict[Compression, tuple[str, str]] = {
+    Compression.OFF: (
+        "Off", "Files are saved as they come out; nothing extra is done."),
+    Compression.IDENTICAL: (
+        "Smaller (identical)",
+        "Default. Only the way each file is stored is tidied. Every page is checked to look and read "
+        "exactly the same, or the file is saved as it was."),
+    Compression.LOOKS_IDENTICAL: (
+        "Much smaller (looks identical)",
+        "Also saves scanned pictures again at high quality where that makes them much smaller. Each "
+        "page is compared before and after and keeps its own picture if it looks any different. "
+        "Text is never touched."),
 }
 
 
@@ -66,7 +89,7 @@ SCHEMES_FOLDER = "Marking Schemes"
 class ExportOptions:
     """Name patterns use {book}, {num} (two digits, e.g. 03) and {title}."""
 
-    preset: Preset = Preset.HIGH_CRISP
+    preset: Preset = Preset.LOSSLESS  # 2.4: was HIGH_CRISP (his choice, 9 Dec 2026)
     chapter_pattern: str = "{book} - Ch-{num} - {title}"
     paper_pattern: str = "{book} - Paper {num}"
     scheme_pattern: str = "{book} - Paper {num} - Marking Scheme"
@@ -85,6 +108,17 @@ class ExportOptions:
     searchable_text: bool = False     # add invisible Windows-OCR text to scanned pages (about 0.1-0.3 s a page)
     # --- book structure (approved 6 Dec 2026): a book with Parts names files "<book> - Part B - Ch-03 - ..."
     part_folders: bool = False        # also put each Part's files in a "Part B" subfolder (front matter stays on top)
+    # --- 2.4: every written file made smaller, checked page by page (export.compress)
+    compression: Compression = Compression.IDENTICAL
+    # --- parts inside a chapter as files (2.4): written to a folder named like the chapter,
+    # beside the chapter's own file, which stays exactly as before. {pnum} = 1, 2...; {part} =
+    # the part's name ("" when it has none: the " - {part}" then drops out); {book} {num} {title}
+    # as in the chapter pattern.
+    part_pattern: str = "{book} - Ch-{num} - Part {pnum} - {part}"
+    # --- a chapter (or part) file split later (2.4): the source IS one chapter. Only its
+    # parts are written, straight into the book folder (book_name = the file's own name,
+    # beside it); the file itself, an index and a chapter copy are never written.
+    whole_file: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -97,6 +131,10 @@ class ExportOptions:
         except ValueError:
             out.append(f"unknown quality preset '{self.preset}'")
         try:
+            Compression(self.compression)
+        except ValueError:
+            out.append(f"unknown compression '{self.compression}'")
+        try:
             PaperLayout(self.paper_layout)
         except ValueError:
             out.append(f"unknown sample-paper layout '{self.paper_layout}'")
@@ -108,6 +146,8 @@ class ExportOptions:
             out.append("the size cap must be 0 (no cap) or a positive number of MB")
         if "{num}" not in self.chapter_pattern and "{title}" not in self.chapter_pattern:
             out.append("the chapter name pattern needs {num} or {title}, or every chapter gets the same name")
+        if "{pnum}" not in self.part_pattern and "{part}" not in self.part_pattern:
+            out.append("the part name pattern needs {pnum} or {part}, or every part gets the same name")
         for label, pat in (("paper", self.paper_pattern), ("marking scheme", self.scheme_pattern),
                            ("combined", self.combined_pattern)):
             if "{num}" not in pat:

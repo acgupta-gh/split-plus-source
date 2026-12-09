@@ -19,17 +19,22 @@ Rectangle {
         { key: "chapters", label: app.modeLabel === "Chapters" ? "Chapters" : "Papers", tip: "C" },
         { key: "pages", label: "Pages", tip: "P" },
         { key: "output", label: "Output", tip: "O" },
+        { key: "files", label: "Files", tip: "F" },
         { key: "help", label: "Help", tip: "Y" }
     ]
     signal addBooks()
     signal addFolder()
     signal joinParts()
+    signal splitChapterFile()
     signal chooseOutputFolder()
     signal splitAsk()
     signal updateSourceAsk()
     signal showShortcuts()
     signal showAbout()
     signal showView(int view)
+    signal turnPages(int degrees)        // Main turns the picked pages (All pages) or the page in view
+    property int view: 0                 // the place in front (6 = All pages)
+    readonly property bool turnsPicked: view === 6 && app.pickedCount > 0
 
     color: Theme.raised
     implicitHeight: tabRow.height + (collapsed ? 0 : bodyHolder.height) + 1
@@ -298,6 +303,14 @@ Rectangle {
                         enabled: !app.joinParts.working
                         onClicked: ribbon.joinParts()
                     }
+                    RibbonButton {
+                        objectName: "ribbonChapterFile"
+                        large: true; glyph: ""; text: "Chapter file"
+                        keyTip: "C"; shortcut: "Ctrl+Shift+P"
+                        hint: "A chapter (or part) file you split before: cut it into parts (MCQs, Exercise...). "
+                              + "The parts go to a new folder beside it; the file itself is not changed."
+                        onClicked: ribbon.splitChapterFile()
+                    }
                 }
                 RibbonGroup {
                     label: "Book"
@@ -407,14 +420,14 @@ Rectangle {
                             objectName: "ribbonStartEarlier"
                             glyph: ""; text: "Start a page earlier"; compact: ribbon.compact
                             keyTip: "1"; shortcut: "Ctrl+Left"
-                            enabled: app.selectedSection >= 0
+                            enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeStart(-1)
                         }
                         RibbonButton {
                             objectName: "ribbonStartLater"
                             glyph: ""; text: "Start a page later"; compact: ribbon.compact
                             keyTip: "2"; shortcut: "Ctrl+Right"
-                            enabled: app.selectedSection >= 0
+                            enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeStart(1)
                         }
                     }
@@ -427,14 +440,14 @@ Rectangle {
                             objectName: "ribbonEndEarlier"
                             glyph: ""; text: "End a page earlier"; compact: ribbon.compact
                             keyTip: "3"; shortcut: "Ctrl+Shift+Left"
-                            enabled: app.selectedSection >= 0
+                            enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeEnd(-1)
                         }
                         RibbonButton {
                             objectName: "ribbonEndLater"
                             glyph: ""; text: "End a page later"; compact: ribbon.compact
                             keyTip: "4"; shortcut: "Ctrl+Shift+Right"
-                            enabled: app.selectedSection >= 0
+                            enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeEnd(1)
                         }
                     }
@@ -476,9 +489,20 @@ Rectangle {
                             text: app.selectedSection >= 0 && !app.sectionIncluded ? "Export this one" : "Leave out of export"
                             compact: ribbon.compact
                             keyTip: "X"
-                            enabled: app.selectedSection >= 0
+                            enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.toggleIncluded()
                         }
+                    }
+                }
+                RibbonGroup {
+                    label: "Parts"
+                    RibbonButton {
+                        objectName: "ribbonPartsEditor"
+                        large: true; glyph: ""; text: "Split into parts…"
+                        keyTip: "P"; shortcut: "Ctrl+P"
+                        hint: "Cut this chapter into parts (MCQs, exercises…): each part a file of its own, in a folder beside the chapter."
+                        enabled: app.sectionIsChapter
+                        onClicked: app.partsEditor.openSelected()
                     }
                 }
                 RibbonGroup {
@@ -539,12 +563,21 @@ Rectangle {
                 objectName: "pane_pages"
                 RibbonGroup {
                     label: "Page"
+                    RibbonButton {
+                        objectName: "ribbonAllPages"
+                        large: true; glyph: ""; text: "All pages"
+                        keyTip: "P"; shortcut: "Ctrl+7"
+                        hint: "Every page small: spot sideways pages, pick several and turn them together"
+                        enabled: app.hasPlan
+                        onClicked: ribbon.showView(6)
+                    }
                     ColumnLayout {
                         Layout.preferredWidth: 104
                         spacing: 0
                         Label {
                             objectName: "ribbonCurrentPage"
-                            text: app.currentPage > 0 ? "Page " + app.currentPage : "No page"
+                            text: ribbon.turnsPicked ? app.pickedCount + (app.pickedCount === 1 ? " page" : " pages")
+                                  : app.currentPage > 0 ? "Page " + app.currentPage : "No page"
                             font.family: Theme.displayFont
                             font.pixelSize: 20
                             font.weight: Font.DemiBold
@@ -552,7 +585,8 @@ Rectangle {
                         }
                         Label {
                             Layout.preferredWidth: 104
-                            text: app.currentPage > 0
+                            text: ribbon.turnsPicked ? "picked in All pages"
+                                  : app.currentPage > 0
                                   ? (app.pageLeftOut ? "left out" : app.pageRotation ? "turned " + app.pageRotation + "°" : "as scanned")
                                   : "click a page picture"
                             wrapMode: Text.WordWrap
@@ -567,8 +601,8 @@ Rectangle {
                         objectName: "ribbonTurnRight"
                         large: true; glyph: ""; text: "Turn right"
                         keyTip: "R"; shortcut: "Ctrl+R"
-                        enabled: app.currentPage > 0
-                        onClicked: app.turnPage(90)
+                        enabled: app.currentPage > 0 || ribbon.turnsPicked
+                        onClicked: ribbon.turnPages(90)
                     }
                     ColumnLayout {
                         spacing: 1
@@ -576,15 +610,15 @@ Rectangle {
                             objectName: "ribbonTurnLeft"
                             glyph: ""; flip: true; text: "Turn left"; compact: ribbon.compact
                             keyTip: "L"; shortcut: "Ctrl+Shift+R"
-                            enabled: app.currentPage > 0
-                            onClicked: app.turnPage(270)
+                            enabled: app.currentPage > 0 || ribbon.turnsPicked
+                            onClicked: ribbon.turnPages(270)
                         }
                         RibbonButton {
                             objectName: "ribbonTurn180"
                             glyph: ""; text: "Upside down"; compact: ribbon.compact
-                            keyTip: "U"
-                            enabled: app.currentPage > 0
-                            onClicked: app.turnPage(180)
+                            keyTip: "U"; shortcut: "Ctrl+U"
+                            enabled: app.currentPage > 0 || ribbon.turnsPicked
+                            onClicked: ribbon.turnPages(180)
                         }
                     }
                 }
@@ -709,7 +743,7 @@ Rectangle {
                         RibbonCombo {
                             objectName: "ifSplitCombo"
                             caption: "Already split"
-                            boxWidth: 150
+                            boxWidth: 190
                             keyTip: "L"
                             model: app.ifSplitOptions
                             currentIndex: app.ifSplitIndex
@@ -719,20 +753,35 @@ Rectangle {
                     }
                 }
                 RibbonGroup {
-                    label: "Scanned pages"
-                    RibbonCombo {
-                        objectName: "preset"
-                        caption: "Quality"
-                        boxWidth: 150
-                        keyTip: "Q"
-                        model: app.presetOptions
-                        currentIndex: app.presetIndex
-                        hint: app.presetMeaning
-                        onActivated: function(i) { app.setPreset(i) }
+                    label: "Quality and size"
+                    ColumnLayout {
+                        spacing: 2
+                        RibbonCombo {
+                            objectName: "preset"
+                            caption: "Quality"
+                            boxWidth: 168
+                            keyTip: "Q"
+                            model: app.presetOptions
+                            currentIndex: app.presetIndex
+                            hint: app.presetMeaning
+                            onActivated: function(i) { app.setPreset(i) }
+                        }
+                        RibbonCombo {
+                            objectName: "compression"
+                            boxWidth: 168
+                            popupWidth: 250
+                            shortModel: ["Compression: off", "Smaller (identical)", "Much smaller"]
+                            keyTip: "Z"
+                            model: app.compressionOptions
+                            currentIndex: app.compressionIndex
+                            hint: app.compressionMeaning
+                            onActivated: function(i) { app.setCompression(i) }
+                        }
                     }
                 }
                 RibbonGroup {
                     label: "Names"
+                    separator: false
                     GridLayout {
                         columns: 2
                         rowSpacing: 8
@@ -763,6 +812,13 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            // ----------------------------------------------------------- Files
+            // (its own tab since 2.4: with the size choices added, the Output tab ran
+            // off the right edge of his 1266-px window)
+            Row {
+                objectName: "pane_files"
                 RibbonGroup {
                     label: "Files"
                     ColumnLayout {

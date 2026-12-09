@@ -165,6 +165,9 @@ class FolderScan(QObject):
             parts.append(f"{n_dup} already in the list, copies or split before")
         if n_cloud:
             parts.append(f"{n_cloud} not downloaded")
+        n_split = sum(1 for e in self._books if e.split_of)
+        if n_split:
+            parts.append(f"{n_split} from earlier splits, not ticked")
         if res.skipped_folders:
             parts.append(f"{len(res.skipped_folders)} _Duplicates folder(s) skipped")
         if res.timed_out:
@@ -177,7 +180,9 @@ class FolderScan(QObject):
 
     @staticmethod
     def _default_choice(e) -> bool:
-        return e.status == "ready" and e.duplicate is None and not e.cloud_only
+        # a file of an earlier split (chapter, part, index) is shown, unticked: added, it opens
+        # as a chapter file to cut into parts, and a folder of them is not what he came for
+        return e.status == "ready" and e.duplicate is None and not e.cloud_only and not e.split_of
 
     def _refresh(self) -> None:
         rows = []
@@ -190,7 +195,9 @@ class FolderScan(QObject):
             if parent:
                 bits.append(parent)
             note, warn = "", False
-            if e.duplicate is not None:
+            if e.split_of:
+                note = f"A split of {e.split_of}: added, it opens as a chapter file to cut into parts"
+            elif e.duplicate is not None:
                 note, warn = e.duplicate.message[0].upper() + e.duplicate.message[1:], True
                 if e.duplicate.also:
                     note += f"; {e.duplicate.also}"
@@ -215,7 +222,7 @@ class FolderScan(QObject):
     def setAll(self, on: bool) -> None:
         for i, row in enumerate(self._model.rows):
             if row["enabled"]:
-                self._checked[i] = bool(on) and (not on or self._books[i].duplicate is None)
+                self._checked[i] = bool(on) and self._books[i].duplicate is None and not self._books[i].split_of
         self._refresh()
         self.changed.emit()
 
@@ -330,6 +337,17 @@ class History(QObject):
             self._b._open_folder(folder)
         else:
             self._b.message.emit("That folder is no longer there.")
+
+    @Slot(int, result=QUrl)
+    def folderUrl(self, i: int) -> QUrl:
+        """Where "Split a chapter file of it…" opens its picker: that split's folder (its chapter
+        files), or nothing when it has gone (the picker then opens where he last added books)."""
+        r = self._record(i)
+        if r is None or not r.output_folder or not os.path.isdir(r.output_folder):
+            if r is not None:
+                self._b.message.emit("That folder is no longer there; pick the chapter file where it is now.")
+            return QUrl()
+        return QUrl.fromLocalFile(r.output_folder)
 
     @Slot(int, result=bool)
     def openBook(self, i: int) -> bool:
