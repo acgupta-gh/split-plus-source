@@ -11,6 +11,11 @@ Rectangle {
     radius: height / 2
     color: isCheck ? Theme.checkSoft : Theme.sureSoft
 
+    HoverHandler { id: hover }
+    ToolTip.visible: hover.hovered && root.isCheck
+    ToolTip.delay: 400
+    ToolTip.text: app.terms.check
+
     Label {
         id: label
         anchors.centerIn: parent

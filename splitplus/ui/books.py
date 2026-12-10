@@ -61,6 +61,7 @@ class BookEntry:
     whole_file: bool = False
     file_info: object = None           # library.splitfile.SplitFileInfo when Split+'s record lists it
     detect_whole: bool = True
+    repaired: bool = False             # the PDF was damaged; PyMuPDF repaired it on opening
     learned_turns: dict = field(default_factory=dict)   # page -> degrees put back from his last export          # look for that record when added (False: he chose how to open it)
     # his edits (plan, turns, part lines) since the last finished export: closing the window or
     # an update asks first while any book has some. A count, not a flag: an edit made WHILE an

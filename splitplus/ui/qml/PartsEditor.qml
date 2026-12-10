@@ -146,7 +146,22 @@ Rectangle {
                     anchors.fill: parent
                     anchors.margins: 12
                     spacing: 8
-                    Label { text: "Parts"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.text }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label { text: "Parts"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.text }
+                        Label {
+                            // the guesses are listed under the parts (10 Dec 2026): say so, in no extra height
+                            objectName: "partsGuessHint"
+                            Layout.fillWidth: true
+                            visible: root.ed.guessesListed > 0
+                            text: "· " + root.ed.guessesListed + (root.ed.guessesListed === 1 ? " guess" : " guesses")
+                                  + " below: click to see"
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            color: Theme.check
+                        }
+                    }
                     ListView {
                         id: partsList
                         objectName: "partsList"
@@ -163,6 +178,7 @@ Rectangle {
                             required property string name
                             required property string rangeText
                             required property bool selected
+                            required property bool guess
                             width: partsList.width
                             height: 30
                             radius: 6
@@ -172,14 +188,19 @@ Rectangle {
                                 anchors.leftMargin: 8
                                 anchors.rightMargin: 8
                                 spacing: 6
-                                Label { text: "Part " + n; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.text }
+                                Label {
+                                    text: guess ? "Guess" : "Part " + n
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    color: guess ? Theme.check : Theme.text
+                                }
                                 Label {
                                     Layout.fillWidth: true
                                     text: name !== "" ? name : "no name"
                                     elide: Text.ElideRight
                                     font.pixelSize: 13
-                                    font.italic: name === ""
-                                    color: name !== "" ? Theme.text : Theme.faint
+                                    font.italic: name === "" || guess
+                                    color: name === "" ? Theme.faint : (guess ? Theme.subtext : Theme.text)
                                 }
                                 Label { text: rangeText; font.pixelSize: 12; color: Theme.subtext }
                             }

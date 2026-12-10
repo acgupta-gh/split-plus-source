@@ -1,0 +1,32 @@
+"""Plain words for the app's own terms (outsider audit #5, 10 Dec 2026).
+
+One place, so the welcome card and the hover texts say the same thing. Shown to
+strangers: no COC words, no "he/his" (tests/test_audit_fixes.py checks).
+"""
+from __future__ import annotations
+
+TERMS: dict[str, str] = {
+    "needs": "Needs you: the few things Split+ is not sure about. Answer each once; "
+             "everything else is already done.",
+    "check": "check: Split+ is not sure a chapter starts on this page. Look at its first page once.",
+    "fixed": "Fixed for you: page fixes Split+ made by itself (a sideways page turned, a blank page "
+             "left out). Each one can be undone.",
+    "rescan": "Rescan list: pages that look badly scanned (missing, blurred, cut off), "
+              "worth scanning again.",
+    "front": "Front matter: the pages before the first chapter (cover, contents). They are not "
+             "written unless you tick Front matter too on the Files tab.",
+    "join": "Join parts: one book scanned in several PDF files is joined into one book first.",
+    "chapterFile": "Chapter file: a chapter PDF Split+ made before, opened again to cut it into "
+                   "parts (theory, MCQs, exercises…).",
+    "reanalyse": "Re-analyse: find this book's chapters again from the start. "
+                 "Your changes to its plan are dropped.",
+}
+
+WELCOME_STEPS: list[str] = [
+    "Add a book: drop a PDF on the window, or Home > Add books. Split+ finds the chapters itself.",
+    "Look at Needs you: only what Split+ is unsure of. Most books need a few clicks or none.",
+    "Export: one PDF per chapter, in a folder beside the book. Your book itself is never changed.",
+]
+
+# the order the welcome card lists the words in
+WELCOME_TERMS: list[str] = ["needs", "check", "fixed", "rescan", "front", "join", "chapterFile"]

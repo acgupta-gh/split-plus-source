@@ -28,7 +28,6 @@ Rectangle {
     signal splitChapterFile()
     signal chooseOutputFolder()
     signal splitAsk()
-    signal updateSourceAsk()
     signal showShortcuts()
     signal showAbout()
     signal showView(int view)
@@ -320,6 +319,7 @@ Rectangle {
                             objectName: "ribbonReanalyse"
                             glyph: ""; text: "Re-analyse"; compact: ribbon.compact
                             keyTip: "R"; shortcut: "F5"
+                            hint: app.terms.reanalyse
                             enabled: app.hasBook && !app.exporting && !app.bookHeld
                             onClicked: app.reanalyse()
                         }
@@ -714,10 +714,11 @@ Rectangle {
                         }
                         RibbonCheck {
                             objectName: "cocFoldersCheck"
-                            text: "COC folders"
+                            text: "Class folders"
                             keyTip: "C"
                             checked: app.cocFolders
-                            hint: "Books named the COC way (11A_WB_TB_…) go into <class>\\<type>\\<book> folders, as his BOOKS tree."
+                            hint: "Only for books named class_WB_type_publisher_year, like 11A_WB_TB_ABC_2025-26: "
+                                  + "they go into <class>\\<type>\\<book> folders (11A\\TB\\…). Other books are not affected."
                             onChangedByHim: function(on) { app.setCocFolders(on) }
                         }
                         RibbonButton {
@@ -791,11 +792,11 @@ Rectangle {
                             objectName: "naming"
                             boxWidth: 176
                             popupWidth: 330
-                            shortModel: ["COC style: Ch-06", "06 Title", "Chapter 06 - Title"]
+                            shortModel: ["Book - Ch-06 - Title", "06 Title", "Chapter 06 - Title"]
                             keyTip: "N"
                             model: app.namingOptions
                             currentIndex: app.namingIndex
-                            hint: "How each chapter file is named. COC style keeps the book's own name in front."
+                            hint: "How each chapter file is named. The first keeps the book's own file name in front."
                             onActivated: function(i) { app.setNaming(i) }
                         }
                         Label { text: "Papers"; font.pixelSize: 12; color: Theme.subtext }
@@ -931,13 +932,6 @@ Rectangle {
                             enabled: app.updateState === "available"
                             onClicked: app.installUpdate()
                         }
-                        RibbonButton {
-                            objectName: "ribbonUpdateSource"
-                            glyph: ""; text: "Update source…"; compact: ribbon.compact
-                            keyTip: "S"
-                            hint: "Leave it as it is unless you were given a different one."
-                            onClicked: ribbon.updateSourceAsk()
-                        }
                         Label {
                             Layout.maximumWidth: 200
                             text: app.updateStatus
@@ -973,7 +967,7 @@ Rectangle {
                             objectName: "ribbonLogFolder"
                             glyph: ""; text: "Open the log folder"; compact: ribbon.compact
                             keyTip: "G"
-                            hint: "The details of anything that went wrong, to send if asked."
+                            hint: "The details of anything that went wrong. Report a problem copies them for you."
                             onClicked: app.openLogFolder()
                         }
                         RibbonButton {
@@ -981,6 +975,24 @@ Rectangle {
                             glyph: ""; text: "About Split+"; compact: ribbon.compact
                             keyTip: "A"
                             onClicked: ribbon.showAbout()
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 1
+                        RibbonButton {
+                            objectName: "ribbonWelcome"
+                            glyph: ""; text: "Welcome guide"; compact: ribbon.compact
+                            keyTip: "W"
+                            hint: "What Split+ does in three steps, and its own words in plain English."
+                            onClicked: app.showWelcome()
+                        }
+                        RibbonButton {
+                            objectName: "ribbonReportProblem"
+                            glyph: ""; text: "Report a problem"; compact: ribbon.compact
+                            keyTip: "P"
+                            hint: "Copies the details of what went wrong and opens the problem page "
+                                  + "(Split+'s releases page on GitHub; a free account is needed)."
+                            onClicked: app.reportProblem()
                         }
                     }
                 }

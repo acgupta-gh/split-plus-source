@@ -15,15 +15,18 @@ AbstractButton {
     property bool strongBadge: false     // amber (needs him) or quiet (just a count)
     property bool active: false
     property bool folded: false
+    property string tip: ""             // what the place's name means, in plain words (audit #5)
 
     implicitHeight: sub !== "" ? 40 : 34
     hoverEnabled: true
     focusPolicy: Qt.NoFocus
     Accessible.name: name + (count > 0 ? " " + count : "")
+    Accessible.description: tip
 
-    ToolTip.visible: hovered && (folded || nameLabel.truncated)
+    ToolTip.visible: hovered && (folded || nameLabel.truncated || tip !== "")
     ToolTip.delay: 400
-    ToolTip.text: name + (count > 0 ? " · " + count : "") + (sub !== "" ? " — " + sub : "")
+    ToolTip.text: tip !== "" ? tip + (count > 0 ? " (" + count + " now)" : "")
+                             : name + (count > 0 ? " · " + count : "") + (sub !== "" ? " — " + sub : "")
 
     background: Rectangle {
         radius: 8

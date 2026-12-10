@@ -124,7 +124,8 @@ def test_guesses_are_dashed_until_kept_and_only_his_lines_cut(make_backend, tmp_
     assert not lines[1]["guess"] and lines[2]["guess"] and lines[1]["label"] == "Part 2 · MCQs"
     with pymupdf.open(e.plan.pdf_path) as d:      # kept: moved off the print to a white gap
         assert _ink_free(d[1], 0, s.subsections[1].start_y)
-    assert ed.asFiles and [r["rangeText"] for r in ed.parts.rows] == ["pp. 1-2", "pp. 2-4"]
+    # the parts, then the guess still dashed (listed since 10 Dec 2026)
+    assert ed.asFiles and [r["rangeText"] for r in ed.parts.rows] == ["pp. 1-2", "pp. 2-4", "p. 4"]
     ed.close()
     _export(b)
     folder = tmp_path / "a" / "Ch-01 - Sets and Functions"

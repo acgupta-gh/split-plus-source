@@ -4,6 +4,27 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.6.0] - 2026-12-10
+
+- **Welcome card** on a first install: what Split+ does in three steps and
+  its own words in plain English (Help > Welcome guide opens it again).
+  Hover over Needs you, Fixed for you, Rescan list, a "check" mark or
+  Re-analyse for what it means.
+- **Help > Report a problem** copies what went wrong (your home folder is
+  hidden) and opens the problem page on GitHub, ready to paste.
+- **The Export button counts the files really written:** front matter that is
+  not written is no longer counted, and a paper with its marking scheme in
+  one file counts once.
+- **A page shared by two chapters** (cut half-way down) is marked on both rows.
+- **A damaged PDF** that Split+ had to repair to read now says so.
+- **Updates come only from Split+'s own releases page.** The "Update
+  source..." button is gone.
+- **Re-analyse asks first** when the book has changes not exported yet.
+- **Split into parts on a chapter file** lists the parts Split+ found far down
+  the file (with their page), so they are seen.
+- Plainer words on the Output tab ("Class folders", "Book - Ch-06 - Title").
+- Checks: quick (screens only; chapter finding and export unchanged since 2.5.0)
+
 ## [2.5.0] - 2026-12-10
 
 - **Nothing is lost by accident.** Removing a book whose changes are not

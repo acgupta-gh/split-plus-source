@@ -197,3 +197,34 @@ def test_a_line_drawn_while_the_guesses_are_still_coming_stays(make_backend, tmp
     go.set()
     assert wait_until(lambda: e.parts_done)
     assert [(x.start_page, x.by_hand) for x in e.plan.sections[0].subsections] == [(3, True), (4, False)]
+
+
+def test_guesses_far_down_a_chapter_file_are_listed_and_reachable(make_backend, tmp_path):
+    """10 Dec 2026, his own 56-page chapter file (publisher DEF): the finder found 8 parts, but the first
+    dashed guess was on p. 36 and the parts list showed only "Part 1 Theory pp. 1-56", so he
+    saw no guess at all. Every guess is now a row of the list; clicking it goes to its page."""
+    def finder(path, plan, progress=None, cancel=None):
+        out = copy.deepcopy(plan)
+        s = out.sections[0]
+        s.subsections = [SubSection(1, 0.0, SubKind.THEORY, "Theory", Certainty.SURE),
+                         SubSection(8, 0.0, SubKind.OBJECTIVE, "Multiple Choice Questions", Certainty.SURE),
+                         SubSection(9, 0.5, SubKind.EXERCISES, "Practical Problems", Certainty.CHECK)]
+        return out
+
+    b = make_backend(part_finder=finder)
+    chapter = make_book(tmp_path / "ch.pdf", ["Depreciation"], per=10, toc=False)
+    b.addChapterFiles([str(chapter)])
+    e = b._entries[-1]
+    ed = b.partsVm
+    assert wait_until(lambda: e.has_plan and ed.isOpen and e.parts_done)
+    rows = [(r["n"], r["name"], r["rangeText"], r["guess"]) for r in ed.parts.rows]
+    assert rows == [(1, "Theory", "pp. 1-10", False),
+                    (0, "Multiple Choice Questions", "p. 8", True),
+                    (0, "Practical Problems", "p. 9", True)], rows
+    assert ed.guessesListed == 2                 # the part at the top is Part 1, not a guess
+    key = ed.parts.rows[1]["key"]
+    ed.select(key)                               # a click on the row
+    assert ed.selectedPage == 8 and ed.selectedIsGuess and ed.parts.rows[1]["selected"]
+    ed.keep()                                    # Enter: it becomes his line, a part, not a guess row
+    assert [(r["n"], r["guess"]) for r in ed.parts.rows] == [(1, False), (2, False), (0, True)]
+    assert ed.guessesListed == 1

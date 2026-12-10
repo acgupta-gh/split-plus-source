@@ -491,14 +491,12 @@ def test_settings_round_trip(make_backend, tmp_path):
     b.setLayout(2)
     b.setSizeCap(2)
     b.setIncludeFrontMatter(True)
-    b.setUpdateFeed("C:/feeds/latest.json")
     s = Settings.load(path)
     assert s.output_dir == str(tmp_path / "PDFs")
     assert (s.preset, s.chapter_pattern, s.paper_layout, s.max_mb, s.include_front_matter) == \
            ("balanced", "{num} {title}", "subfolders", 25.0, True)
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["something_else"] == 7                      # other keys survive
-    assert update.config.feed_url(path) == "C:/feeds/latest.json"   # the updater reads the same file
     b2 = make_backend(settings_path=path)
     assert (b2.presetIndex, b2.namingIndex, b2.layoutIndex, b2.sizeCapIndex, b2.includeFrontMatter) == \
            (2, 1, 2, 2, True)

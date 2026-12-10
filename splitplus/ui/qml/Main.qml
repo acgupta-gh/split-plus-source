@@ -48,7 +48,8 @@ ApplicationWindow {
     readonly property bool dialogOpen: shown(folderScanLoader) || confirmDialog.visible || resultDialog.visible
                                        || errorDialog.visible || closeDialog.visible || splitDialog.visible
                                        || unexportedDialog.visible || removeDialog.visible || replaceDialog.visible
-                                       || sourceDialog.visible || shown(shortcutsLoader) || aboutDialog.visible
+                                       || reanalyseDialog.visible || welcomeDialog.visible
+                                       || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader)
     // the parts editor has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
@@ -185,7 +186,17 @@ ApplicationWindow {
         }
         if (app.lastView > 0) win.go(app.lastView)
     }
-    Component.onCompleted: restorePlace()
+    Component.onCompleted: {
+        restorePlace()
+        offerWelcome()
+    }
+    // the welcome card: first run only (the real app, never tests), once the window is active,
+    // so the card has the keys (opened during start-up it did not get Esc)
+    property bool welcomeOffered: false
+    function offerWelcome() {
+        if (active && !welcomeOffered && app.welcomeDue) { welcomeOffered = true; welcomeDialog.open() }
+    }
+    onActiveChanged: offerWelcome()
 
     RowLayout {
         anchors.fill: parent
@@ -220,7 +231,6 @@ ApplicationWindow {
                 onTurnPages: function(degrees) { win.turn(degrees) }
                 onChooseOutputFolder: folderDialog.open()
                 onSplitAsk: win.askSplit()
-                onUpdateSourceAsk: { sourceField.text = app.updateFeed; sourceDialog.open() }
                 onShowShortcuts: win.openShortcutsDialog()
                 onShowAbout: aboutDialog.open()
                 onShowView: function(v) { win.go(v) }
@@ -513,6 +523,56 @@ ApplicationWindow {
         onAccepted: app.confirmRemoveBook(uid)
     }
     AskDialog {
+        id: reanalyseDialog
+        objectName: "reanalyseDialog"
+        property int uid: -1
+        title: "Analyse this book again?"
+        acceptText: "Analyse again"
+        rejectText: "Keep my changes"
+        onAccepted: app.confirmReanalyse(uid)
+    }
+    AskDialog {
+        // first run (audit #5): what Split+ does in three steps, and its own words in plain
+        // English; Help > Welcome guide opens it again. Closing it any way = seen.
+        id: welcomeDialog
+        objectName: "welcomeDialog"
+        title: "Welcome to Split+"
+        width: Math.min(600, win.width - 80)
+        acceptText: "Got it"
+        rejectText: ""
+        onClosed: app.welcomeClosed()
+        Repeater {
+            model: app.welcomeSteps
+            Label {
+                required property int index
+                required property string modelData
+                Layout.fillWidth: true
+                text: (index + 1) + ".  " + modelData
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                color: Theme.text
+            }
+        }
+        Label {
+            Layout.topMargin: 6
+            text: "Words you will see"
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            color: Theme.subtext
+        }
+        Repeater {
+            model: app.welcomeTerms
+            Label {
+                required property string modelData
+                Layout.fillWidth: true
+                text: modelData
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: Theme.text
+            }
+        }
+    }
+    AskDialog {
         id: splitDialog
         objectName: "splitDialog"
         title: "Split this chapter"
@@ -528,22 +588,6 @@ ApplicationWindow {
             to: Math.max(app.firstPage + 1, app.lastPage)
             editable: true
             Layout.preferredWidth: 160
-        }
-    }
-    AskDialog {
-        id: sourceDialog
-        objectName: "updateSourceDialog"
-        title: "Update source"
-        text: "Where Split+ looks for new versions. Leave it as it is unless you were given a different one."
-        acceptText: "Save"
-        rejectText: "Cancel"
-        onAccepted: app.setUpdateFeed(sourceField.text)
-        TextField {
-            id: sourceField
-            objectName: "updateSourceField"
-            Layout.fillWidth: true
-            selectByMouse: true
-            placeholderText: "https://… or a folder"
         }
     }
     AskDialog {
@@ -669,6 +713,8 @@ ApplicationWindow {
         function onAskExisting(text) { existingDialog.text = text; existingDialog.open() }
         function onReplaceAsked(text) { replaceDialog.text = text; replaceDialog.open() }
         function onRemoveAsked(uid, text) { removeDialog.uid = uid; removeDialog.text = text; removeDialog.open() }
+        function onReanalyseAsked(uid, text) { reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open() }
+        function onWelcomeAsked() { welcomeDialog.open() }
         function onExportFinished(text, ok) {
             if (ok && app.openAfterExport) { win.showToast(text); return }   // the folder opened itself
             resultDialog.title = ok ? "Export finished" : "Export did not finish"

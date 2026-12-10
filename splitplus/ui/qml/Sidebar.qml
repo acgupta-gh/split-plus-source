@@ -120,6 +120,7 @@ Rectangle {
             folded: root.folded
             glyph: ""
             name: "Needs you"
+            tip: app.terms.needs
             count: app.needsCount
             strongBadge: true
             active: root.view === 1
@@ -131,6 +132,7 @@ Rectangle {
             folded: root.folded
             glyph: ""
             name: "Fixed for you"
+            tip: app.terms.fixed
             count: app.fixedCount
             active: root.view === 2
             onClicked: root.navigate(2)
@@ -141,6 +143,7 @@ Rectangle {
             folded: root.folded
             glyph: ""
             name: "Rescan list"
+            tip: app.terms.rescan
             count: app.rescanCount
             strongBadge: true
             active: root.view === 3

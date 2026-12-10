@@ -75,7 +75,11 @@ class PartsEditor(QObject):
         self._snap_subs: list[SubSection] = []
         self._snap_turns: dict[int, tuple | None] = {}
         self._pages = DictListModel(["page", "lines", "fromY", "toY"], self)
-        self._parts = DictListModel(["n", "key", "name", "rangeText", "selected"], self)
+        # a row is a part (n = its number) or a dashed guess (guess True, n 0, rangeText its page):
+        # the guesses are listed so he can see they exist and click to their page (10 Dec 2026:
+        # on a 56-page chapter file the first guess was on p. 36 and the list showed none)
+        self._parts = DictListModel(["n", "key", "name", "rangeText", "selected", "guess"], self)
+        self._guesses_listed = 0
         backend.stateChanged.connect(self._follow)
         backend.settingsChanged.connect(self.changed)
         backend.wholeFileReady.connect(self._open_whole)
@@ -103,6 +107,7 @@ class PartsEditor(QObject):
     guessCount = Property(int, lambda s: sum(1 for x in s._section.subsections if not x.by_hand)
                           if s._section else 0, notify=changed)
     lineCount = Property(int, lambda s: len(s._section.subsections) if s._section else 0, notify=changed)
+    guessesListed = Property(int, lambda s: s._guesses_listed if s._section else 0, notify=changed)
 
     def _title(self) -> str:
         s = self._section
@@ -419,6 +424,7 @@ class PartsEditor(QObject):
         number_of: dict[tuple[int, float], int] = {(p0, round(y0, 6)): n
                                                    for n, (p0, y0, *_x) in enumerate(numbered, start=1)}
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
+        guess_rows: list[tuple[tuple[int, float], dict[str, Any]]] = []
         for k, sub in enumerate(s.subsections):
             if sub is top_sub:
                 continue
@@ -430,9 +436,12 @@ class PartsEditor(QObject):
             name = sub.title or sub.short
             label = (f"Part {n}" + (f" · {name}" if name else "")) if n else \
                 (f"Guess: {name}" if not cut and name else ("Guess" if not cut else (name or "Part")))
+            picked = sub is self._sel and not self._sel_top
             lines_by_page.setdefault(at[0], []).append({
-                "k": k, "y": at[1], "label": label, "guess": not cut,
-                "selected": sub is self._sel and not self._sel_top})
+                "k": k, "y": at[1], "label": label, "guess": not cut, "selected": picked})
+            if not cut:
+                guess_rows.append((at, {"n": 0, "key": k, "name": name, "rangeText": f"p. {at[0]}",
+                                        "selected": picked, "guess": True}))
         rows = []
         for p in range(s.start_page, s.end_page + 1):
             rows.append({"page": p, "lines": sorted(lines_by_page.get(p, []), key=lambda x: x["y"]),
@@ -443,12 +452,17 @@ class PartsEditor(QObject):
         top_name = (top_sub.title or top_sub.short) if top_sub is not None else ""
         if not numbered:
             parts_rows.append({"n": 1, "key": TOP, "name": top_name or "The whole chapter",
-                               "rangeText": _range(s.start_page, s.end_page), "selected": self._sel_top})
+                               "rangeText": _range(s.start_page, s.end_page), "selected": self._sel_top,
+                               "guess": False})
         for n, (p0, y0, p1, y1, sub) in enumerate(numbered, start=1):
             key = TOP if n == 1 else next((k for k, x in enumerate(s.subsections) if x is sub), NONE)
             name = (sub.title or sub.short) if sub is not None else ""
             sel = self._sel_top if key == TOP else (sub is not None and sub is self._sel)
-            parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1), "selected": sel})
+            parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1), "selected": sel,
+                               "guess": False})
+        guess_rows.sort(key=lambda r: r[0])
+        parts_rows += [row for _at, row in guess_rows]       # after the parts, in page order
+        self._guesses_listed = len(guess_rows)
         self._parts.set_rows(parts_rows)
         self.changed.emit()
 

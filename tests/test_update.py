@@ -131,7 +131,10 @@ def test_feed_url_default_settings_and_env(tmp_path, monkeypatch):
     s.write_text("{broken", encoding="utf-8")
     assert update.feed_url(s) == update.DEFAULT_FEED_URL                  # garbled: still default
     s.write_text(json.dumps({update.CONFIG_KEY: "https://x.test/feed/latest.json"}), encoding="utf-8")
-    assert update.feed_url(s) == "https://x.test/feed/latest.json"
+    assert update.feed_url(s) == update.DEFAULT_FEED_URL                  # not his releases: ignored (audit #7)
+    mine = "https://raw.githubusercontent.com/acgupta-gh/split-plus-releases/test/latest.json"
+    s.write_text(json.dumps({update.CONFIG_KEY: mine}), encoding="utf-8")
+    assert update.feed_url(s) == mine
     monkeypatch.setenv(config.ENV_VAR, "D:\\feed")
     assert update.feed_url(s) == "D:\\feed"
 

@@ -24,7 +24,7 @@ log = get_logger(__name__)
 # (label shown on the Output tab, chapter name pattern). The example uses chapter 6.
 # The first is his COC scheme: <book> is the PDF's own name, e.g. 11A_WB_TB_ABC_2025-26_3.
 NAMING_CHOICES: list[tuple[str, str]] = [
-    ("COC style: Book - Ch-06 - Partnership Accounts", "{book} - Ch-{num} - {title}"),
+    ("Book name - Ch-06 - Partnership Accounts", "{book} - Ch-{num} - {title}"),
     ("06 Partnership Accounts", "{num} {title}"),
     ("Chapter 06 - Partnership Accounts", "Chapter {num} - {title}"),
 ]
@@ -85,7 +85,8 @@ class Settings:
     page_panel: bool = True              # F6: the page panel on the right of the chapter plan
     window_place: str = ""               # "x,y,w,h,maximized" when the window last closed
     last_view: int = 0                   # the place (Chapters, History...) open when it closed
-    update_feed_url: str = ""            # "" = the built-in feed
+    update_feed_url: str = ""            # "" = the built-in feed (only his releases repo is used)
+    welcome_seen: bool = False           # the first-run welcome card was closed (audit #5)
     open_after_export: bool = True       # open the book's folder when an export finishes
     if_split: str = "ask"                # book folder already there: ask / keep / replace
     last_add_dir: str = ""               # where Add books / Add folder open next time
@@ -108,6 +109,8 @@ class Settings:
             return s
         if not isinstance(data, dict):
             return s
+        if data and "welcome_seen" not in data:
+            s.welcome_seen = True     # settings from before 2.6: someone who already uses Split+
         for f in fields(cls):
             key = FEED_KEY if f.name == "update_feed_url" else f.name
             if key not in data:

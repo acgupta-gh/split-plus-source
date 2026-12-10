@@ -43,6 +43,7 @@ from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
 from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partsvm import PartsEditor
+from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
@@ -180,18 +181,22 @@ class Backend(QObject):
     wholeFileReady = Signal(int)             # a chapter file (uid) is ready: the parts editor opens on it
     quitRequested = Signal()
     removeAsked = Signal(int, str)           # a book (uid) with unexported edits: remove it? (the question)
+    reanalyseAsked = Signal(int, str)        # ... analyse it again (drops them)? (the question)
+    welcomeAsked = Signal()                  # first run (or Help > Welcome guide): show the welcome card
     replaceAsked = Signal(str)               # "Already split" -> Replace: these files are overwritten, sure?
 
     def __init__(self, entries: list[BookEntry] | None = None, *, demo: bool = False,
                  analyzer: Analyzer | None = None, inspector: Callable | None = None, part_finder: Callable | None = None,
                  settings_path: Path | None | str = "default", check_updates: bool = True,
                  library: Library | None = None, folder_opener: Callable[[str], None] | None = None,
+                 url_opener: Callable[[str], None] | None = None,
                  chapter_maps_path: Path | str | None = None, joined_dir: Path | str | None = None,
                  parent: QObject | None = None):
         super().__init__(parent)
         # where books joined from parts are written while in the list (never beside his files):
         # %LOCALAPPDATA%\\SplitPlus\\joined for the real app; a throwaway folder for tests and demo
         real = settings_path == "default" and not demo
+        self._real_app = real            # the welcome card shows only in the real app, never in tests
         if joined_dir is None:
             import tempfile
             joined_dir = (appinfo.data_dir() / "joined") if real else tempfile.mkdtemp(prefix="splitplus-joined-")
@@ -201,6 +206,8 @@ class Backend(QObject):
         self._saving_joined = False                 # "Save joined book" is copying
         # opens a folder in Explorer; tests pass a stand-in so no window appears
         self._open_folder = folder_opener or (lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        # opens a web page in the browser (Report a problem); tests pass a stand-in
+        self._open_url = url_opener or (lambda u: QDesktopServices.openUrl(QUrl(u)))
         self._existing_choice = ""       # one-shot answer to "already split here" (keep / replace)
         # where the per-book corrections go (None = %LOCALAPPDATA%\\SplitPlus\\corrections); demo writes none
         self._corrections_dir: Path | None = None
@@ -336,6 +343,8 @@ class Backend(QObject):
                  else "" if e.state == BookState.FAILED else "Opening…")
         if e.whole_file and pages:
             pages = f"{pages} · chapter file"
+        if e.repaired and pages:      # audit #11: never silent
+            pages = f"{pages} · damaged file, repaired"
         if e.join is not None:
             pages = f"{pages} · joined from {len(e.join.parts)} parts" if pages else f"Joined from {len(e.join.parts)} parts"
         if e.uid == self._export_uid:
@@ -435,6 +444,9 @@ class Backend(QObject):
                     sub = s.kind.value.replace("_", " ").capitalize()
                 if s.source == learned.SOURCE:
                     sub += " · learned"
+                shared = self._shared_pages(plan, i)
+                if shared:   # audit #10: counts do not add up without this
+                    sub += " · " + ", ".join(f"p. {p}" for p in shared) + " shared, cut mid-page"
                 if not s.included:
                     sub += " · not exported"
                 subs = self._sub_rows(s)
@@ -959,15 +971,45 @@ class Backend(QObject):
             n = self._hand_parts(e)
             return (f"{_plural(n, 'part file')} from {e.plan.page_count} pages" if n
                     else f"A chapter file of {e.plan.page_count} pages: draw where its parts begin")
-        n = len([s for s in e.plan.sections if s.included])
-        return f"{_plural(n, 'file')} from {e.plan.page_count} pages"
+        n, front_off = self._files_to_write(e)
+        return (f"{_plural(n, 'file')} from {e.plan.page_count} pages"
+                + (" (front matter not written: Files tab)" if front_off else ""))
+
+    @staticmethod
+    def _shared_pages(plan: BookPlan, i: int) -> list[int]:
+        """Pages section i shares with another section (a cut half-way down the page)."""
+        s = plan.sections[i]
+        out = {p for j, t in enumerate(plan.sections) if j != i
+               for p in (s.start_page, s.end_page) if t.start_page <= p <= t.end_page}
+        return sorted(out)
+
+    def _files_to_write(self, e: BookEntry) -> tuple[int, int]:
+        """(chapter files the export writes, ticked front-matter sections it leaves out).
+
+        Mirrors exporter.export's `chosen` / `used_in_combined` so the Export button
+        counts what comes out (audit #4: "Export 7 PDFs" wrote 6). Screen side only;
+        tests/test_audit_fixes.py checks it against the real exporter's output.
+        Parts-as-files and size-cap pieces are extra files on top of these.
+        """
+        secs = e.plan.sections
+        front_on = bool(self.settings.include_front_matter)
+        chosen = [i for i, s in enumerate(secs)
+                  if s.included and (s.kind != SectionKind.FRONT_MATTER or front_on)]
+        front_off = sum(1 for s in secs
+                        if s.included and s.kind == SectionKind.FRONT_MATTER and not front_on)
+        used: set[int] = set()
+        if self.settings.paper_layout == "combined":
+            for i in chosen:
+                if secs[i].kind == SectionKind.SAMPLE_PAPER and secs[i].paired_with in chosen:
+                    used.add(secs[i].paired_with)
+        return len([i for i in chosen if i not in used]), front_off
 
     def _export_label(self) -> str:
         e = self._entry()
         if e and e.has_plan and e.whole_file:
             n = self._hand_parts(e)
             return f"Export {n} parts" if n else "Export parts"
-        n = len([s for s in e.plan.sections if s.included]) if e and e.has_plan else 0
+        n = self._files_to_write(e)[0] if e and e.has_plan else 0
         return f"Export {n} PDF" + ("" if n == 1 else "s") if n else "Export"
 
     def _export_blocker(self, e: BookEntry | None = None) -> str:
@@ -979,6 +1021,9 @@ class Backend(QObject):
             return "An export is already running."
         if not any(s.included for s in e.plan.sections):
             return "No sections are ticked for export."
+        if not e.whole_file and self._files_to_write(e)[0] == 0:
+            return ("Only the front matter is ticked, and front matter is not written "
+                    "(tick Front matter too on the Files tab).")
         if e.plan.check():
             return "The plan has a problem: " + e.plan.check()[0]
         if e.whole_file and not self._hand_parts(e):
@@ -1379,12 +1424,34 @@ class Backend(QObject):
 
     @Slot()
     def reanalyse(self) -> None:
+        """Ribbon / F5 / the book menu / "Analyse again". Finding the chapters again replaces
+        the plan, so changes not exported yet are asked about first (they were lost without a
+        word before 2.6: "EVERY SCREEN, EVERY TIME" rule 5, found 10 Dec 2026)."""
         e = self._entry()
         if not e:
             return
         if e.uid == self._export_uid:
             self.message.emit("This book is being exported. Wait for it to finish first.")
             return
+        if e.has_plan and e.unexported:
+            n = max(1, e.edits - e.exported_edits)
+            self.reanalyseAsked.emit(e.uid, f"Find the chapters of “{book_short(e.name)}” again? Your "
+                                            f"{_plural(n, 'change')} to it are not exported and will be lost. "
+                                            "The PDF is not touched.")
+            return
+        self._reanalyse_now(e)
+
+    @Slot(int)
+    def confirmReanalyse(self, uid: int) -> None:
+        """He answered Analyse again: that book (found by uid) is analysed again, changes dropped."""
+        for i, e in enumerate(self._entries):
+            if e.uid == uid and e.uid != self._export_uid:
+                if self._book != i:
+                    self.selectBook(i)
+                self._reanalyse_now(e)
+                return
+
+    def _reanalyse_now(self, e: BookEntry) -> None:
         e.analyse_cancel.set()
         e.quality_cancel.set()
         self._sel = -1
@@ -1423,6 +1490,7 @@ class Backend(QObject):
                 if not doc.is_pdf:
                     raise _Unreadable("it is not a PDF")
                 n = doc.page_count
+                repaired = bool(doc.is_repaired)
             if n == 0:
                 raise _Unreadable("it has no pages")
         except _Unreadable as ex:
@@ -1457,6 +1525,12 @@ class Backend(QObject):
             if self._alive(e, gen):
                 e.plan = BookPlan(path, fp, n)
                 e.whole_file, e.file_info = whole, info
+                e.repaired = repaired
+                if repaired:
+                    log.warning("damaged PDF repaired on opening", extra={"book": path})
+                    self.message.emit(f"'{e.name}' is damaged (cut short or broken inside). Split+ repaired "
+                                      "it to read it: check its chapters and pages before exporting. "
+                                      "The file itself is not changed.")
                 if dup is not None:
                     e.state, e.stage, e.duplicate = BookState.HELD, "", dup
                     self.message.emit(f"'{e.name}' is {dup.message}. Add it anyway, or skip it?")
@@ -2897,7 +2971,6 @@ class Backend(QObject):
     sizeCapOptions = _sp(lambda s: [label for label, _ in s._size_choices()], list)
     sizeCapIndex = _sp(lambda s: [v for _, v in s._size_choices()].index(s.settings.max_mb), int)
     includeFrontMatter = _sp(lambda s: bool(s.settings.include_front_matter), bool)
-    updateFeed = _sp(lambda s: s.settings.update_feed_url, str)
     cocFolders = _sp(lambda s: bool(s.settings.coc_folders), bool)
     bookmarks = _sp(lambda s: bool(s.settings.bookmarks), bool)
     bookmarksSupported = Property(bool, lambda s: bookmarks_supported(), constant=True)
@@ -3008,13 +3081,6 @@ class Backend(QObject):
     def setIncludeFrontMatter(self, on: bool) -> None:
         self.settings.include_front_matter = bool(on)
         self._save_settings()
-
-    @Slot(str)
-    def setUpdateFeed(self, text: str) -> None:
-        text = text.strip()
-        if text != self.settings.update_feed_url:
-            self.settings.update_feed_url = text
-            self._save_settings()
 
     @Slot(bool)
     def setCocFolders(self, on: bool) -> None:
@@ -3154,6 +3220,61 @@ class Backend(QObject):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    # ---- first run and getting help (outsider audit #5, #6) -------------------------------
+    terms = Property("QVariantMap", lambda s: dict(TERMS), constant=True)
+    welcomeSteps = Property("QVariantList", lambda s: list(WELCOME_STEPS), constant=True)
+    welcomeTerms = Property("QVariantList", lambda s: [TERMS[k] for k in WELCOME_TERMS], constant=True)
+    welcomeDue = Property(bool, lambda s: s._real_app and not s.settings.welcome_seen, constant=True)
+
+    @Slot()
+    def showWelcome(self) -> None:
+        self.welcomeAsked.emit()
+
+    @Slot()
+    def welcomeClosed(self) -> None:
+        """The card was closed (any way): it does not open by itself again."""
+        if not self.settings.welcome_seen:
+            self.settings.welcome_seen = True
+            self._save_settings()
+
+    def problem_details(self, max_lines: int = 60) -> str:
+        """What Report a problem copies: version, Windows, the newest log lines. The home folder
+        (which holds the user's name) is shown as ~, and the text says the page is public."""
+        import platform
+        lines = []
+        try:
+            log_file = appinfo.logs_dir() / "splitplus.log"
+            with open(log_file, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()[-max_lines:]
+        except OSError:
+            lines = ["(no log yet)"]
+        home = str(Path.home())
+        text = "\n".join(lines)
+        for form in (home.replace("\\", "\\\\"), home, home.replace("\\", "/")):
+            text = text.replace(form, "~")
+        return (f"Split+ {appinfo.VERSION} on {platform.platform()}\n\n"
+                "What I did, and what went wrong:\n\n\n"
+                f"Newest lines of the log (read them first: this page is public):\n```\n{text}\n```\n")
+
+    @Slot()
+    def reportProblem(self) -> None:
+        """Help > Report a problem: copy the details, open the Issues page (his pick, 10 Dec 2026)."""
+        from urllib.parse import urlencode
+        try:
+            QGuiApplication.clipboard().setText(self.problem_details())
+            copied = True
+        except Exception:  # noqa: BLE001  no clipboard: the page still opens
+            log.exception("problem details not copied")
+            copied = False
+        query = urlencode({"title": f"Split+ {appinfo.VERSION}: ",
+                           "body": f"Split+ {appinfo.VERSION}\n\nWhat I did, and what went wrong:\n\n"
+                                   + ("(Paste the details Split+ copied here: Ctrl+V. Read them first: "
+                                      "this page is public.)" if copied else "")})
+        self._open_url(f"{appinfo.ISSUES_URL}?{query}")
+        self.message.emit("The problem page is opening in your browser."
+                          + (" The details are copied: paste them with Ctrl+V." if copied else "")
+                          + " A free GitHub account is needed to send it.")
+
     @Slot("QVariant")
     def scanFolder(self, url) -> None:
         """Add folder: look for books on a worker thread; the list to choose from comes back."""
@@ -3186,7 +3307,9 @@ class Backend(QObject):
         from splitplus import update
         if self._update_state in ("downloading", "installing"):
             return
-        feed = self.settings.update_feed_url or None
+        saved = self.settings.update_feed_url
+        # audit #7: only his releases repo; anything else falls back to config's order
+        feed = saved if saved and update.config.allowed(saved) else None
         self._update_status = "Checking for updates…"
         self.updateChanged.emit()
 
