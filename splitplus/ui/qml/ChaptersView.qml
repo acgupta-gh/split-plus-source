@@ -362,6 +362,22 @@ Item {
                                     }
                                 }
                             }
+                            // right-click a chapter or one book's line under it (2.5 C7); left clicks pass
+                            MouseArea {
+                                objectName: "chaptersRowRight"
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onClicked: function(ev) {
+                                    const p = mapToItem(gcol, ev.x, ev.y)
+                                    const c = gcol.childAt(p.x, p.y)
+                                    rowMenu.gi = grow.index
+                                    rowMenu.mj = (c && c.modelData !== undefined) ? c.index : -1
+                                    rowMenu.on = rowMenu.mj >= 0 ? !!c.modelData.on : grow.ticked
+                                    rowMenu.canJoin = grow.canJoin
+                                    rowMenu.nameBox = nameField
+                                    rowMenu.popup(grow, ev.x, ev.y)
+                                }
+                            }
                         }
                     }
 
@@ -428,6 +444,53 @@ Item {
         }
     }
 
+    AppMenu {
+        id: rowMenu
+        objectName: "chaptersRowMenu"
+        property int gi: -1
+        property int mj: -1          // a book's line under the chapter; -1 = the chapter itself
+        property bool on: false
+        property bool canJoin: false
+        property var nameBox: null
+        MenuEntry {
+            objectName: "chaptersMenuRename"
+            text: "Rename this chapter"
+            enabled: !root.busy
+            onTriggered: if (rowMenu.nameBox) { rowMenu.nameBox.forceActiveFocus(); rowMenu.nameBox.selectAll() }
+        }
+        MenuEntry {
+            objectName: "chaptersMenuTick"
+            visible: rowMenu.mj < 0
+            height: visible ? implicitHeight : 0
+            text: rowMenu.on ? "Untick: do not save this match" : "Tick: save this match"
+            enabled: !root.busy
+            onTriggered: root.vm.toggleGroup(rowMenu.gi)
+        }
+        MenuEntry {
+            objectName: "chaptersMenuOnePdf"
+            visible: rowMenu.mj < 0 && rowMenu.canJoin
+            height: visible ? implicitHeight : 0
+            text: "One PDF of this chapter"
+            enabled: !root.busy
+            onTriggered: root.vm.joinOne(rowMenu.gi)
+        }
+        MenuEntry {
+            objectName: "chaptersMenuMember"
+            visible: rowMenu.mj >= 0
+            height: visible ? implicitHeight : 0
+            text: rowMenu.on ? "Untick: not this chapter" : "Tick: this chapter after all"
+            enabled: !root.busy
+            onTriggered: root.vm.toggleMember(rowMenu.gi, rowMenu.mj)
+        }
+        MenuEntry {
+            objectName: "chaptersMenuMove"
+            visible: rowMenu.mj >= 0
+            height: visible ? implicitHeight : 0
+            text: "Move to another chapter…"
+            enabled: !root.busy
+            onTriggered: { moveMenu.gi = rowMenu.gi; moveMenu.mj = rowMenu.mj; moveMenu.popup() }
+        }
+    }
     AppMenu {
         id: moveMenu
         property int gi: -1

@@ -221,7 +221,7 @@ Rectangle {
                 folded: root.folded
                 current: app.selectedBook === entryIndex
                 onClicked: { app.selectBook(entryIndex); if (root.view === 4 || root.view === 5) root.navigate(0) }
-                onRemove: app.removeBook(entryIndex)
+                onRemove: app.askRemoveBook(entryIndex)
                 onMenuRequested: menuActions = app.bookActions(entryIndex)
                 onShowInFolder: app.showBookInFolder(entryIndex)
                 onAnalyseAgain: { app.reanalyseBook(entryIndex); if (root.view > 3) root.navigate(0) }

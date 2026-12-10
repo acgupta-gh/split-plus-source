@@ -18,7 +18,9 @@ measured on the "parts" lane, off the screen's thread, page by page.
 """
 from __future__ import annotations
 
+import copy
 import threading
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,8 +49,16 @@ def _range(a: int, b: int) -> str:
     return f"p. {a}" if a == b else f"pp. {a}-{b}"
 
 
+def _sig(sub: SubSection) -> tuple:
+    """A line as he sees it: where, its name, his or a guess (for "did anything change?")."""
+    return (sub.start_page, round(sub.start_y, 4), sub.title, sub.short, bool(sub.by_hand))
+
+
 class PartsEditor(QObject):
     changed = Signal()
+    # Cancel / Remove all / No parts would throw away his own work: the question to ask first
+    # (kind "cancel" | "removeAll" | "noParts", the text)
+    askFirst = Signal(str, str)
 
     def __init__(self, backend: "Backend"):
         super().__init__(backend)
@@ -61,6 +71,9 @@ class PartsEditor(QObject):
         self._section: Section | None = None
         self._sel: SubSection | None = None
         self._sel_top = False
+        # what the chapter's parts and page turns were when the editor opened: Cancel puts them back
+        self._snap_subs: list[SubSection] = []
+        self._snap_turns: dict[int, tuple | None] = {}
         self._pages = DictListModel(["page", "lines", "fromY", "toY"], self)
         self._parts = DictListModel(["n", "key", "name", "rangeText", "selected"], self)
         backend.stateChanged.connect(self._follow)
@@ -86,6 +99,10 @@ class PartsEditor(QObject):
     folderText = Property(str, lambda s: s._folder_text(), notify=changed)
     namingOptions = Property(list, lambda s: s._naming_labels(), notify=changed)
     namingIndex = Property(int, lambda s: s._naming_index(), notify=changed)
+    changeCount = Property(int, lambda s: s._change_count(), notify=changed)
+    guessCount = Property(int, lambda s: sum(1 for x in s._section.subsections if not x.by_hand)
+                          if s._section else 0, notify=changed)
+    lineCount = Property(int, lambda s: len(s._section.subsections) if s._section else 0, notify=changed)
 
     def _title(self) -> str:
         s = self._section
@@ -186,6 +203,8 @@ class PartsEditor(QObject):
         b.selectSection(si)
         self._uid, self._section = e.uid, s
         self._sel, self._sel_top = None, False
+        self._snap_subs = copy.deepcopy(s.subsections)
+        self._snap_turns = {p: self._turn_state(p) for p in range(s.start_page, s.end_page + 1)}
         self._open = True
         self._rebuild()
         self._measure(list(range(s.start_page, s.end_page + 1)))
@@ -208,7 +227,160 @@ class PartsEditor(QObject):
             self._sel, self._sel_top = None, False
             self._pages.set_rows([])
             self._parts.set_rows([])
+            self._snap_subs, self._snap_turns = [], {}
             self.changed.emit()
+
+    # ---- 2.5 B: Cancel, turning pages here, keep / remove all, no parts ----------------
+    def _turn_state(self, page: int) -> tuple | None:
+        """The page's own turn fix as (degrees, applied, reason), or None when it has none."""
+        from splitplus.models import FixKind
+        e = self._b._entry()
+        fix = next((f for f in e.plan.fixes if f.page == page and f.kind == FixKind.ROTATE), None) \
+            if e and e.has_plan else None
+        return None if fix is None else (fix.rotate_degrees, fix.applied, fix.reason)
+
+    @staticmethod
+    def _turned(state: tuple | None) -> int:
+        return (state[0] % 360) if state and state[1] else 0
+
+    def _changed_turns(self) -> list[tuple[int, tuple | None]]:
+        """Pages of the chapter whose turn is not what it was when the editor opened: (page, now)."""
+        out = []
+        for p, was in self._snap_turns.items():
+            now = self._turn_state(p)
+            if self._turned(now) != self._turned(was):
+                out.append((p, now))
+        return out
+
+    def _change_count(self) -> int:
+        """His changes since the editor opened: lines added, moved, named, kept or removed, and
+        pages turned. Undone changes do not count (compared by what is there, not by steps)."""
+        s = self._section
+        if not self._open or s is None:
+            return 0
+        was, now = Counter(map(_sig, self._snap_subs)), Counter(map(_sig, s.subsections))
+        lines = max(sum((was - now).values()), sum((now - was).values()))
+        return lines + len(self._changed_turns())
+
+    def _hand_count(self) -> int:
+        return sum(1 for x in self._section.subsections if x.by_hand) if self._section else 0
+
+    @Slot()
+    def cancel(self) -> None:
+        """Cancel: nothing changed = closes; else asks first (his work is not thrown away unasked)."""
+        n = self._change_count()
+        if n == 0:
+            self.close()
+            return
+        self.askFirst.emit("cancel", f"Leave without your {n} change{'s' if n != 1 else ''} to these parts? "
+                                     "They are thrown away (Ctrl+Z brings them back).")
+
+    @Slot()
+    def throwAway(self) -> None:
+        """Cancel answered "Throw them away": the parts and page turns go back to how they were
+        when the editor opened, as ONE Undo step, and the editor closes."""
+        from splitplus.models import FixKind, PageFix
+        b, s = self._b, self._section
+        e = b._entry()
+        if not self._open or s is None or not e or e.uid != self._uid or e.uid == b._export_uid:
+            return
+        turns = self._changed_turns()
+        b._remember_pages("throwing away the part changes", turns, [], copy.deepcopy(e.plan.sections))
+        for p, now in turns:
+            was = self._snap_turns[p]
+            fix = next((f for f in e.plan.fixes if f.page == p and f.kind == FixKind.ROTATE), None)
+            if was is None:
+                if fix is not None:
+                    fix.applied = False
+            elif fix is not None:
+                fix.rotate_degrees, fix.applied, fix.reason = was
+            else:
+                e.plan.fixes.append(PageFix(p, FixKind.ROTATE, was[0], was[2], was[1]))
+        s.subsections = copy.deepcopy(self._snap_subs)
+        b._refresh_plan()
+        self.close()
+        b.message.emit("Your changes to the parts were thrown away. Ctrl+Z brings them back.")
+
+    @Slot(int, int)
+    def turnPage(self, page: int, degrees: int) -> None:
+        """Ctrl+R / Ctrl+Shift+R / Ctrl+U or the menu: this page of the chapter turned (one Undo
+        step); his lines on it are measured again on the page as it now is."""
+        s = self._section
+        if not self._open or s is None or not s.start_page <= page <= s.end_page:
+            return
+        self._b._page = page
+        self._b._turn_pages([page], degrees)
+        self._measure([page])
+
+    @Slot()
+    def keepAll(self) -> None:
+        """Every dashed guess becomes one of his lines (one Undo step). A guess that sits on
+        print or where another line is stays a guess, and he is told how many."""
+        s = self._section
+        if s is None:
+            return
+        top = self._sub_at_top()
+        guesses = [x for x in s.subsections if not x.by_hand and x is not top
+                   and (s.start_page, s.start_y) < (x.start_page, x.start_y) < (s.end_page, s.end_y)]
+        if not guesses:
+            self._b.message.emit("There are no guesses to keep.")
+            return
+        taken = {(x.start_page, round(x.start_y, 4)) for x in s.subsections if x.by_hand}
+        plan, left = [], 0
+        for g in guesses:
+            at, _why = self._where(g.start_page, g.start_y)
+            key = None if at is None else (at[0], round(at[1], 4))
+            if key is None or any(k[0] == key[0] and abs(k[1] - key[1]) < SAME for k in taken):
+                left += 1
+                continue
+            taken.add(key)
+            plan.append((g, at))
+        if not plan:
+            self._b.message.emit("No guess could be kept: each sits on print or where a line is already.")
+            return
+        if not self._edit(f"keeping {len(plan)} guess{'es' if len(plan) != 1 else ''}"):
+            return
+        for g, at in plan:
+            g.start_page, g.start_y = at
+            g.by_hand, g.certainty = True, Certainty.SURE
+        s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
+        self._b._refresh_plan()
+        if left:
+            self._b.message.emit(f"Kept {len(plan)}; {left} stayed a guess (on print, or where a line is already).")
+
+    @Slot(bool)
+    def removeAll(self, sure: bool = False) -> None:
+        """Every line of this chapter goes (one Undo step). Asks first if any is his."""
+        self._drop_all("removeAll", sure)
+
+    @Slot(bool)
+    def noParts(self, sure: bool = False) -> None:
+        """No parts: every line goes (one Undo step) and the editor closes: the chapter is one
+        file. Asks first if any line is his."""
+        self._drop_all("noParts", sure)
+
+    def _drop_all(self, kind: str, sure: bool) -> None:
+        s = self._section
+        if s is None:
+            return
+        n, mine = len(s.subsections), self._hand_count()
+        if n and mine and not sure:
+            what = "Remove all" if kind == "removeAll" else "Make this chapter one file and remove all"
+            self.askFirst.emit(kind, f"{what} {n} line{'s' if n != 1 else ''}? {mine} of them "
+                                     f"{'is' if mine == 1 else 'are'} yours (Ctrl+Z brings them back).")
+            return
+        if n:
+            if not self._edit("removing all part lines" if kind == "removeAll" else "no parts for this chapter"):
+                return
+            s.subsections = []
+            self._sel, self._sel_top = None, False
+            self._b._refresh_plan()
+        if kind == "noParts":
+            title = self._title()
+            self.close()
+            self._b.message.emit(f"“{title}” is one file, with no parts." + (" Ctrl+Z brings them back." if n else ""))
+        elif not n:
+            self._b.message.emit("There are no lines to remove.")
 
     def _follow(self) -> None:
         """The plan changed (his edit, Undo, a new analysis): find the chapter again."""

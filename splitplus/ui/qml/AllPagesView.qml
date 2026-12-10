@@ -289,6 +289,18 @@ Item {
             onTriggered: app.turnPicked(180)
         }
         MenuLine {}
+        // 2.5 C3: as on a page picture's own menu, for every picked page (one Undo step)
+        MenuEntry {
+            objectName: "gridMenuLeaveOut"
+            text: app.pickedCount > 1 ? "Leave " + app.pickedCount + " pages out" : "Leave page out"
+            onTriggered: app.leaveOutPicked(true)
+        }
+        MenuEntry {
+            objectName: "gridMenuKeep"
+            text: app.pickedCount > 1 ? "Keep " + app.pickedCount + " pages" : "Keep page"
+            onTriggered: app.leaveOutPicked(false)
+        }
+        MenuLine {}
         MenuEntry { text: "Pick all pages"; keys: "Ctrl+A"; onTriggered: app.pickAllPages() }
         MenuEntry { text: "Pick the marked pages"; enabled: app.markedCount > 0; onTriggered: app.pickMarkedPages() }
         MenuLine {}

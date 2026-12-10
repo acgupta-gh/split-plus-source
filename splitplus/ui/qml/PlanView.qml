@@ -304,6 +304,15 @@ Item {
             subtitle: (app.bookGroup !== "Other books" ? app.bookGroup + "  ·  " + app.bookName + "  ·  " : "")
                       + app.modeLabel + ": " + app.planSummary
             note: app.standIn ? "basic finder: bookmarks only" : ""
+            // 2.5 C6: Undo as a button, not Ctrl+Z and menus only
+            ActionButton {
+                objectName: "planUndo"
+                text: "Undo (Ctrl+Z)"
+                enabled: app.undoText !== ""
+                ToolTip.visible: hovered && enabled
+                ToolTip.text: app.undoText
+                onClicked: app.undoEdit()
+            }
         }
         NeedsStrip {
             Layout.fillWidth: true

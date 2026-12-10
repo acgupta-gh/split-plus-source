@@ -4,6 +4,24 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.5.0] - 2026-12-10
+
+- **Nothing is lost by accident.** Removing a book whose changes are not
+  exported asks first. Replace lists the files it will overwrite before it
+  does anything.
+- **Split into parts** has Cancel (puts back every line and turn, and Ctrl+Z
+  brings them back again), "Done, keep changes", right-click on a page or a
+  line, page turns (Ctrl+R / Ctrl+Shift+R / Ctrl+U) and buttons for Keep,
+  Remove, Keep all, Remove all and No parts.
+- **Review** has Undo, Previous and Next buttons.
+- **Join parts** can be stopped; nothing is saved and the parts are not touched.
+- **Needs you:** a page that may be sideways can be turned by hand, with an
+  Undo button beside it. The plan has an Undo button too.
+- **All pages:** Leave out / Keep act on all the picked pages, as one Ctrl+Z step.
+- **Right-click** on History, By chapter and Rescan rows.
+- **Fixed:** Ctrl+Z after "Leave page out" or "Keep page" undid the change
+  before it instead.
+
 ## [2.4.0] - 2026-12-10
 
 - **Turning pages now shows.** Every page picture shows the page as it will be

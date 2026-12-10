@@ -6,7 +6,9 @@ import QtQuick.Layouts
 // Click where a part begins: the line goes to the white space between printed
 // lines (never on print). Drag a line to move it. Keys: Up / Down pick the part
 // before / after, 1-9 name it from his list, F2 types a name, Enter keeps a
-// dashed guess, Delete removes a line, Ctrl+Z undoes, Esc closes.
+// dashed guess, Delete removes a line, Ctrl+Z undoes, Esc closes keeping the changes.
+// 2.5: Cancel throws the changes away (asked first); right-click on a page or a line;
+// Ctrl+R / Ctrl+Shift+R / Ctrl+U turn the page under the pointer (or the picked line's).
 Rectangle {
     id: root
     objectName: "partsEditor"
@@ -15,6 +17,35 @@ Rectangle {
     color: Theme.bg
     focus: visible
     onVisibleChanged: if (visible) { forceActiveFocus(); pageList.positionViewAtBeginning() }
+
+    property int hoverPage: 0        // the page under the pointer (0 = none)
+    // the page a turn key acts on: under the pointer, else the picked line's, else the one in view
+    function turnTarget() {
+        if (hoverPage > 0) return hoverPage
+        if (ed.selectedPage > 0) return ed.selectedPage
+        const i = pageList.indexAt(10, pageList.contentY + 10)
+        return i >= 0 ? ed.firstPage + i : ed.firstPage
+    }
+    function turn(degrees) { ed.turnPage(turnTarget(), degrees); forceActiveFocus() }
+    // right-click menus: what was clicked is picked first, so the items act on it
+    function openPageMenu(page, y, px, py) {
+        pageMenu.page = page
+        pageMenu.at = y
+        forceActiveFocus()
+        pageMenu.popup(root, px, py)
+    }
+    function openLineMenu(k, guess, px, py) {
+        forceActiveFocus()
+        ed.select(k)
+        lineMenu.guess = guess
+        lineMenu.popup(root, px, py)
+    }
+    function nameIt() { if (ed.selectedKey !== -2) { nameField.forceActiveFocus(); nameField.selectAll() } }
+
+    Connections {
+        target: root.ed
+        function onAskFirst(kind, text) { askDialog.kind = kind; askDialog.text = text; askDialog.open() }
+    }
 
     Connections {
         target: root.ed
@@ -33,6 +64,8 @@ Rectangle {
     Keys.onPressed: function(ev) {
         if (ev.modifiers & Qt.ControlModifier) {
             if (ev.key === Qt.Key_Z) { app.undoEdit(); ev.accepted = true }
+            else if (ev.key === Qt.Key_R) { root.turn(ev.modifiers & Qt.ShiftModifier ? 270 : 90); ev.accepted = true }
+            else if (ev.key === Qt.Key_U) { root.turn(180); ev.accepted = true }
             return
         }
         if (ev.key >= Qt.Key_1 && ev.key <= Qt.Key_9) {
@@ -45,7 +78,7 @@ Rectangle {
         case Qt.Key_Down: case Qt.Key_Tab: ed.step(1); break
         case Qt.Key_Return: case Qt.Key_Enter: ed.keep(); break
         case Qt.Key_Delete: case Qt.Key_Backspace: ed.remove(); break
-        case Qt.Key_F2: if (ed.selectedKey !== -2) { nameField.forceActiveFocus(); nameField.selectAll() } break
+        case Qt.Key_F2: root.nameIt(); break
         case Qt.Key_PageDown: pageList.flick(0, -2400); break
         case Qt.Key_PageUp: pageList.flick(0, 2400); break
         case Qt.Key_Escape: ed.close(); break
@@ -78,12 +111,20 @@ Rectangle {
                 enabled: app.undoText !== ""
                 onClicked: { app.undoEdit(); root.forceActiveFocus() }
             }
-            AccentButton { objectName: "partsDone"; text: "Done (Esc)"; onClicked: ed.close() }
+            ActionButton {
+                objectName: "partsCancel"
+                text: "Cancel"
+                ToolTip.visible: hovered
+                ToolTip.text: ed.changeCount > 0 ? "Close and throw away your changes (asks first)" : "Close"
+                onClicked: { root.forceActiveFocus(); ed.cancel() }
+            }
+            AccentButton { objectName: "partsDone"; text: "Done, keep changes (Esc)"; onClicked: ed.close() }
         }
         Label {
             Layout.fillWidth: true
             text: "Click a page where a part begins: the line goes to the white space between printed lines. "
-                  + "Drag a line to move it. Dashed lines are the app's guesses: Enter keeps one, Delete removes."
+                  + "Drag a line to move it. Dashed lines are the app's guesses: Enter keeps one, Delete removes. "
+                  + "Right-click for more."
             wrapMode: Text.WordWrap
             font.pixelSize: 13
             color: Theme.subtext
@@ -148,6 +189,50 @@ Rectangle {
                                 hoverEnabled: true
                                 onClicked: { root.ed.select(key); root.forceActiveFocus() }
                             }
+                        }
+                    }
+                    // 2.5 B4: every key's action as a button too
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        ActionButton {
+                            objectName: "partsKeepGuess"
+                            visible: root.ed.selectedIsGuess
+                            text: "Keep this guess (Enter)"
+                            font.pixelSize: 12
+                            implicitHeight: 26
+                            onClicked: { root.forceActiveFocus(); root.ed.keep() }
+                        }
+                        ActionButton {
+                            objectName: "partsRemoveLine"
+                            visible: root.ed.selectedKey >= 0
+                            text: "Remove (Del)"
+                            font.pixelSize: 12
+                            implicitHeight: 26
+                            onClicked: { root.forceActiveFocus(); root.ed.remove() }
+                        }
+                        ActionButton {
+                            objectName: "partsKeepAll"
+                            text: "Keep all guesses"
+                            enabled: root.ed.guessCount > 0
+                            font.pixelSize: 12
+                            implicitHeight: 26
+                            onClicked: { root.forceActiveFocus(); root.ed.keepAll() }
+                        }
+                        ActionButton {
+                            objectName: "partsRemoveAll"
+                            text: "Remove all lines"
+                            enabled: root.ed.lineCount > 0
+                            font.pixelSize: 12
+                            implicitHeight: 26
+                            onClicked: { root.forceActiveFocus(); root.ed.removeAll(false) }
+                        }
+                        ActionButton {
+                            objectName: "partsNoParts"
+                            text: "No parts (whole chapter)"
+                            font.pixelSize: 12
+                            implicitHeight: 26
+                            onClicked: { root.forceActiveFocus(); root.ed.noParts(false) }
                         }
                     }
                     Label {
@@ -299,8 +384,17 @@ Rectangle {
                             objectName: "partsClick" + page
                             anchors.fill: parent
                             cursorShape: Qt.CrossCursor
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onEntered: root.hoverPage = pageItem.page
+                            onExited: if (root.hoverPage === pageItem.page) root.hoverPage = 0
                             onClicked: function(ev) {
                                 root.forceActiveFocus()
+                                if (ev.button === Qt.RightButton) {
+                                    const p = mapToItem(root, ev.x, ev.y)
+                                    root.openPageMenu(pageItem.page, ev.y / height, p.x, p.y)
+                                    return
+                                }
                                 root.ed.place(pageItem.page, ev.y / height)
                             }
                         }
@@ -327,6 +421,11 @@ Rectangle {
                                 maxY: overlay.height - height / 2
                                 // focus first: the line is made anew once the editor acts on it
                                 onPick: { root.forceActiveFocus(); root.ed.select(modelData.k) }
+                                // map first: picking the line makes it anew (this one goes)
+                                onMenu: function(mx, my) {
+                                    const p = mapToItem(root, mx, my)
+                                    root.openLineMenu(modelData.k, modelData.guess, p.x, p.y)
+                                }
                                 onDropped: function(cy) {
                                     // where the line was let go: which page, how far down
                                     const pt = overlay.mapToItem(pageList.contentItem, 0, cy)
@@ -344,6 +443,78 @@ Rectangle {
                 }
             }
         }
+    }
+
+    // ---- right-click menus (2.5 B2) ------------------------------------------------
+    AppMenu {
+        id: pageMenu
+        objectName: "partsPageMenu"
+        property int page: 0
+        property real at: 0
+        onClosed: root.forceActiveFocus()
+        MenuEntry { text: "Page " + pageMenu.page; enabled: false }
+        MenuLine {}
+        MenuEntry {
+            objectName: "partsMenuPlace"
+            text: "A part begins here"
+            keys: "Click"
+            onTriggered: root.ed.place(pageMenu.page, pageMenu.at)
+        }
+        MenuLine {}
+        MenuEntry { objectName: "partsMenuTurnRight"; text: "Turn right"; keys: "Ctrl+R"; onTriggered: root.ed.turnPage(pageMenu.page, 90) }
+        MenuEntry { objectName: "partsMenuTurnLeft"; text: "Turn left"; keys: "Ctrl+Shift+R"; onTriggered: root.ed.turnPage(pageMenu.page, 270) }
+        MenuEntry { objectName: "partsMenuTurn180"; text: "Turn upside down"; keys: "Ctrl+U"; onTriggered: root.ed.turnPage(pageMenu.page, 180) }
+        MenuLine {}
+        MenuEntry {
+            objectName: "partsMenuAllPages"
+            text: "Show in All pages (keeps changes)"
+            onTriggered: { const p = pageMenu.page; root.ed.close(); app.showInAllPages(p) }
+        }
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
+    AppMenu {
+        id: lineMenu
+        objectName: "partsLineMenu"
+        property bool guess: false
+        onClosed: root.forceActiveFocus()
+        MenuEntry {
+            objectName: "partsMenuKeep"
+            visible: lineMenu.guess
+            height: visible ? implicitHeight : 0
+            text: "Keep this guess"
+            keys: "Enter"
+            onTriggered: root.ed.keep()
+        }
+        MenuEntry { objectName: "partsMenuName"; text: "Name it…"; keys: "F2"; onTriggered: root.nameIt() }
+        MenuEntry { objectName: "partsMenuRemove"; text: "Remove"; keys: "Del"; onTriggered: root.ed.remove() }
+        MenuLine {}
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
+
+    // Cancel with changes / Remove all / No parts with his lines: asked first
+    AskDialog {
+        id: askDialog
+        objectName: "partsAskDialog"
+        property string kind: ""
+        title: kind === "cancel" ? "Throw away your changes?" : kind === "noParts" ? "No parts?" : "Remove all lines?"
+        acceptText: kind === "cancel" ? "Throw them away" : kind === "noParts" ? "No parts" : "Remove all"
+        rejectText: "Keep editing"
+        onAccepted: {
+            if (kind === "cancel") root.ed.throwAway()
+            else if (kind === "noParts") root.ed.noParts(true)
+            else root.ed.removeAll(true)
+        }
+        onClosed: if (root.visible) root.forceActiveFocus()
     }
 
     // his own list of part names: one a line, the first nine on keys 1-9

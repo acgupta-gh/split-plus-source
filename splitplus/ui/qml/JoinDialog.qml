@@ -160,10 +160,11 @@ Dialog {
             anchors { fill: parent; leftMargin: 24; rightMargin: 24; bottomMargin: 18; topMargin: 4 }
             spacing: 10
             Item { Layout.fillWidth: true }
-            ActionButton {
-                text: "Cancel"
-                enabled: !root.jp.working
-                onClicked: root.close()
+            ActionButton {    // while joining it stops the join (2.5 C1)
+                objectName: "joinCancelButton"
+                text: root.jp.working ? "Stop" : "Cancel"
+                enabled: !root.jp.working || root.jp.canStop
+                onClicked: root.jp.working ? root.jp.stop() : root.close()
             }
             ActionButton {
                 objectName: "joinOnlyButton"

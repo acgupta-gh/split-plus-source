@@ -86,6 +86,17 @@ Item {
                         hoverEnabled: true
                         background: Rectangle { radius: 6; color: parent.hovered ? Theme.hover : "transparent" }
                         onClicked: app.selectPage(page)
+                        // right-click: where this page is (2.5 C7); left clicks pass
+                        MouseArea {
+                            objectName: "rescanRowRight"
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onClicked: function(ev) {
+                                app.selectPage(page)
+                                rescanMenu.page = page
+                                rescanMenu.popup(parent, ev.x, ev.y)
+                            }
+                        }
                         contentItem: RowLayout {
                             spacing: 12
                             Label {
@@ -131,5 +142,15 @@ Item {
         currentFile: app.rescanFolder + "/" + app.rescanFileName
         nameFilters: ["Spreadsheet (*.csv)", "Text file (*.txt)"]
         onAccepted: app.exportRescanList(selectedFile)
+    }
+
+    AppMenu {
+        id: rescanMenu
+        objectName: "rescanMenu"
+        property int page: 0
+        MenuEntry { text: "Page " + rescanMenu.page; enabled: false }
+        MenuLine {}
+        MenuEntry { objectName: "rescanMenuAllPages"; text: "Show in All pages"; onTriggered: app.showInAllPages(rescanMenu.page) }
+        MenuEntry { objectName: "rescanMenuChapter"; text: "Show its chapter"; onTriggered: app.showInChapters(rescanMenu.page) }
     }
 }

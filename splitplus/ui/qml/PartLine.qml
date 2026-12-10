@@ -15,6 +15,7 @@ Item {
     property real maxY: 0
     signal pick()
     signal dropped(real centerY)
+    signal menu(real x, real y)       // right-click (2.5): the editor opens the line's menu
     height: 22
     z: picked ? 3 : 2
     readonly property color ink: guess ? Theme.check : (fixed ? Theme.sure : Theme.accent)
@@ -70,5 +71,12 @@ Item {
             if (moved) root.dropped(root.y + root.height / 2)
             else root.pick()
         }
+    }
+    // right button only: a left press falls through to the drag above
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        enabled: !root.fixed
+        onClicked: function(ev) { root.menu(ev.x, ev.y) }
     }
 }

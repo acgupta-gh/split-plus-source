@@ -92,6 +92,7 @@ class JoinParts(QObject):
     busy = Property(bool, lambda s: s._job != "", notify=changed)
     checking = Property(bool, lambda s: s._job == "checking", notify=changed)
     working = Property(bool, lambda s: s._job in ("joining", "saving"), notify=changed)
+    canStop = Property(bool, lambda s: s._job == "joining" and not s._cancel.is_set(), notify=changed)
     progress = Property(float, lambda s: s._progress, notify=changed)
     stage = Property(str, lambda s: s._text, notify=changed)
     joinedName = Property(str, lambda s: joinparts.joined_name(s._paths) if len(s._paths) >= 2 else "",
@@ -199,6 +200,16 @@ class JoinParts(QObject):
         if self._job == "checking":
             self._cancel.set()
 
+    @Slot()
+    def stop(self) -> None:
+        """Stop (2.5 C1): a join running stops at its next step (saving, one short copy,
+        finishes). The half-made working copy is removed, nothing is saved, and his parts
+        are only ever read."""
+        if self._job == "joining" and not self._cancel.is_set():
+            self._cancel.set()
+            self._text = "Stopping…"
+            self.changed.emit()
+
     def _check(self) -> None:
         """Count the pages and look for a page scanned twice at each join (worker thread)."""
         self._gen += 1
@@ -282,6 +293,9 @@ class JoinParts(QObject):
                 # renamed or locked since the check is reported, never a dead button
                 out = joinparts.cache_path_for(paths, drop, base=base)
                 jb = joinparts.join_parts(paths, out, drop=drop, progress=progress, cancel=cancel.is_set)
+                if cancel.is_set():          # stopped just as it finished: the copy is not wanted
+                    joinparts.clear_cache(base=base, keep=keep)
+                    raise joinparts.JoinError("Stopped")
                 saved = ""
                 if not split:
                     self._b._post(lambda: self._set_stage("saving", "Saving beside the parts"))
@@ -291,6 +305,9 @@ class JoinParts(QObject):
                     except Exception:  # noqa: BLE001
                         log.exception("joined working copy not removed")
             except Exception as ex:  # noqa: BLE001  JoinError says why in plain words
+                if cancel.is_set():          # he pressed Stop: a normal outcome, not a fault
+                    self._b._post(lambda: self._finish("Join stopped. Nothing was saved; your parts are not touched."))
+                    return
                 if not isinstance(ex, joinparts.JoinError):
                     log.exception("join failed", extra={"parts": paths})
                 msg = str(ex) if isinstance(ex, joinparts.JoinError) else f"The parts could not be joined: {ex}"

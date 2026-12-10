@@ -253,6 +253,33 @@ Item {
                                   : (app.needAction !== "" ? "Leave as it is" : "OK")
                             onClicked: app.dismissDoubtHere()
                         }
+                        // 2.5 C2: a page in doubt can be turned any way here, not only the suggested one
+                        ActionButton {
+                            objectName: "needTurnLeft"
+                            visible: app.needKind === "page"
+                            text: "Turn left"
+                            onClicked: app.turnPage(270)
+                        }
+                        ActionButton {
+                            objectName: "needTurnRight"
+                            visible: app.needKind === "page"
+                            text: "Turn right"
+                            onClicked: app.turnPage(90)
+                        }
+                        ActionButton {
+                            objectName: "needTurn180"
+                            visible: app.needKind === "page"
+                            text: "Upside down"
+                            onClicked: app.turnPage(180)
+                        }
+                        ActionButton {
+                            objectName: "needUndo"
+                            text: "Undo (Ctrl+Z)"
+                            enabled: app.undoText !== ""
+                            ToolTip.visible: hovered && enabled
+                            ToolTip.text: app.undoText
+                            onClicked: app.undoEdit()
+                        }
                     }
                 }
             }

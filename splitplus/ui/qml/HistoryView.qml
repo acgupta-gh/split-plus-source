@@ -181,6 +181,17 @@ Item {
                     height: 56
                     hoverEnabled: true
                     background: Rectangle { radius: 8; color: row.hovered ? Theme.hover : "transparent" }
+                    // right-click anywhere on the row: the same menu as "…" (2.5 C4; left clicks pass)
+                    MouseArea {
+                        objectName: "historyRowRight"
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onClicked: function(ev) {
+                            rowMenu.rec = row.index
+                            rowMenu.bookTitle = row.title
+                            rowMenu.popup(row, ev.x, ev.y)
+                        }
+                    }
                     contentItem: RowLayout {
                         spacing: 14
                         Rectangle {

@@ -124,10 +124,26 @@ Rectangle {
                 onClicked: app.reviewMove(1)
             }
             Item { Layout.fillWidth: true }
-            Label {
-                text: "↑ ↓ previous / next"
-                font.pixelSize: 12
-                color: Theme.faint
+            // 2.5 A2: back / next / undo as buttons, not keys only
+            ActionButton {
+                objectName: "reviewUndo"
+                text: "Undo  (Ctrl+Z)"
+                enabled: app.undoText !== ""
+                ToolTip.visible: hovered && enabled
+                ToolTip.text: app.undoText
+                onClicked: { app.undoEdit(); root.forceActiveFocus() }
+            }
+            ActionButton {
+                objectName: "reviewPrevious"
+                text: "↑ Previous"
+                enabled: app.reviewIndex > 0
+                onClicked: { app.reviewStep(-1); root.forceActiveFocus() }
+            }
+            ActionButton {
+                objectName: "reviewNext"
+                text: "Next ↓"
+                enabled: app.reviewIndex < app.reviewRows - 1
+                onClicked: { app.reviewStep(1); root.forceActiveFocus() }
             }
         }
     }

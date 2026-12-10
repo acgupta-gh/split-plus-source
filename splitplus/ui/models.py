@@ -179,6 +179,8 @@ class Backend(QObject):
     raiseWindow = Signal()                   # a second launch asked for this window
     wholeFileReady = Signal(int)             # a chapter file (uid) is ready: the parts editor opens on it
     quitRequested = Signal()
+    removeAsked = Signal(int, str)           # a book (uid) with unexported edits: remove it? (the question)
+    replaceAsked = Signal(str)               # "Already split" -> Replace: these files are overwritten, sure?
 
     def __init__(self, entries: list[BookEntry] | None = None, *, demo: bool = False,
                  analyzer: Analyzer | None = None, inspector: Callable | None = None, part_finder: Callable | None = None,
@@ -1269,7 +1271,30 @@ class Backend(QObject):
     @Slot()
     def removeSelectedBook(self) -> None:
         if self._entry() is not None:
-            self.removeBook(self._book)
+            self.askRemoveBook(self._book)
+
+    @Slot(int)
+    def askRemoveBook(self, i: int) -> None:
+        """What his Remove (button, Ctrl+W, menus) does: a book with edits not exported yet is asked
+        about first (removing it loses them without a word, 2.5 A1); any other book goes at once.
+        removeBook itself stays unasked: joins and "Skip it" use it for books with nothing of his."""
+        if not 0 <= i < len(self._entries):
+            return
+        e = self._entries[i]
+        if e.has_plan and e.unexported and e.uid != self._export_uid:
+            n = max(1, e.edits - e.exported_edits)
+            self.removeAsked.emit(e.uid, f"Remove “{book_short(e.name)}” from the list? Your {_plural(n, 'change')} "
+                                         "to it are not exported and will be lost. The PDF is not touched.")
+            return
+        self.removeBook(i)
+
+    @Slot(int)
+    def confirmRemoveBook(self, uid: int) -> None:
+        """He answered Remove: the book asked about goes (found by uid: the list may have moved)."""
+        for i, e in enumerate(self._entries):
+            if e.uid == uid:
+                self.removeBook(i)
+                return
 
     # ---- the book list's right-click menu: Show in folder / Re-analyse / Remove from the list ----
     # Opens Explorer with a file selected; tests set a stand-in on the instance so no window appears.
@@ -1746,6 +1771,7 @@ class Backend(QObject):
         if not stack or e.uid == self._export_uid or not e.has_plan:
             return
         secs, sugg, sel, what, pages = stack.pop()
+        before = {(r["kind"], r["page"], r["title"]) for r in self._needs.rows}
         e.edits += 1
         if pages is not None:             # page turns: only those pages go back
             self._undo_pages(e, *pages)
@@ -1756,6 +1782,10 @@ class Backend(QObject):
             self._sel = sel if 0 <= sel < len(secs) else -1
         self._refresh_plan()
         self.selectedSectionChanged.emit()
+        rows = self._needs.rows
+        if self._reviewing and rows:     # Review shows the doubt the undo brought back (2.5 A2)
+            back = next((k for k, r in enumerate(rows) if (r["kind"], r["page"], r["title"]) not in before), -1)
+            self.selectNeed(back if back >= 0 else max(0, min(self._need, len(rows) - 1)))
         self.message.emit(f"Undone: {what}.")
 
     def _name_of(self, s: Section) -> str:
@@ -2191,35 +2221,47 @@ class Backend(QObject):
 
     @Slot()
     def leaveOutPage(self) -> None:
+        self._leave_pages([self._page] if self._page else [], True)
+
+    @Slot(bool)
+    def leaveOutPicked(self, out: bool) -> None:
+        """All pages' right-click: the picked pages left out (or kept), one Undo step (2.5 C3)."""
+        self._leave_pages(self._picked_pages() or ([self._page] if self._page else []), out)
+
+    def _leave_pages(self, pages: list[int], out: bool) -> None:
+        """Leave these pages out of the export (out=True) or keep them, as ONE Undo step: each
+        page's old "left out" fix and the doubts it answers are kept for Undo. (Before 2.5 this
+        was no Undo step at all: Ctrl+Z after "Leave page out" undid his edit BEFORE it.)"""
         e = self._page_edit_ok()
-        if not e:
+        if not e or not pages:
             return
-        e.edits += 1
-        fix = next((f for f in e.plan.fixes if f.page == self._page and f.kind == FixKind.DROP_BLANK), None)
-        if fix is None:
-            e.plan.fixes.append(PageFix(self._page, FixKind.DROP_BLANK, 0, LEFT_OUT_BY_YOU, True))
-            self._fix = len(e.plan.fixes) - 1
-        else:
-            fix.applied = True
-            self._fix = e.plan.fixes.index(fix)
-        self._drop_doubt_on_page(e)
+        changes, doubts = [], []
+        for p in pages:
+            fix = next((f for f in e.plan.fixes if f.page == p and f.kind == FixKind.DROP_BLANK), None)
+            old = None if fix is None else (fix.rotate_degrees, fix.applied, fix.reason)
+            if out and fix is None:
+                e.plan.fixes.append(PageFix(p, FixKind.DROP_BLANK, 0, LEFT_OUT_BY_YOU, True))
+                changes.append((p, old, FixKind.DROP_BLANK))
+            elif fix is not None and fix.applied != out:
+                fix.applied = out
+                changes.append((p, old, FixKind.DROP_BLANK))
+            doubts += [d for d in e.page_doubts if d.page == p]
+            e.page_doubts = [d for d in e.page_doubts if d.page != p]
+            if p == self._page:
+                f = next((f for f in e.plan.fixes if f.page == p and f.kind == FixKind.DROP_BLANK), None)
+                self._fix = e.plan.fixes.index(f) if f is not None else self._fix
+        if not changes and not doubts:
+            return
+        n = len(pages)
+        what = (f"leave page {pages[0]} out" if out else f"keep page {pages[0]}") if n == 1 else \
+            (f"leave {n} pages out" if out else f"keep {n} pages")
+        self._remember_pages(what, changes, doubts)
         self._refresh_plan()
 
     @Slot()
     def keepPage(self) -> None:
-        e = self._page_edit_ok()
-        if not e:
-            return
-        e.edits += 1
-        for f in e.plan.fixes:
-            if f.page == self._page and f.kind == FixKind.DROP_BLANK:
-                f.applied = False
-        self._drop_doubt_on_page(e)
-        self._refresh_plan()
+        self._leave_pages([self._page] if self._page else [], False)
 
-    def _drop_doubt_on_page(self, e: BookEntry) -> None:
-        """He decided this page himself, so its open doubt is answered."""
-        e.page_doubts = [d for d in e.page_doubts if d.page != self._page]
 
     @Slot()
     def toggleSelectedFix(self) -> None:
@@ -2322,6 +2364,9 @@ class Backend(QObject):
     reviewing = Property(bool, lambda s: s._reviewing, notify=reviewChanged)
     reviewPosition = _pg_prop(lambda s: (f"{s._need + 1} of {len(s._needs.rows)}"
                                          if s._cur_need() else ""), str)
+    # where Review stands, for its Previous / Next buttons (greyed at either end)
+    reviewIndex = _pg_prop(lambda s: s._need if s._cur_need() else -1, int)
+    reviewRows = _pg_prop(lambda s: len(s._needs.rows), int)
     reviewCanMove = _pg_prop(lambda s: bool(s._cur_need() and s._cur_need()["kind"] in ("section", "suggestion")), bool)
     reviewAcceptText = _pg_prop(lambda s: s._review_accept_text(), str)
     reviewRejectText = _pg_prop(lambda s: s._review_reject_text(), str)
@@ -2729,6 +2774,39 @@ class Backend(QObject):
     def exportReplace(self) -> None:
         self._existing_choice = "replace"
         self.exportNow()
+
+    @Slot()
+    def askReplace(self) -> None:
+        """"Already split" answered Replace: first show which files it overwrites (2.5 C5); none
+        of them = straight on. The names are the export's own (same plan, same options)."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return
+        try:
+            files = self._replace_targets(e)
+        except Exception:  # noqa: BLE001  the list is a courtesy: never a reason not to ask
+            log.exception("files to be replaced not listed")
+            files = None
+        if files == []:
+            self.exportReplace()
+            return
+        if files is None:
+            text = "Files with the same names as the new ones will be overwritten."
+        else:
+            shown = "\n".join("• " + f.name for f in files[:10])
+            more = f"\n…and {len(files) - 10} more" if len(files) > 10 else ""
+            text = (f"{_plural(len(files), 'file')} in {os.path.normpath(str(files[0].parent))} "
+                    f"{'is' if len(files) == 1 else 'are'} overwritten:\n{shown}{more}")
+        self.replaceAsked.emit(text)
+
+    def _replace_targets(self, e: BookEntry) -> list[Path]:
+        """The files a Replace export would write over, as export_book names them."""
+        from splitplus.export.exporter import _plan_jobs   # read-only: the same names the export uses
+        out_dir, o = self._resolve_existing(e.plan.pdf_path, self.settings.export_options(), "replace")
+        book = naming.safe_name(o.book_name or Path(e.plan.pdf_path).stem, "Book")
+        book_dir = Path(out_dir) / book if o.book_subfolder else Path(out_dir)
+        jobs = _plan_jobs(copy.deepcopy(e.plan), o, book, book_dir)
+        return [p for p in (Path(j.folder) / f"{j.stem}.pdf" for j in jobs) if p.is_file()]
 
     @Slot()
     def cancelExport(self) -> None:

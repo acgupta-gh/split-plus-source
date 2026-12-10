@@ -47,7 +47,7 @@ ApplicationWindow {
     function shown(loader) { return loader.item !== null && loader.item.visible }
     readonly property bool dialogOpen: shown(folderScanLoader) || confirmDialog.visible || resultDialog.visible
                                        || errorDialog.visible || closeDialog.visible || splitDialog.visible
-                                       || unexportedDialog.visible
+                                       || unexportedDialog.visible || removeDialog.visible || replaceDialog.visible
                                        || sourceDialog.visible || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader)
     // the parts editor has its own keys (Ctrl+Z among them): the window's are off while it is open
@@ -453,7 +453,15 @@ ApplicationWindow {
         otherText: "Replace"
         rejectText: "Cancel"
         onAccepted: app.exportKeepBoth()
-        onOther: app.exportReplace()
+        onOther: app.askReplace()          // lists what it overwrites first (2.5 C5)
+    }
+    AskDialog {
+        id: replaceDialog
+        objectName: "replaceDialog"
+        title: "Replace these files?"
+        acceptText: "Replace"
+        rejectText: "Cancel"
+        onAccepted: app.exportReplace()
     }
     AskDialog {
         id: resultDialog
@@ -493,6 +501,16 @@ ApplicationWindow {
         acceptText: "Close"
         rejectText: "Cancel"
         onAccepted: { win.closeConfirmed = true; win.close() }
+    }
+    // Remove a book with edits not exported yet: asked first (2.5 A1). Esc = Keep it.
+    AskDialog {
+        id: removeDialog
+        objectName: "removeDialog"
+        property int uid: -1
+        title: "Remove this book?"
+        acceptText: "Remove"
+        rejectText: "Keep it"
+        onAccepted: app.confirmRemoveBook(uid)
     }
     AskDialog {
         id: splitDialog
@@ -649,6 +667,8 @@ ApplicationWindow {
             resultDialog.open()
         }
         function onAskExisting(text) { existingDialog.text = text; existingDialog.open() }
+        function onReplaceAsked(text) { replaceDialog.text = text; replaceDialog.open() }
+        function onRemoveAsked(uid, text) { removeDialog.uid = uid; removeDialog.text = text; removeDialog.open() }
         function onExportFinished(text, ok) {
             if (ok && app.openAfterExport) { win.showToast(text); return }   // the folder opened itself
             resultDialog.title = ok ? "Export finished" : "Export did not finish"
