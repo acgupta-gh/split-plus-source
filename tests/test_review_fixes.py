@@ -99,6 +99,8 @@ def test_the_export_refuses_a_part_line_on_print(make_backend, tmp_path):  # noq
     # line keeps its place, which on the sideways page is print
     e.plan.fixes.append(PageFix(2, FixKind.ROTATE, 90, TURNED_BY_YOU, True))
     b._refresh_plan()
+    # (11 Dec: the turned page's guesses are read again first; Export asks while that runs)
+    assert wait_until(lambda: not e.turns_checking)
     finished = []
     b.exportFinished.connect(lambda text, ok: finished.append((text, ok)))
     b.requestExport()

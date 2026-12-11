@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -262,14 +263,37 @@ def prune(releases_dir: Path, installed: str | None, feed_versions: set[str], *,
     if not state.exists() and not yes_first_prune:
         raise ReleaseError("this would be the FIRST cleanup: check the list above, then run again "
                            "with --yes-first-prune. Nothing deleted.")
+    # Remember his yes BEFORE deleting: a removal that fails half-way must not
+    # make the next release ask for --yes-first-prune again (it did, 2.4-2.7).
+    if not state.exists():
+        write_json(state, {"first_prune_done": time.strftime("%Y-%m-%d %H:%M:%S")})
+    left = []
     for p in delete:
-        if p.is_dir():
-            shutil.rmtree(p)
-        else:
-            p.unlink()
-    write_json(state, {"first_prune_done": time.strftime("%Y-%m-%d %H:%M:%S"),
-                       "last_removed": [p.name for p in delete]})
+        try:
+            _remove(p)
+        except OSError as e:
+            left.append(f"{p} ({e})")
+    write_json(state, {**json.loads(state.read_text(encoding="utf-8")), "last_removed": [p.name for p in delete if not p.exists()]})
+    if left:
+        raise ReleaseError("could not remove: " + "; ".join(left))
     return delete
+
+
+def _writable(func, path, _exc):
+    """rmtree's error hook: OneDrive leaves files and folders READ-ONLY
+    (WinError 5, seen on every release 2.4-2.7); clear the flag and retry once."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir():
+        os.chmod(p, stat.S_IWRITE)          # rmtree's hook does not cover the top folder's own flag
+        shutil.rmtree(p, onexc=_writable)
+    else:
+        if not os.access(p, os.W_OK):
+            os.chmod(p, stat.S_IWRITE)
+        p.unlink()
 
 
 # ---------------------------------------------------------------- publish (gh CLI)

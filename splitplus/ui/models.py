@@ -49,6 +49,7 @@ from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CH
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane
+from splitplus.ui import turnedparts
 from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
 
 log = get_logger(__name__)
@@ -246,6 +247,8 @@ class Backend(QObject):
         self._intake = Lane("intake")
         self._analyse_lane = Lane("analyse")
         self._quality_lane = Lane("quality")
+        # turned pages read again for their parts: not behind the page checks (minutes on a scan)
+        self._turn_lane = Lane("turned-parts")
         self._export_lane = Lane("export")
         # export state (one export at a time, any book)
         self._export_uid = 0
@@ -427,6 +430,7 @@ class Backend(QObject):
         e = self._entry()
         sections, needs, fixes, rescan = [], [], [], []
         if e and e.has_plan:
+            self._check_turned_parts(e)    # a page turned since its parts were looked for
             plan = e.plan
             has_parts = any(getattr(x, "part", "") for x in plan.sections)
             last_part = ""
@@ -1477,6 +1481,7 @@ class Backend(QObject):
         e.quality_running, e.quality_done, e.quality_progress = False, False, 0.0
         e.page_doubts = []
         e.report, e.parts_running, e.parts_done = None, False, False
+        e.guess_turns, e.turns_checking = {}, False
         e.exported_to = ""
         others = [x.plan.pdf_path for x in self._entries if x is not e] if e.check_duplicates else None
         lib = self.library() if e.check_duplicates else None
@@ -1687,9 +1692,11 @@ class Backend(QObject):
             return
         log.info("sub-sections found", extra={"book": work.pdf_path, "seconds": round(time.perf_counter() - t0, 2),
                                               "parts": sum(len(s.subsections) for s in found.sections)})
-        self._post(lambda: self._parts_done(e, gen, found, shape, ""))
+        turns = turnedparts.turns_of(work)      # what each page was read under (a later turn: read again)
+        self._post(lambda: self._parts_done(e, gen, found, shape, "", turns))
 
-    def _parts_done(self, e: BookEntry, gen: int, found: BookPlan | None, shape: list | None, msg: str) -> None:
+    def _parts_done(self, e: BookEntry, gen: int, found: BookPlan | None, shape: list | None, msg: str,
+                    turns: dict | None = None) -> None:
         if not self._alive(e, gen):
             return
         if found is None or getattr(found, "cancelled", False):
@@ -1705,8 +1712,69 @@ class Backend(QObject):
         _keep_hand_parts(e.plan.sections, found.sections)
         e.plan.sections = found.sections
         e.parts_running, e.parts_done = False, True
+        e.guess_turns = dict(turns or {})
+        self._check_turned_parts(e)        # a page turned while the search ran
         self._refresh_plan()
         self.selectedSectionChanged.emit()
+
+    # ---- the guesses on pages turned after the part search read them (11 Dec 2026) ----
+    def _check_turned_parts(self, e: BookEntry) -> None:
+        """A page whose turn changed since its parts were looked for (his turn, its Undo, the
+        page checks' turn, Fixed for you's undo) is read again on its own lane; its guesses
+        are then replaced (turnedparts). Called after every plan change: cheap when nothing
+        was turned."""
+        if not e.has_plan or not e.parts_done or e.parts_running or e.turns_checking or self._shut:
+            return
+        pages = turnedparts.stale_pages(e.plan, e.guess_turns)
+        if not pages:
+            return
+        e.turns_checking = True
+        gen, path, shape = e.generation, e.plan.pdf_path, _plan_shape(e.plan)
+        turns = {p: turnedparts.turns_of(e.plan).get(p, 0) for p in pages}
+        cancel = e.quality_cancel
+
+        def job() -> None:
+            try:
+                got, failed = turnedparts.read_pages(path, pages, turns, cancel.is_set)
+            except Exception:  # noqa: BLE001  the file went away: nothing is changed
+                log.exception("turned pages not read again", extra={"book": path})
+                got, failed = {}, set(pages)
+            self._post(lambda: self._turned_parts_done(e, gen, shape, turns, got, failed))
+        self._turn_lane.submit(job)
+
+    def _turned_parts_done(self, e: BookEntry, gen: int, shape: list, turns: dict, got: dict, failed: set) -> None:
+        if not self._alive(e, gen):
+            return
+        e.turns_checking = False
+        if e.quality_cancel.is_set():
+            return
+        now = turnedparts.turns_of(e.plan)
+        # pages turned again meanwhile, or chapters moved meanwhile: those are read again
+        same = {p for p, d in turns.items() if now.get(p, 0) == d}
+        if _plan_shape(e.plan) != shape or e.parts_running:
+            same = set()
+        changed = turnedparts.merge(e.plan, {p: pl for p, pl in got.items() if p in same}, failed & same)
+        for p in same:
+            if turns[p]:
+                e.guess_turns[p] = turns[p]
+            else:
+                e.guess_turns.pop(p, None)
+        if changed:
+            self.partsVm.guesses_changed(e.uid)
+            if self._entry() is e:
+                gone = sorted(failed & same)
+                pp = ", ".join(map(str, changed))
+                text = (f"Page {pp} was turned, so its part headings were looked for again: "
+                        if len(changed) == 1 else
+                        f"Pages {pp} were turned, so their part headings were looked for again: ")
+                text += "the guessed part lines there now fit the page as it is."
+                if gone:
+                    text += (f" Page {', '.join(map(str, gone))} could not be read again; "
+                             "its guessed part lines were taken off.")
+                self.message.emit(text)
+        self._refresh_plan()               # (also starts the next look, if pages are still waiting)
+        if changed:
+            self.selectedSectionChanged.emit()
 
     def _quality_job(self, e: BookEntry, gen: int) -> None:
         cancel = e.quality_cancel
@@ -1760,6 +1828,7 @@ class Backend(QObject):
                     self._answered_by_his_turn(e, d)
             e.report = report
             e.quality_done = True
+            self._check_turned_parts(e)    # pages the checks turned after the part search read them
             if e.join is None:
                 self._suggest_joins()      # its printed page numbers may carry on from another book
         if msg:
@@ -2689,6 +2758,9 @@ class Backend(QObject):
             parts.append(_plural(n_parts, "part inside a chapter") + (" still needs you" if n_parts == 1 else " still need you"))
         if n_pages:
             parts.append(_plural(n_pages, "page") + (" still needs you" if n_pages == 1 else " still need you"))
+        if e.turns_checking and not e.parts_running and not e.whole_file:
+            parts.append("the parts on pages just turned are still being looked for again, so their "
+                         "part-page cuts may be in the wrong place")
         if e.parts_running and not e.whole_file:
             parts.append("the parts inside the chapters are still being found, so part-page cuts "
                          "and part files would be left out")
@@ -2786,7 +2858,8 @@ class Backend(QObject):
         """Nothing left for him to decide, nothing still running, nothing blocking. Starts
         learned from OTHER books (a publisher rule) are not his own choice for this book:
         such a book waits until he has had it in front of him once."""
-        return (e.has_plan and not e.running and not e.parts_running and not e.section_doubts()
+        return (e.has_plan and not e.running and not e.parts_running and not e.turns_checking
+                and not e.section_doubts()
                 and not e.page_doubts and not e.part_doubts() and not e.plan.suggestions
                 and not self._learned_unseen(e) and not self._export_blocker(e))
 
@@ -3419,7 +3492,7 @@ class Backend(QObject):
         self.joinVm.shutdown()
         self.joinSetsVm.shutdown()
         self.partsVm.shutdown()
-        for lane in (self._intake, self._analyse_lane, self._quality_lane, self._export_lane):
+        for lane in (self._intake, self._analyse_lane, self._quality_lane, self._turn_lane, self._export_lane):
             lane.stop()
         if self._export_uid:
             self._export_lane.join(20)

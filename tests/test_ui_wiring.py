@@ -1229,6 +1229,8 @@ def test_his_part_lines_and_turns_come_back_with_the_book(make_backend, tmp_path
     turned = e.plan.sections[2].start_page + 1
     b.selectPage(turned)
     b.turnPage(270)                                   # he turns a page left
+    # (11 Dec: the turned page's guesses are read again first; Export asks while that runs)
+    assert wait_until(lambda: not e.turns_checking)
     _export(b)
 
     b.reanalyse()

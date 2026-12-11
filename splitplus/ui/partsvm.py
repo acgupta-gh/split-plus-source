@@ -224,6 +224,18 @@ class PartsEditor(QObject):
     def openSelected(self) -> None:
         self.openFor(self._b._sel)
 
+    def guesses_changed(self, uid: int) -> None:
+        """The guesses on a turned page were found again (Backend._turned_parts_done): the
+        rows carry each line's place in the list, so they are built again; a picked guess
+        that is gone is no longer picked."""
+        s = self._section
+        if not self._open or s is None or uid != self._uid:
+            return
+        if self._sel is not None and not any(self._sel is x for x in s.subsections):
+            self._sel = None
+        self._rebuild()
+        self.changed.emit()
+
     @Slot()
     def close(self) -> None:
         if self._open:

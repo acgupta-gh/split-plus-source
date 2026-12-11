@@ -37,6 +37,10 @@ class BookEntry:
     report: object = None          # the page checks' QualityReport (rescan list, printed page numbers)
     parts_running: bool = False    # the sub-sections are being looked for
     parts_done: bool = False
+    # page -> the turn (degrees, 0 left out) its parts were looked for under; a page turned
+    # since (by him or the page checks) is read again and its guesses replaced (turnedparts)
+    guess_turns: dict = field(default_factory=dict)
+    turns_checking: bool = False   # turned pages are being read again for their parts
     uid: int = field(default_factory=lambda: next(_ids))
     analyse_cancel: threading.Event = field(default_factory=threading.Event)
     quality_cancel: threading.Event = field(default_factory=threading.Event)

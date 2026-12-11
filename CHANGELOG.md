@@ -4,6 +4,14 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.7.1] - 2026-12-11
+
+- **Part lines follow a turned page.** When a page is turned (by you, by
+  Undo, or by the page checks), the guessed part lines on it are measured
+  again on the page as it will be saved, so a part file no longer starts at
+  a line found on the sideways page.
+- Checks: quick (screens only; chapter finding and export unchanged since 2.7.0)
+
 ## [2.7.0] - 2026-12-11
 
 - **A chapter keeps its own opener.** In books where a "Unit 2" line and a
