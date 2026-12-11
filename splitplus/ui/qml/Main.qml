@@ -50,7 +50,7 @@ ApplicationWindow {
                                        || unexportedDialog.visible || removeDialog.visible || replaceDialog.visible
                                        || reanalyseDialog.visible || welcomeDialog.visible
                                        || shown(shortcutsLoader) || aboutDialog.visible
-                                       || chaptersResultDialog.visible || shown(joinLoader)
+                                       || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
     // the parts editor has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
@@ -63,6 +63,7 @@ ApplicationWindow {
     function addBooks() { fileDialog.open() }
     function addFolder() { addFolderDialog.open() }
     function joinParts() { joinFileDialog.open() }
+    function joinSets() { joinSetsFolderDialog.open() }
     function splitChapterFile(folder) {
         chapterFileDialog.currentFolder = (folder && folder.toString() !== "") ? folder : app.lastAddFolder
         chapterFileDialog.open()
@@ -226,6 +227,7 @@ ApplicationWindow {
                 onAddBooks: win.addBooks()
                 onAddFolder: win.addFolder()
                 onJoinParts: win.joinParts()
+        onJoinSets: win.joinSets()
                 onSplitChapterFile: win.splitChapterFile("")
                 view: win.view
                 onTurnPages: function(degrees) { win.turn(degrees) }
@@ -408,10 +410,10 @@ ApplicationWindow {
     Lazy { id: folderScanLoader; sourceComponent: Component { FolderScanDialog {} } }
     FileDialog {
         id: joinFileDialog
-        title: "Pick the parts of one book"
+        title: "Pick the PDF files to join"
         currentFolder: app.lastAddFolder
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["PDF parts (*.pdf)"]
+        nameFilters: ["PDF files (*.pdf)"]
         onAccepted: app.joinParts.open(selectedFiles)
     }
     FileDialog {
@@ -422,6 +424,19 @@ ApplicationWindow {
         onAccepted: app.addChapterFiles(selectedFiles)
     }
     Lazy { id: joinLoader; sourceComponent: Component { JoinDialog {} } }
+    FolderDialog {
+        id: joinSetsFolderDialog
+        title: "A folder holding sets of files to join (_P1, _P2...)"
+        currentFolder: app.lastAddFolder
+        onAccepted: app.joinSets.openFolder(selectedFolder)
+    }
+    Lazy { id: joinSetsLoader; sourceComponent: Component { JoinSetsDialog {} } }
+    Connections {
+        target: app.joinSets
+        function onReady() {
+            if (joinSetsLoader.item === null) { const d = win.need(joinSetsLoader); if (!d.visible) d.open() }
+        }
+    }
     Connections {   // the dialog opens itself on ready(); if it was not built yet, build and open it
         target: app.joinParts
         function onReady() {
@@ -634,7 +649,7 @@ ApplicationWindow {
                     ["Ctrl+Up / Down", "Previous / next chapter"],
                     ["Ctrl+Left / Right", "Start a page earlier / later"],
                     ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
-                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join parts of a book"], ["Ctrl+Shift+P", "Split a chapter file into parts"],
+                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join PDF files into one"], ["Ctrl+Shift+P", "Split a chapter file into parts"],
                     ["Ctrl+R", "Turn the page (or the picked pages) right"], ["Ctrl+Shift+R", "Turn left"],
                     ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],

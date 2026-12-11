@@ -25,6 +25,7 @@ Rectangle {
     signal addBooks()
     signal addFolder()
     signal joinParts()
+    signal joinSets()
     signal splitChapterFile()
     signal chooseOutputFolder()
     signal splitAsk()
@@ -293,14 +294,28 @@ Rectangle {
                         hint: "Every PDF in a folder and its subfolders, with duplicates marked before you choose."
                         onClicked: ribbon.addFolder()
                     }
-                    RibbonButton {
-                        objectName: "ribbonJoinParts"
-                        large: true; glyph: ""; text: "Join parts"
-                        keyTip: "J"; shortcut: "Ctrl+Shift+J"
-                        hint: "A book scanned in several files: pick its parts, Split+ joins them into one book, "
-                              + "then finds its chapters (or just saves the one PDF). Your part files are not changed."
-                        enabled: !app.joinParts.working
-                        onClicked: ribbon.joinParts()
+                    ColumnLayout {       // 2.7: Join only is a tool of its own, one set or many
+                        spacing: 1
+                        RibbonButton {
+                            objectName: "ribbonJoinParts"
+                            glyph: ""; text: "Join PDFs"; compact: ribbon.compact
+                            keyTip: "J"; shortcut: "Ctrl+Shift+J"
+                            hint: "Pick PDF files (a book scanned in parts, or any PDFs): Split+ joins them into one, "
+                                  + "then finds its chapters, or just saves the one PDF where you choose. "
+                                  + "Your files are not changed."
+                            enabled: !app.joinParts.working && !app.joinSets.working
+                            onClicked: ribbon.joinParts()
+                        }
+                        RibbonButton {
+                            objectName: "ribbonJoinSets"
+                            glyph: ""; text: "Join sets in a folder"; compact: ribbon.compact
+                            keyTip: "G"
+                            hint: "Every set of files named _P1, _P2 (or Part 1, Vol 1) in a folder, joined in one run: "
+                                  + "you tick the sets and name each joined PDF. Nothing is split and nothing is "
+                                  + "written over."
+                            enabled: !app.joinParts.working && !app.joinSets.working
+                            onClicked: ribbon.joinSets()
+                        }
                     }
                     RibbonButton {
                         objectName: "ribbonChapterFile"

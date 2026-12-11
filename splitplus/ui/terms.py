@@ -15,7 +15,8 @@ TERMS: dict[str, str] = {
               "worth scanning again.",
     "front": "Front matter: the pages before the first chapter (cover, contents). They are not "
              "written unless you tick Front matter too on the Files tab.",
-    "join": "Join parts: one book scanned in several PDF files is joined into one book first.",
+    "join": "Join PDFs: several PDF files (a book scanned in parts, or any PDFs) made into one. "
+            "Join sets in a folder does every _P1, _P2 set there in one run.",
     "chapterFile": "Chapter file: a chapter PDF Split+ made before, opened again to cut it into "
                    "parts (theory, MCQs, exercises…).",
     "reanalyse": "Re-analyse: find this book's chapters again from the start. "

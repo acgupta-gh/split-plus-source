@@ -4,6 +4,20 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.7.0] - 2026-12-11
+
+- **A chapter keeps its own opener.** In books where a "Unit 2" line and a
+  big chapter number sit above the chapter title, they now go into that
+  chapter's file, not the end of the chapter before.
+- **Join only is a tool of its own.** Choose the joined file's name and
+  folder; it never overwrites a file. Right-click a file to move it up or
+  down or take it out.
+- **Join sets in a folder** (Home tab): finds every set of parts in a folder
+  by their names and joins each into one PDF, one after another; a set that
+  is already joined comes unticked. "Leave out a page scanned twice" is on.
+- Plainer words when joining ("files", not "parts of one book").
+- Checks: full (prodcheck prodcheck_20261211_152757.json)
+
 ## [2.6.0] - 2026-12-10
 
 - **Welcome card** on a first install: what Split+ does in three steps and

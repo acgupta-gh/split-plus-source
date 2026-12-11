@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -181,6 +182,61 @@ def _cut_above(pl: PageLines, ln: Line) -> float:
 
 TOP_CUT = 0.2    # a doubtful part-page start above this is a whole-page start
 
+# An opener's own lines above its title: "Unit 2", "Chapter", "Lesson III", and a big
+# chapter number ("3", "IV", "07"); OCR reads a big 1 as l or |.
+_LABEL = r"(unit|chapter|lesson|module|theme|block)"
+_NUM = r"([0-9]{1,3}|[ivxlc]{1,6}|[a-z])"
+_LABEL_ALONE = re.compile(rf"^{_LABEL}(\s*[-:.#]?\s*{_NUM})?\s*[.:]?$", re.I)
+_LABEL_LEAD = re.compile(rf"^{_LABEL}\s*[-:.#]?\s*{_NUM}\b", re.I)
+_BARE_NUMBER = re.compile(r"^(no\.?\s*)?([0-9]{1,3}|[ivxlc]{1,6}|[l|])\s*[.:]?$", re.I)
+OPENER_GAP = 0.12   # a line further than this above the opener's next line is not part of it
+OPENER_MARK_W = 0.1  # widest unread big mark taken as a chapter number (a 2-digit "12" is ~0.07)
+
+
+def _opener_furniture(ln: Line) -> bool:
+    """A unit / chapter label, or a big chapter number on a line of its own.
+
+    A label with more words after it ("UNIT 2 THE CELL") counts only when it looks
+    like a heading, so a sentence such as "Unit cell is the smallest..." never does."""
+    t = (ln.text or "").strip()
+    if not t:
+        # Windows OCR often reads nothing in a lone big digit: a big, narrow mark
+        # on a line of its own is taken as the chapter number
+        return ln.big and ln.x1 - ln.x0 <= OPENER_MARK_W
+    if len(t) > 60:
+        return False
+    if _BARE_NUMBER.match(t):
+        return ln.featured      # a centred or big number, not a stray answer "4."
+    if _LABEL_ALONE.match(t):
+        return True
+    return ln.featured and bool(_LABEL_LEAD.match(t))
+
+
+def _opener_top(pl: PageLines, ln: Line) -> Line:
+    """The first line of the opener whose title is `ln`.
+
+    Outsider audit #1 (10 Dec 2026): a "Unit 2" line and a big "3" above the title
+    belong to the chapter; cutting just above the title left them at the foot of
+    the chapter before. Climbs up from the title over unit / chapter labels and big
+    numbers (and at most two heading-like lines between them, such as the unit's
+    name), and stops at the first ordinary line, an unread line or a wide gap.
+    """
+    above = sorted((a for a in pl.lines if a is not ln and a.y0 < ln.y0 - 1e-6 and a.y0 >= HEADER_ZONE),
+                   key=lambda a: a.y0, reverse=True)
+    top, low, pending = ln, ln, 0
+    for a in above:
+        if a.y1 - a.y0 <= 0.004:
+            continue            # a thin rule: neither stops the climb nor joins it
+        if low.y0 - a.y1 > OPENER_GAP:
+            break
+        if _opener_furniture(a):
+            top, low, pending = a, a, 0
+        elif a.featured and pending < 2:
+            low, pending = a, pending + 1
+        else:
+            break
+    return top
+
 
 def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
     order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
@@ -201,10 +257,11 @@ def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
         if best is None:
             continue
         sc, ln = best
-        body_above = [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004]
+        top = _opener_top(pl, ln)
+        body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
         if len(body_above) < 2:
             continue   # nothing of the previous section on this page
-        cut = _cut_above(pl, ln)
+        cut = _cut_above(pl, top)
         if not 0.05 < cut < 0.95:
             continue
         doubt = sc < 0.95 or len(body_above) < 3

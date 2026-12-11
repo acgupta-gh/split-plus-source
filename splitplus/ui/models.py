@@ -39,6 +39,7 @@ from splitplus.models import (BookMode, BookPlan, Certainty, FixKind, PageFix, S
 from splitplus.ui.analysis import Analyzer, get_analyzer
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.chaptersvm import ChapterFolders
+from splitplus.ui.joinsetsvm import JoinSets
 from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
 from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
 from splitplus.ui.listmodel import DictListModel
@@ -279,6 +280,7 @@ class Backend(QObject):
         # "By chapter"; chapter_maps_path None = %LOCALAPPDATA%\SplitPlus\chapter_maps.json (demo saves none)
         self.chaptersVm = ChapterFolders(self, chapter_maps_path, demo=demo)
         self.joinVm = JoinParts(self)
+        self.joinSetsVm = JoinSets(self)      # 2.7: several sets joined in one run
         self.partsVm = PartsEditor(self)      # 2.4: a chapter cut into parts by hand
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
@@ -302,6 +304,7 @@ class Backend(QObject):
     history = Property(QObject, lambda s: s.historyVm, constant=True)
     byChapter = Property(QObject, lambda s: s.chaptersVm, constant=True)
     joinParts = Property(QObject, lambda s: s.joinVm, constant=True)
+    joinSets = Property(QObject, lambda s: s.joinSetsVm, constant=True)
     partsEditor = Property(QObject, lambda s: s.partsVm, constant=True)
 
     def library(self) -> Library | None:
@@ -335,7 +338,8 @@ class Backend(QObject):
 
     def is_busy(self) -> bool:
         """Any analysis, page check, export or chapter copy/join running or waiting (the updater asks this)."""
-        return (bool(self._export_uid) or self.chaptersVm.busy or self.joinVm.busy or self._saving_joined
+        return (bool(self._export_uid) or self.chaptersVm.busy or self.joinVm.busy or self.joinSetsVm.busy
+                or self._saving_joined
                 or any(e.running for e in list(self._entries)))
 
     def _book_row(self, e: BookEntry) -> dict[str, Any]:
@@ -748,8 +752,12 @@ class Backend(QObject):
         return self._joined_dir
 
     def joined_in_use(self) -> list[str]:
-        """Working copies of joined books still in the list (never deleted while listed)."""
-        return [e.plan.pdf_path for e in self._entries if e.join is not None]
+        """Working copies of joined books still in the list (never deleted while listed), and the
+        one a "Join sets" run is writing now."""
+        keep = [e.plan.pdf_path for e in self._entries if e.join is not None]
+        if self.joinSetsVm.working_path:
+            keep.append(self.joinSetsVm.working_path)
+        return keep
 
     def _clear_joined(self, base: Path, keep: list[str], queued: float | None = None) -> None:
         try:
@@ -3409,6 +3417,7 @@ class Backend(QObject):
         self.folderScanVm.shutdown()
         self.chaptersVm.shutdown()
         self.joinVm.shutdown()
+        self.joinSetsVm.shutdown()
         self.partsVm.shutdown()
         for lane in (self._intake, self._analyse_lane, self._quality_lane, self._export_lane):
             lane.stop()

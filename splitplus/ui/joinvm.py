@@ -1,4 +1,4 @@
-"""View-model for "Join parts": a book scanned in several files, made one book.
+"""View-model for "Join PDFs" (was "Join parts"): several PDF files made one.
 
 He picks the part files (or accepts a suggestion: files named ..._P1, ..._P2, or
 whose printed page numbers carry on from one file to the next), sees them in
@@ -9,8 +9,12 @@ can reorder or take one out, then either
   folder (never next to his files) and the joined book replaces the parts in
   the list; it is then analysed, checked and exported like any book, with its
   files named without "_P1" and written beside the parts, or
-* "Join only": the joined PDF is saved beside the parts (a new name if one is
-  there already; nothing is overwritten) and nothing is split.
+* "Join only": the joined PDF is saved under the name he gives, in the folder he
+  picks (default: the joined name, beside the first file); a new name if one is
+  there already, nothing is overwritten, and nothing is split.
+
+The words say "files", not "parts of one book": Join only is also a plain
+"make these PDFs one" tool (2.7). Several sets at once: ui/joinsetsvm.py.
 
 The joining itself is splitplus.library.joinparts'; this runs it off the
 screen's thread and keeps his choices. His part files are only read.
@@ -23,7 +27,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from splitplus.library import joinparts
+from splitplus.library import joinparts, joinsets
 from splitplus.log import get_logger
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.workers import Lane
@@ -85,6 +89,8 @@ class JoinParts(QObject):
         self._text = ""
         self._cancel = threading.Event()
         self._gen = 0
+        self._save_name: str | None = None   # typed by him (None = the suggested name, which follows the order)
+        self._save_dir = ""              # "" = beside the first file
 
     # ------------------------------------------------------------ properties
     parts = Property(QObject, lambda s: s._parts_model, constant=True)
@@ -103,24 +109,43 @@ class JoinParts(QObject):
     problem = Property(str, lambda s: s._problem(), notify=changed)
     canJoin = Property(bool, lambda s: s._job == "" and s._problem() == "", notify=changed)
     totalText = Property(str, lambda s: s._total_text(), notify=changed)
+    saveName = Property(str, lambda s: s._name(), notify=changed)
+    nameProblem = Property(str, lambda s: joinsets.clean_name(s._name())[1] if len(s._paths) >= 2 else "",
+                           notify=changed)
+    saveFolder = Property(str, lambda s: s._save_dir, notify=changed)
+    saveFolderText = Property(str, lambda s: s._folder_text(), notify=changed)
+    canSave = Property(bool, lambda s: s.canJoin and joinsets.clean_name(s._name())[1] == "", notify=changed)
+
+    def _name(self) -> str:
+        if self._save_name is not None:
+            return self._save_name
+        return joinparts.joined_name(self._paths) if len(self._paths) >= 2 else ""
+
+    def _dest(self) -> str:
+        return self._save_dir or (str(Path(self._paths[0]).parent) if self._paths else "")
+
+    def _folder_text(self) -> str:
+        if not self._paths:
+            return ""
+        return self._save_dir if self._save_dir else f"Beside the first file ({Path(self._paths[0]).parent})"
 
     def _names(self) -> list[str]:
         return [Path(p).name for p in self._paths]
 
     def _seam_text(self) -> str:
         if self._job == "checking":
-            return "Checking where the parts meet…"
+            return "Checking where the files meet…"
         if len(self._paths) < 2 or self._problem():
             return ""
         if self._seam_failed:
-            return "Where the parts meet could not be checked. Look at the first page of each part after joining."
+            return "Where the files meet could not be checked. Look at the first page of each file after joining."
         if not self._repeats:
-            return "Where the parts meet: no page is repeated."
-        return "\n".join(r.text(self._names()) for r in self._repeats)
+            return "Where the files meet: no page is repeated."
+        return "\n".join(joinsets.repeat_words(r) for r in self._repeats)
 
     def _problem(self) -> str:
         if len(self._paths) < 2:
-            return "Pick at least two parts of one book."
+            return "Pick at least two PDF files to join."
         bad = [f"'{Path(p).name}': {self._unreadable[p]}" for p in self._paths if p in self._unreadable]
         if bad:
             return "Cannot be joined: " + "; ".join(bad) + ". Take it out of the list."
@@ -150,14 +175,14 @@ class JoinParts(QObject):
     # ------------------------------------------------------------ opening
     @Slot("QVariantList")
     def open(self, urls: list) -> None:
-        """From the "Join parts" file picker: order the files and check their joins."""
+        """From the "Join PDFs" file picker: order the files and check their joins."""
         paths = [_to_path(u) for u in urls]
         self.open_paths([p for p in paths if p.lower().endswith(".pdf")])
 
     def open_paths(self, paths: list[str], keep_order: bool = False) -> None:
         """keep_order: the caller already knows the order (a suggestion found from the
         printed page numbers): do not re-sort by file name."""
-        if self._job in ("joining", "saving"):
+        if self._job in ("joining", "saving") or self._b.joinSetsVm.busy:
             self._b.message.emit("A join is still being written. Wait for it to finish first.")
             return
         seen, uniq = set(), []
@@ -167,10 +192,11 @@ class JoinParts(QObject):
                 seen.add(k)
                 uniq.append(str(Path(p)))
         if len(uniq) < 2:
-            self._b.message.emit("Pick at least two PDF files: the parts of one book.")
+            self._b.message.emit("Pick at least two PDF files to join.")
             return
         self._paths = uniq if keep_order else joinparts.order_parts(uniq)
         self._drop = True
+        self._save_name, self._save_dir = None, ""   # each opening starts from the suggestion
         self._check()
         self.ready.emit()
 
@@ -192,6 +218,24 @@ class JoinParts(QObject):
     @Slot(bool)
     def setDropRepeats(self, on: bool) -> None:
         self._drop = bool(on)
+        self.changed.emit()
+
+    @Slot(str)
+    def setSaveName(self, name: str) -> None:
+        """The name box: kept as typed (an empty box is refused when saving, never guessed)."""
+        self._save_name = str(name or "")
+        self.changed.emit()
+
+    @Slot("QVariant")
+    def setSaveFolder(self, url) -> None:
+        path = _to_path(url)
+        if path:
+            self._save_dir = str(Path(path))
+            self.changed.emit()
+
+    @Slot()
+    def saveBeside(self) -> None:
+        self._save_dir = ""
         self.changed.emit()
 
     @Slot()
@@ -273,6 +317,14 @@ class JoinParts(QObject):
             if self._problem():
                 self._b.message.emit(self._problem())
             return
+        if self._b.joinSetsVm.busy:     # both use Split+'s working folder: one join at a time
+            self._b.message.emit("Several sets are being joined. Wait for them to finish first.")
+            return
+        name, bad = joinsets.clean_name(self._name())
+        if not split and bad:
+            self._b.message.emit(bad)
+            return
+        dest = self._dest()
         paths, drop = list(self._paths), self._drop_list()
         base = self._b.joined_dir()
         keep = self._b.joined_in_use()       # read here, on the screen's thread
@@ -298,25 +350,27 @@ class JoinParts(QObject):
                     raise joinparts.JoinError("Stopped")
                 saved = ""
                 if not split:
-                    self._b._post(lambda: self._set_stage("saving", "Saving beside the parts"))
-                    saved = str(joinparts.save_joined(jb.path, Path(paths[0]).parent))
+                    self._b._post(lambda: self._set_stage("saving", "Saving the joined PDF"))
+                    saved = str(joinparts.save_joined(jb.path, dest, name=name))
                     try:   # the working copy is not needed once it is saved
                         joinparts.clear_cache(base=base, keep=keep)
                     except Exception:  # noqa: BLE001
                         log.exception("joined working copy not removed")
             except Exception as ex:  # noqa: BLE001  JoinError says why in plain words
                 if cancel.is_set():          # he pressed Stop: a normal outcome, not a fault
-                    self._b._post(lambda: self._finish("Join stopped. Nothing was saved; your parts are not touched."))
+                    self._b._post(lambda: self._finish("Join stopped. Nothing was saved; your files are not touched."))
                     return
                 if not isinstance(ex, joinparts.JoinError):
                     log.exception("join failed", extra={"parts": paths})
-                msg = str(ex) if isinstance(ex, joinparts.JoinError) else f"The parts could not be joined: {ex}"
+                msg = str(ex) if isinstance(ex, joinparts.JoinError) else f"The files could not be joined: {ex}"
                 self._b._post(lambda: self._finish(msg))
                 return
             if split:
                 self._b._post(lambda: self._joined(jb, paths))
             else:
-                self._b._post(lambda: self._finish(f"Joined book saved: {saved}", saved))
+                note = "" if Path(saved).name == f"{name}.pdf" else \
+                    f" ('{name}.pdf' was there already, so a new name was used)"
+                self._b._post(lambda: self._finish(f"Joined PDF saved: {saved}{note}", saved))
 
         self._lane.submit(job)
 
