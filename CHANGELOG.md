@@ -4,6 +4,21 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.9.0] - 2026-12-12
+
+- **Better chapters in a book Split+ has not seen.** The whole contents list
+  is now fitted to the book at once, so running headers are no longer taken
+  for chapters. A contents page whose hidden text is incomplete is read from
+  its picture.
+- **Chapter table** (Ctrl+T): type the page each chapter starts on. An amber
+  bar says when the chapters do not add up.
+- **One Review screen** goes through every chapter: number, name, parts and
+  the start page, with the page before shown beside it. Cancel puts the whole
+  book back as it was.
+- **Two export buttons:** "Export chapters" and "Export chapters + parts".
+- Fewer false "chapters do not add up" warnings.
+- Checks: full (tools.checks)
+
 ## [2.8.0] - 2026-12-12
 
 - **Three steps above the chapter list:** Check, Make, Export.

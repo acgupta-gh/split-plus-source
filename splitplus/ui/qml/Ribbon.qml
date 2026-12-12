@@ -518,9 +518,9 @@ Rectangle {
                         objectName: "ribbonReview"
                         large: true; glyph: "\uE8A7"; text: "Review"
                         keyTip: "V"; shortcut: "F9"
-                        hint: "One doubt at a time, the page large. Enter = right, Delete = not a start, ← → = a page earlier / later, ↑ ↓ = previous / next, Esc = close."
-                        enabled: app.needsCount > 0
-                        onClicked: app.startReview()
+                        hint: "Go through every chapter, its pages large: answer its questions (Enter = yes, Delete = no), put its start (← →) or name right, click where its parts begin. Esc = done."
+                        enabled: app.hasPlan
+                        onClicked: app.partsEditor.openSelected()
                     }
                     RibbonButton {
                         objectName: "ribbonNextDoubt"
@@ -538,7 +538,7 @@ Rectangle {
                         large: true; accent: true; glyph: ""
                         text: app.exportLabel
                         keyTip: "E"; shortcut: "Ctrl+E"
-                        hint: app.hasPlan ? "Writes " + app.planSummary + " to " + app.exportTarget : ""
+                        hint: !app.hasPlan ? "" : (app.partsChosen ? "Chapters and their parts" : "Writes " + app.planSummary) + ", to " + app.exportTarget + (app.canMakeParts ? ". The bar over the chapter list has a button for each way." : "")
                         enabled: app.exportEnabled
                         onClicked: app.requestExport()
                     }
@@ -621,6 +621,14 @@ Rectangle {
                         hint: "The start of this chapter is right: it leaves Needs you."
                         enabled: app.sectionIsCheck
                         onClicked: app.markLooksRight()
+                    }
+                    RibbonButton {
+                        objectName: "ribbonChapterTable"
+                        large: true; glyph: "\uE8FD"; text: "Chapter table"
+                        keyTip: "T"; shortcut: "Ctrl+T"
+                        hint: "All chapters in one table: type the page each one starts on."
+                        enabled: app.hasPlan && !app.isChapterFile
+                        onClicked: app.chapterTable.open()
                     }
                 }
                 RibbonGroup {
@@ -891,7 +899,7 @@ Rectangle {
                             text: "Parts as files"
                             keyTip: "R"
                             checked: app.subsectionFiles
-                            hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own. The same as step 2 of the bar over the chapter list."
+                            hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own. The same as the button Export chapters + parts."
                             onChangedByHim: function(on) { app.setSubsectionFiles(on) }
                         }
                         RibbonCheck {

@@ -14,7 +14,7 @@ ApplicationWindow {
     minimumWidth: 1100
     minimumHeight: 640
     visible: true
-    title: app.hasBook ? app.bookShort + "  —  Split+ by AC GUPTA" : "Split+ by AC GUPTA"
+    title: (app.isPreview ? "PREVIEW  —  " : "") + (app.hasBook ? app.bookShort + "  —  Split+ by AC GUPTA" : "Split+ by AC GUPTA")
     color: Theme.bg
     palette.window: Theme.bg
     palette.windowText: Theme.text
@@ -51,7 +51,8 @@ ApplicationWindow {
                                        || reanalyseDialog.visible || welcomeDialog.visible
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
-    // the parts editor has its own keys (Ctrl+Z among them): the window's are off while it is open
+                                       || app.chapterTable.isOpen
+    // Review has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
     function need(loader) { loader.want = true; return loader.item }
@@ -85,7 +86,7 @@ ApplicationWindow {
     // Turn from the ribbon or the keys: in All pages the picked pages, elsewhere the page in view
     function turn(deg) { 
         if (view === 6) app.turnPicked(deg)
-        else if ((app.reviewing || view === 1) && app.needKind === "page") app.reviewTurn(deg)   // from the turn shown
+        else if (view === 1 && app.needKind === "page") app.reviewTurn(deg)   // from the turn shown
         else app.turnPage(deg)
     }
     function askSplit() {
@@ -303,7 +304,7 @@ ApplicationWindow {
     Key { sequence: "Shift+F5"; onActivated: app.cancelAnalysis() }
     Key { sequence: "Ctrl+W"; onActivated: app.removeSelectedBook() }
     Key { sequence: "F8"; onActivated: win.nextToCheck() }
-    Key { sequence: "F9"; onActivated: app.startReview() }
+    Key { sequence: "F9"; onActivated: if (win.view === 1 && app.needsCount > 0) app.startReview(); else app.partsEditor.openSelected() }
     Key { sequence: "Ctrl+1"; onActivated: win.go(0) }
     Key { sequence: "Ctrl+2"; onActivated: win.go(1) }
     Key { sequence: "Ctrl+3"; onActivated: win.go(2) }
@@ -322,6 +323,7 @@ ApplicationWindow {
     Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
     Key { sequence: "Ctrl+Shift+P"; onActivated: win.splitChapterFile("") }
     Key { sequence: "Ctrl+P"; onActivated: app.partsEditor.openSelected() }
+    Key { sequence: "Ctrl+T"; onActivated: app.chapterTable.open() }
     Key { sequence: "Ctrl+Up"; onActivated: app.selectSectionOffset(-1) }
     Key { sequence: "Ctrl+Down"; onActivated: app.selectSectionOffset(1) }
     Key { sequence: "Alt+Up"; onActivated: app.selectEntryOffset(-1) }
@@ -435,6 +437,16 @@ ApplicationWindow {
         onAccepted: app.joinSets.openFolder(selectedFolder)
     }
     Lazy { id: joinSetsLoader; sourceComponent: Component { JoinSetsDialog {} } }
+    Lazy { id: chapterTableLoader; sourceComponent: Component { ChapterTableDialog {} } }
+    Connections {   // built the first time it opens; it opens and closes itself from then on
+        target: app.chapterTable
+        function onOpenChanged() {
+            if (app.chapterTable.isOpen && chapterTableLoader.item === null) {
+                const d = win.need(chapterTableLoader)
+                if (!d.visible) d.open()
+            }
+        }
+    }
     Connections {
         target: app.joinSets
         function onReady() {
@@ -452,17 +464,8 @@ ApplicationWindow {
         id: reviewLoader
         anchors.fill: parent
         z: 50
-        needed: want || app.reviewing
-        sourceComponent: Component { ReviewView {} }
-        onLoaded: if (app.reviewing) item.forceActiveFocus()
-    }
-
-    Lazy {
-        id: partsLoader
-        anchors.fill: parent
-        z: 50
         needed: want || app.partsEditor.isOpen
-        sourceComponent: Component { PartsEditor {} }
+        sourceComponent: Component { ReviewView {} }
         onLoaded: if (app.partsEditor.isOpen) item.forceActiveFocus()
     }
 
@@ -653,14 +656,14 @@ ApplicationWindow {
                     ["Ctrl+Up / Down", "Previous / next chapter"],
                     ["Ctrl+Left / Right", "Start a page earlier / later"],
                     ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
-                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join PDF files into one"], ["Ctrl+Shift+P", "Split a chapter file into parts"],
+                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join PDF files into one"], ["Ctrl+Shift+P", "Split a chapter file into parts"], ["Ctrl+T", "Chapter table: type the start pages"],
                     ["Ctrl+R", "Turn the page (or the picked pages) right"], ["Ctrl+Shift+R", "Turn left"],
                     ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
                     ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"],
                     ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
-                    ["F9", "Review: one doubt at a time (Enter, Delete, arrows, Esc)"],
-                    ["Ctrl+P", "Split the chapter into parts (1-9 name, Enter keeps, Delete removes)"],
+                    ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc)"],
+                    ["Ctrl+P", "Review at the chapter picked: split it into parts (1-9 name, Delete removes)"],
                     ["F1", "This list"]
                 ]
                 delegate: RowLayout {
@@ -700,7 +703,7 @@ ApplicationWindow {
         id: toast
         objectName: "toast"
         x: (parent.width - width) / 2 + (sidebar.width / 2)
-        y: app.reviewing ? 62 : parent.height - height - 28      // Review's answers are at the bottom
+        y: app.partsEditor.isOpen ? 62 : parent.height - height - 28      // Review's buttons are at the bottom
         width: Math.min(implicitWidth, parent.width - 80)
         padding: 14
         // NOT CloseOnEscape: Qt blocks every window shortcut while a popup that

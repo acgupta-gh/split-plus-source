@@ -3,17 +3,17 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // The way through a book, in one line over the chapter list: 1 Check (the questions that
-// wait for him), 2 Make (chapters, or chapters and their parts), 3 Export. It computes
-// nothing: every count is the one the left panel and the ribbon show, and "Make" IS the
-// Output tab's "Parts as files" (one setting, two places). Step 1 never blocks step 3:
-// Export itself asks when questions are still open.
+// wait for him, and Review: every chapter large), 2 Export (the chapters, or the chapters
+// and their parts: two buttons). It computes nothing: every count is the one the left panel
+// and the ribbon show. The blue button is the one Ctrl+E presses; which one is blue is the
+// Output tab's "Parts as files" (one setting, two places) or part lines he drew.
+// Step 1 never blocks step 2: Export itself asks when questions are still open.
 Rectangle {
     id: root
     objectName: "stepBar"
     signal go(int view)
     signal outputSettings()
 
-    readonly property string noun: app.modeLabel === "Chapters" ? "Chapters" : "Papers"
     readonly property bool asking: app.needsCount > 0
 
     implicitHeight: 62
@@ -74,38 +74,38 @@ Rectangle {
         color: Theme.faint
         Layout.alignment: Qt.AlignVCenter
     }
-    // one of the two answers of step 2
-    component Choice: AbstractButton {
-        id: choice
+    // one of the two export buttons: blue = the one Ctrl+E presses
+    component Go: AbstractButton {
+        id: go
         property bool on: false
         property string tip: ""
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
-        implicitHeight: 24
-        implicitWidth: choiceText.implicitWidth + 20
-        opacity: enabled ? 1 : 0.5
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: text
-        Accessible.checked: on
+        implicitHeight: 30
+        implicitWidth: goText.implicitWidth + 28
         background: Rectangle {
-            radius: 5
-            color: choice.on ? Theme.accent : choice.hovered && choice.enabled ? Theme.hover : "transparent"
+            radius: 6
+            color: !go.enabled ? Theme.press
+                   : go.on ? (go.down ? Theme.accentPress : go.hovered ? Theme.accentHover : Theme.accent)
+                   : (go.down ? Theme.press : go.hovered ? Theme.hover : Theme.card)
+            border.color: go.on || !go.enabled ? "transparent" : Theme.accent
         }
         contentItem: Text {
-            id: choiceText
-            text: choice.text
+            id: goText
+            text: go.text
             font.pixelSize: 13
-            font.weight: choice.on ? Font.DemiBold : Font.Normal
-            color: choice.on ? Theme.accentInk : Theme.text
+            font.weight: Font.DemiBold
+            color: !go.enabled ? Theme.faint : go.on ? Theme.accentInk : Theme.accent
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
-        ToolTip.visible: hovered && tip !== ""
+        HoverHandler { id: over }            // a greyed button still says why
+        ToolTip.visible: over.hovered && tip !== ""
         ToolTip.delay: 500
         ToolTip.text: tip
     }
 
-    // ---- the three steps
+    // ---- the two steps
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 14
@@ -199,63 +199,17 @@ Rectangle {
             }
         }
 
-        Item { Layout.fillWidth: true; Layout.maximumWidth: 60 }
-        Gap {}
-        Item { Layout.fillWidth: true; Layout.maximumWidth: 60 }
-
-        Mark { number: 2 }
-        ColumnLayout {
-            spacing: 2
+        ActionButton {
+            objectName: "stepReview"
+            implicitHeight: 30
             Layout.alignment: Qt.AlignVCenter
-            RowLayout {
-                spacing: 8
-                StepName { text: "Make" }
-                Rectangle {
-                    visible: !app.isChapterFile
-                    implicitWidth: choices.implicitWidth + 4
-                    implicitHeight: 28
-                    radius: 6
-                    color: Theme.sunken
-                    border.color: Theme.line
-                    Row {
-                        id: choices
-                        anchors.centerIn: parent
-                        spacing: 2
-                        Choice {
-                            objectName: "makeChapters"
-                            text: root.noun
-                            on: !app.subsectionFiles || !app.canMakeParts
-                            tip: app.canMakeParts ? "One PDF for each chapter.\nThe choice stays for every book until you change it."
-                                 : "Papers are saved whole. One file or two for a paper and its marking scheme: Output tab, Names."
-                            onClicked: if (app.subsectionFiles && app.canMakeParts) app.setSubsectionFiles(false)
-                        }
-                        Choice {
-                            objectName: "makeParts"
-                            visible: app.canMakeParts      // papers are saved whole: nothing to choose
-                            text: root.noun + " + parts"
-                            on: app.subsectionFiles && app.canMakeParts
-                            tip: "Each chapter's parts (theory, MCQs, exercises…) are saved as PDFs of their own too, "
-                                 + "in a folder named like the chapter. Parts Split+ is not sure of are added to the "
-                                 + "questions in step 1.\nThe same as \"Parts as files\" on the Output tab; it stays "
-                                 + "for every book until you change it."
-                            onClicked: if (!app.subsectionFiles) app.setSubsectionFiles(true)
-                        }
-                    }
-                }
-                ActionButton {
-                    objectName: "makeDrawParts"
-                    visible: app.isChapterFile
-                    implicitHeight: 28
-                    text: "Draw its parts…"
-                    onClicked: app.partsEditor.openFor(0)
-                }
-            }
-            Note {
-                objectName: "stepMakeNote"
-                Layout.maximumWidth: 300
-                text: app.makeText
-                tip: truncated ? text : ""
-            }
+            text: "Review chapters (F9)"
+            focusPolicy: Qt.NoFocus
+            ToolTip.visible: hovered
+            ToolTip.delay: 500
+            ToolTip.text: "Go through the chapters one by one, the pages large: answer the questions,\nput a start or a name right, and click where each part begins."
+            onClicked: app.partsEditor.openSelected()
+            visible: !app.isChapterFile
         }
 
         Item { Layout.fillWidth: true; Layout.maximumWidth: 60 }
@@ -263,31 +217,59 @@ Rectangle {
         Item { Layout.fillWidth: true; Layout.maximumWidth: 60 }
 
         Mark {
-            objectName: "step3Mark"
-            number: 3
+            objectName: "step2Mark"
+            number: 2
             done: app.bookExportDone
         }
         ColumnLayout {
             spacing: 2
             Layout.alignment: Qt.AlignVCenter
-            AccentButton {
-                objectName: "stepExport"
-                implicitHeight: 28
-                font.pixelSize: 13
-                text: app.exporting ? "Exporting " + Math.round(app.exportProgress * 100) + "%" : app.exportLabel
-                enabled: app.exportEnabled
-                focusPolicy: Qt.NoFocus
-                ToolTip.visible: hovered && enabled
-                ToolTip.delay: 500
-                ToolTip.text: "Writes " + app.planSummary + " to " + app.exportTarget + "  (Ctrl+E)"
-                onClicked: app.requestExport()
+            RowLayout {
+                spacing: 8
+                ActionButton {
+                    objectName: "makeDrawParts"
+                    visible: app.isChapterFile
+                    implicitHeight: 30
+                    text: "Draw its parts…"
+                    onClicked: app.partsEditor.openFor(0)
+                }
+                Label {
+                    visible: app.exporting
+                    text: "Exporting " + Math.round(app.exportProgress * 100) + "%"
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    color: Theme.accent
+                    Layout.preferredHeight: 30
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Go {
+                    objectName: "stepExport"
+                    visible: !app.exporting
+                    on: !app.partsChosen
+                    text: app.exportChaptersText
+                    enabled: app.exportEnabled
+                    tip: !enabled ? app.exportWhyNot
+                         : app.isChapterFile ? "Writes " + app.planSummary + " to " + app.exportTarget + "  (Ctrl+E)"
+                         : (app.canMakeParts ? "One PDF for each chapter, nothing else." : "Papers are saved whole. One file or two for a paper and its marking scheme: Output tab, Names.")
+                           + "\nTo " + app.exportTarget + (on ? "  (Ctrl+E)" : "")
+                    onClicked: app.exportAs(app.isChapterFile)
+                }
+                Go {
+                    objectName: "stepExportParts"
+                    visible: !app.exporting && app.canMakeParts      // papers are saved whole: nothing to choose
+                    on: app.partsChosen
+                    text: app.exportPartsText
+                    enabled: app.exportEnabled && app.canExportParts
+                    tip: app.exportPartsTip + (enabled ? "\nTo " + app.exportTarget + (on ? "  (Ctrl+E)" : "") : "")
+                    onClicked: app.exportAs(true)
+                }
             }
             Note {
                 objectName: "stepExportNote"
-                Layout.maximumWidth: 200
+                Layout.maximumWidth: 420
                 door: app.exportWhyNot === "" || app.exporting
                 text: app.exportWhyNot !== "" && !app.exporting ? app.exportWhyNot
-                      : (app.bookExportDone ? "Exported, " : "")
+                      : (app.exportedText !== "" ? app.exportedText + ", " : "")
                         + (app.outputFolder !== "" ? "to " + app.outputFolder : "to a folder beside the book")
                 tip: app.exportWhyNot !== "" && !app.exporting ? app.exportWhyNot
                      : "This book goes to: " + app.exportTarget + "\nClick for the folder, names and size (Output tab)"
@@ -313,29 +295,23 @@ Rectangle {
             enabled: root.asking
             onTriggered: root.go(1)
         }
-        MenuEntry { text: "Review one at a time"; keys: "F9"; enabled: root.asking; onTriggered: app.startReview() }
+        MenuEntry { objectName: "stepMenuReview"; text: "Review chapters"; keys: "F9"; onTriggered: app.partsEditor.openSelected() }
         MenuEntry { text: "What was checked and fixed"; keys: "Ctrl+3"; onTriggered: root.go(2) }
         MenuEntry { text: "Rescan list"; keys: "Ctrl+4"; enabled: app.rescanCount > 0; onTriggered: root.go(3) }
         MenuLine {}
         MenuEntry {
             objectName: "stepMenuChapters"
-            text: "Make " + root.noun.toLowerCase() + " only"
-            enabled: app.canMakeParts && app.subsectionFiles
-            onTriggered: app.setSubsectionFiles(false)
+            text: app.exportChaptersText
+            keys: app.partsChosen ? "" : "Ctrl+E"
+            enabled: app.exportEnabled
+            onTriggered: app.exportAs(app.isChapterFile)
         }
         MenuEntry {
             objectName: "stepMenuParts"
-            text: "Make " + root.noun.toLowerCase() + " and their parts"
-            enabled: app.canMakeParts && !app.subsectionFiles
-            onTriggered: app.setSubsectionFiles(true)
-        }
-        MenuLine {}
-        MenuEntry {
-            objectName: "stepMenuExport"
-            text: app.exportLabel
-            keys: "Ctrl+E"
-            enabled: app.exportEnabled
-            onTriggered: app.requestExport()
+            text: app.canMakeParts ? app.exportPartsText : "Export chapters + parts"
+            keys: app.partsChosen ? "Ctrl+E" : ""
+            enabled: app.exportEnabled && app.canExportParts
+            onTriggered: app.exportAs(true)
         }
         MenuEntry { objectName: "stepMenuOutput"; text: "Folder, names and size…"; onTriggered: root.outputSettings() }
         MenuEntry { text: "Open output folder"; onTriggered: app.openOutputFolder() }

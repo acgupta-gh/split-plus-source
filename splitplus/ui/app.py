@@ -52,9 +52,12 @@ QML_DIR = Path(__file__).parent / "qml"
 log = splog.get_logger(__name__)
 
 
+_channel = ""   # "-preview" for the Preview: it never hands over to the installed app
+
+
 def _instance_name() -> str:
     user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
-    return f"SplitPlus2-{user}"
+    return f"SplitPlus2-{user}{_channel}"
 
 
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -293,12 +296,27 @@ def _startup_probe(app: QGuiApplication, window: QWindow) -> None:
 
 # ---------------------------------------------------------------- main
 
+def preview_backend(**kw) -> Backend:
+    """His settings and History, but no updates, and its own folder for joined books
+    (the installed app clears its folder at start-up, and must not lose it to us)."""
+    import tempfile
+    from splitplus.ui.models import Backend
+    kw.setdefault("joined_dir", tempfile.mkdtemp(prefix="splitplus-preview-joined-"))
+    backend = Backend(check_updates=False, **kw)
+    backend.preview = True
+    return backend
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="splitplus", add_help=True)
     parser.add_argument("--demo", action="store_true", help="made-up books; nothing is written")
+    parser.add_argument("--preview", action="store_true",
+                        help="run the newest code beside the installed app (no updates)")
     parser.add_argument("pdfs", nargs="*", help="PDF books to add")
     args, _qt_args = parser.parse_known_args(argv)
+    global _channel
+    _channel = "-preview" if args.preview else ""
     try:
         log_path = splog.setup()
     except OSError:
@@ -317,7 +335,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        engine, backend = create_engine(app, demo=args.demo, lazy=True)
+        backend = preview_backend() if args.preview and not args.demo else None
+        engine, backend = create_engine(app, demo=args.demo, backend=backend, lazy=True)
     except Exception as e:  # noqa: BLE001
         log.exception("window could not start")
         _message_box(f"Split+ could not start: {e}")
@@ -333,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     backend.quitRequested.connect(app.quit)
     app.aboutToQuit.connect(backend.shutdown)
     server = None if args.demo else listen_for_second_copies(backend, window)
-    if not args.demo:
+    if not args.demo and not args.preview:
         from splitplus import update
         note = update.launch_report()
         if note:

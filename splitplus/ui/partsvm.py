@@ -1,6 +1,7 @@
-"""View-model for the parts editor (2.4): a chapter cut into parts by hand.
+"""The part lines of a chapter, drawn by hand (2.4). Since 2.9 this is the half of the
+Review screen that draws parts (reviewvm.Review adds the rest of the book).
 
-He opens a chapter ("Split into parts…" on its row, the ribbon or Ctrl+P). Its
+He opens a chapter (Review, "Split into parts…" on its row, the ribbon or Ctrl+P). Its
 pages are shown large, one under the other. He clicks where a part begins: the
 line goes to the nearest white gap between printed lines (cutline.snap) and is
 refused on print with a plain reason. He can drag a line, name a part from his
@@ -18,9 +19,7 @@ measured on the "parts" lane, off the screen's thread, page by page.
 """
 from __future__ import annotations
 
-import copy
 import threading
-from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +28,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from splitplus.export import naming
 from splitplus.export.exporter import chapter_parts, part_folder_pattern, whole_file_part_pattern
 from splitplus.log import get_logger
-from splitplus.models import Certainty, Section, SectionKind, SubKind, SubSection
+from splitplus.models import Certainty, FixKind, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import cutline
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.settings import PART_NAMING_CHOICES
@@ -49,15 +48,10 @@ def _range(a: int, b: int) -> str:
     return f"p. {a}" if a == b else f"pp. {a}-{b}"
 
 
-def _sig(sub: SubSection) -> tuple:
-    """A line as he sees it: where, its name, his or a guess (for "did anything change?")."""
-    return (sub.start_page, round(sub.start_y, 4), sub.title, sub.short, bool(sub.by_hand))
-
-
 class PartsEditor(QObject):
     changed = Signal()
-    # Cancel / Remove all / No parts would throw away his own work: the question to ask first
-    # (kind "cancel" | "removeAll" | "noParts", the text)
+    # Cancel / No parts would throw away his own work: the question to ask first
+    # (kind "cancel" | "noParts", the text)
     askFirst = Signal(str, str)
 
     def __init__(self, backend: "Backend"):
@@ -71,10 +65,8 @@ class PartsEditor(QObject):
         self._section: Section | None = None
         self._sel: SubSection | None = None
         self._sel_top = False
-        # what the chapter's parts and page turns were when the editor opened: Cancel puts them back
-        self._snap_subs: list[SubSection] = []
-        self._snap_turns: dict[int, tuple | None] = {}
-        self._pages = DictListModel(["page", "lines", "fromY", "toY"], self)
+        self._mark_gen = 0             # another chapter in front: pages still to be measured are skipped
+        self._pages = DictListModel(["page", "lines", "fromY", "toY", "out"], self)
         # a row is a part (n = its number) or a dashed guess (guess True, n 0, rangeText its page):
         # the guesses are listed so he can see they exist and click to their page (10 Dec 2026:
         # on a 56-page chapter file the first guess was on p. 36 and the list showed none)
@@ -82,7 +74,6 @@ class PartsEditor(QObject):
         self._guesses_listed = 0
         backend.stateChanged.connect(self._follow)
         backend.settingsChanged.connect(self.changed)
-        backend.wholeFileReady.connect(self._open_whole)
 
     # ---- what the screen reads -------------------------------------------------
     pages = Property(QObject, lambda s: s._pages, constant=True)
@@ -192,38 +183,6 @@ class PartsEditor(QObject):
         return naming.render(part_folder_pattern(self._b.settings.chapter_pattern), "", num, s.title)
 
     # ---- opening and closing ---------------------------------------------------
-    @Slot(int)
-    def openFor(self, si: int) -> None:
-        b = self._b
-        e = b._entry()
-        if not e or not e.has_plan or not 0 <= si < len(e.plan.sections):
-            return
-        s = e.plan.sections[si]
-        if s.kind != SectionKind.CHAPTER:
-            b.message.emit("Parts are for chapters: a paper or marking scheme is one file.")
-            return
-        if e.uid == b._export_uid:
-            b.message.emit("This book is being exported; its parts can be changed when that ends.")
-            return
-        b.selectSection(si)
-        self._uid, self._section = e.uid, s
-        self._sel, self._sel_top = None, False
-        self._snap_subs = copy.deepcopy(s.subsections)
-        self._snap_turns = {p: self._turn_state(p) for p in range(s.start_page, s.end_page + 1)}
-        self._open = True
-        self._rebuild()
-        self._measure(list(range(s.start_page, s.end_page + 1)))
-
-    def _open_whole(self, uid: int) -> None:
-        """A chapter file has just been opened: straight into the editor, on its one chapter."""
-        e = self._b._entry()
-        if e is not None and e.uid == uid and e.whole_file and not self._open:
-            self.openFor(0)
-
-    @Slot()
-    def openSelected(self) -> None:
-        self.openFor(self._b._sel)
-
     def guesses_changed(self, uid: int) -> None:
         """The guesses on a turned page were found again (Backend._turned_parts_done): the
         rows carry each line's place in the list, so they are built again; a picked guess
@@ -244,79 +203,14 @@ class PartsEditor(QObject):
             self._sel, self._sel_top = None, False
             self._pages.set_rows([])
             self._parts.set_rows([])
-            self._snap_subs, self._snap_turns = [], {}
             self.changed.emit()
 
-    # ---- 2.5 B: Cancel, turning pages here, keep / remove all, no parts ----------------
-    def _turn_state(self, page: int) -> tuple | None:
-        """The page's own turn fix as (degrees, applied, reason), or None when it has none."""
-        from splitplus.models import FixKind
-        e = self._b._entry()
-        fix = next((f for f in e.plan.fixes if f.page == page and f.kind == FixKind.ROTATE), None) \
-            if e and e.has_plan else None
-        return None if fix is None else (fix.rotate_degrees, fix.applied, fix.reason)
-
-    @staticmethod
-    def _turned(state: tuple | None) -> int:
-        return (state[0] % 360) if state and state[1] else 0
-
-    def _changed_turns(self) -> list[tuple[int, tuple | None]]:
-        """Pages of the chapter whose turn is not what it was when the editor opened: (page, now)."""
-        out = []
-        for p, was in self._snap_turns.items():
-            now = self._turn_state(p)
-            if self._turned(now) != self._turned(was):
-                out.append((p, now))
-        return out
-
+    # ---- turning pages here, keep all, no parts (2.5 B) ------------------------
     def _change_count(self) -> int:
-        """His changes since the editor opened: lines added, moved, named, kept or removed, and
-        pages turned. Undone changes do not count (compared by what is there, not by steps)."""
-        s = self._section
-        if not self._open or s is None:
-            return 0
-        was, now = Counter(map(_sig, self._snap_subs)), Counter(map(_sig, s.subsections))
-        lines = max(sum((was - now).values()), sum((now - was).values()))
-        return lines + len(self._changed_turns())
+        raise NotImplementedError          # Review: the whole book against when it opened
 
     def _hand_count(self) -> int:
         return sum(1 for x in self._section.subsections if x.by_hand) if self._section else 0
-
-    @Slot()
-    def cancel(self) -> None:
-        """Cancel: nothing changed = closes; else asks first (his work is not thrown away unasked)."""
-        n = self._change_count()
-        if n == 0:
-            self.close()
-            return
-        self.askFirst.emit("cancel", f"Leave without your {n} change{'s' if n != 1 else ''} to these parts? "
-                                     "They are thrown away (Ctrl+Z brings them back).")
-
-    @Slot()
-    def throwAway(self) -> None:
-        """Cancel answered "Throw them away": the parts and page turns go back to how they were
-        when the editor opened, as ONE Undo step, and the editor closes."""
-        from splitplus.models import FixKind, PageFix
-        b, s = self._b, self._section
-        e = b._entry()
-        if not self._open or s is None or not e or e.uid != self._uid or e.uid == b._export_uid:
-            return
-        turns = self._changed_turns()
-        b._remember_pages("throwing away the part changes", turns, [], copy.deepcopy(e.plan.sections))
-        for p, now in turns:
-            was = self._snap_turns[p]
-            fix = next((f for f in e.plan.fixes if f.page == p and f.kind == FixKind.ROTATE), None)
-            if was is None:
-                if fix is not None:
-                    fix.applied = False
-            elif fix is not None:
-                fix.rotate_degrees, fix.applied, fix.reason = was
-            else:
-                e.plan.fixes.append(PageFix(p, FixKind.ROTATE, was[0], was[2], was[1]))
-        s.subsections = copy.deepcopy(self._snap_subs)
-        b._refresh_plan()
-        self.close()
-        b.message.emit("Your changes to the parts were thrown away. Ctrl+Z brings them back.")
 
     @Slot(int, int)
     def turnPage(self, page: int, degrees: int) -> None:
@@ -366,64 +260,27 @@ class PartsEditor(QObject):
             self._b.message.emit(f"Kept {len(plan)}; {left} stayed a guess (on print, or where a line is already).")
 
     @Slot(bool)
-    def removeAll(self, sure: bool = False) -> None:
-        """Every line of this chapter goes (one Undo step). Asks first if any is his."""
-        self._drop_all("removeAll", sure)
-
-    @Slot(bool)
     def noParts(self, sure: bool = False) -> None:
-        """No parts: every line goes (one Undo step) and the editor closes: the chapter is one
-        file. Asks first if any line is his."""
-        self._drop_all("noParts", sure)
-
-    def _drop_all(self, kind: str, sure: bool) -> None:
+        """No parts: every line goes (one Undo step): the chapter is one file. Asks first if
+        any line is his."""
         s = self._section
         if s is None:
             return
         n, mine = len(s.subsections), self._hand_count()
-        if n and mine and not sure:
-            what = "Remove all" if kind == "removeAll" else "Make this chapter one file and remove all"
-            self.askFirst.emit(kind, f"{what} {n} line{'s' if n != 1 else ''}? {mine} of them "
-                                     f"{'is' if mine == 1 else 'are'} yours (Ctrl+Z brings them back).")
+        if mine and not sure:
+            self.askFirst.emit("noParts", f"Make this chapter one file and remove all {n} line{'s' if n != 1 else ''}? "
+                                          f"{mine} of them {'is' if mine == 1 else 'are'} yours (Ctrl+Z brings them back).")
+            return
+        if n and not self._edit("no parts for this chapter"):
             return
         if n:
-            if not self._edit("removing all part lines" if kind == "removeAll" else "no parts for this chapter"):
-                return
             s.subsections = []
             self._sel, self._sel_top = None, False
             self._b._refresh_plan()
-        if kind == "noParts":
-            title = self._title()
-            self.close()
-            self._b.message.emit(f"“{title}” is one file, with no parts." + (" Ctrl+Z brings them back." if n else ""))
-        elif not n:
-            self._b.message.emit("There are no lines to remove.")
+        self._b.message.emit(f"“{self._title()}” is one file, with no parts." + (" Ctrl+Z brings them back." if n else ""))
 
     def _follow(self) -> None:
-        """The plan changed (his edit, Undo, a new analysis): find the chapter again."""
-        if not self._open:
-            return
-        b = self._b
-        e = b._entry()
-        if not e or e.uid != self._uid or not e.has_plan:
-            self.close()
-            return
-        s = self._section
-        if s is None or not any(x is s for x in e.plan.sections):
-            # Undo puts back copies of the sections: the chapter is the one that starts where it did
-            old = s
-            s = next((x for x in e.plan.sections if old is not None and x.kind == SectionKind.CHAPTER
-                      and x.start_page == old.start_page), None)
-            if s is None:
-                self.close()
-                return
-            self._section = s
-            if self._sel is not None:
-                at = (self._sel.start_page, self._sel.start_y)
-                self._sel = next((x for x in s.subsections if (x.start_page, x.start_y) == at), None)
-        if self._sel is not None and not any(x is self._sel for x in s.subsections):
-            self._sel = None
-        self._rebuild()
+        raise NotImplementedError          # Review: the plan changed, find the chapter again
 
     # ---- the rows ----------------------------------------------------------------
     def _rebuild(self) -> None:
@@ -454,11 +311,14 @@ class PartsEditor(QObject):
             if not cut:
                 guess_rows.append((at, {"n": 0, "key": k, "name": name, "rangeText": f"p. {at[0]}",
                                         "selected": picked, "guess": True}))
+        e = self._b.entry_by_uid(self._uid)
+        out = {f.page for f in e.plan.fixes if f.kind == FixKind.DROP_BLANK and f.applied} if e and e.has_plan else set()
         rows = []
         for p in range(s.start_page, s.end_page + 1):
             rows.append({"page": p, "lines": sorted(lines_by_page.get(p, []), key=lambda x: x["y"]),
                          "fromY": s.start_y if p == s.start_page else -1.0,
-                         "toY": s.end_y if p == s.end_page else 1.0})
+                         "toY": s.end_y if p == s.end_page else 1.0,
+                         "out": p in out})
         self._pages.set_rows(rows)
         parts_rows = []
         top_name = (top_sub.title or top_sub.short) if top_sub is not None else ""
@@ -485,7 +345,6 @@ class PartsEditor(QObject):
     def _cleaned(self, page: int) -> bool:
         """Is the page cleaned (straightened) in the export? Then its gaps are measured
         on the cleaned picture: straightening moves the lines."""
-        from splitplus.models import FixKind
         e = self._b._entry()
         return bool(e and e.has_plan and any(
             f.kind == FixKind.CLEAN and f.applied and f.page == page for f in e.plan.fixes))
@@ -501,7 +360,7 @@ class PartsEditor(QObject):
         return e.plan.pdf_path if e and e.has_plan else ""
 
     def _measure(self, pages: list[int]) -> None:
-        pdf = self._pdf()
+        pdf, gen = self._pdf(), self._mark_gen
         todo = [(p, self._turn(p), self._cleaned(p)) for p in pages]
 
         def work() -> None:
@@ -509,6 +368,8 @@ class PartsEditor(QObject):
             try:
                 with pymupdf.open(pdf) as doc:
                     for p, turn, clean in todo:
+                        if gen != self._mark_gen:      # he has gone on to another chapter
+                            return
                         with self._lock:
                             if (pdf, p, turn, clean) in self._gaps:
                                 continue

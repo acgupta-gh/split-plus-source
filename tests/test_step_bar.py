@@ -1,4 +1,4 @@
-"""The 3-step bar over the chapter list (1 Check, 2 Make, 3 Export) and the one Output tab
+"""The 3-step bar over the chapter list (1 Check, 2 Export: two buttons since 2.9) and the one Output tab
 that replaced Output + Files (2.8). Off-screen; nothing on his screen."""
 import os
 
@@ -44,7 +44,7 @@ def _three_parts(s, doubt=False):
                      SubSection(a + 3, 0.0, SubKind.ANSWERS, "Answers", Certainty.SURE, "", "Answers")]
 
 
-# ---------------------------------------------------------------- step 2's count, against real exports
+# ---------------------------------------------------------------- the buttons' counts, against real exports
 
 def _chapters_and_parts(folder):
     files = _written(folder)
@@ -62,7 +62,8 @@ def test_the_part_count_is_what_the_export_writes(make_backend, tmp_path):  # no
     _three_parts(s[2])
     s[2].included = False                               # left out: neither it nor its parts
     b._refresh_plan()
-    assert (b.exportLabel, b.makeText) == ("Export 2 PDFs", "3 part files too")     # one part alone is no part
+    assert (b.exportChaptersText, b.exportPartsText) == ("Export chapters (2)", "Export chapters + parts (5)")
+    assert b.exportLabel == "Export 5 PDFs" and b.partsChosen                      # one part alone is no part
     _export(b)
     assert _chapters_and_parts(tmp_path / "Physics") == (2, 3)
 
@@ -75,9 +76,74 @@ def test_lines_he_drew_are_counted_with_parts_off(make_backend, tmp_path):  # no
     s[1].subsections = [SubSection(s[1].start_page + 2, 0.0, SubKind.OBJECTIVE, "MCQs", Certainty.SURE, "", "MCQs",
                                    by_hand=True)]
     b._refresh_plan()
-    assert not b.subsectionFiles and b.makeText == "and 2 parts you drew"
+    assert not b.subsectionFiles and b.partsChosen and b.exportLabel == "Export 5 PDFs"
     _export(b)
     assert _chapters_and_parts(tmp_path / "Physics") == (3, 2)
+
+
+def _export_as(b, parts):
+    done = []
+    b.exportFinished.connect(lambda text, ok: done.append((text, ok)))
+    b.exportAs(parts)
+    assert wait_until(lambda: done and not b.exporting) and done[0][1], done
+
+
+def test_export_chapters_writes_chapters_only(make_backend, tmp_path):  # noqa: F811
+    """His two buttons: "Export chapters" leaves out even the parts he drew himself."""
+    b = make_backend()
+    b.setSubsectionFiles(True)
+    e = _book(b, tmp_path / "Physics.pdf")
+    s = e.plan.sections
+    _three_parts(s[0])
+    s[1].subsections = [SubSection(s[1].start_page + 2, 0.0, SubKind.OBJECTIVE, "MCQs", Certainty.SURE, "", "MCQs",
+                                   by_hand=True)]
+    b._refresh_plan()
+    _export_as(b, False)
+    assert _chapters_and_parts(tmp_path / "Physics") == (3, 0)
+    assert not b.subsectionFiles and b.bookExportDone and b.exportedText == "Chapters exported"
+
+
+def test_export_chapters_and_parts_writes_both(make_backend, tmp_path):  # noqa: F811
+    b = make_backend()
+    e = _book(b, tmp_path / "Physics.pdf")
+    _three_parts(e.plan.sections[0])
+    b._refresh_plan()
+    assert not b.partsChosen and b.exportPartsText == "Export chapters + parts (6)" and b.canExportParts
+    _export_as(b, True)
+    assert _chapters_and_parts(tmp_path / "Physics") == (3, 3)
+    assert b.subsectionFiles and b.exportedText == "Chapters and parts exported"     # the choice stays
+
+
+def test_export_chapters_does_not_stop_at_a_line_it_does_not_cut(make_backend, tmp_path):  # noqa: F811
+    """A drawn line that sits on print stops an export that cuts there, not one that does not."""
+    b = make_backend()
+    e = _book(b, tmp_path / "Physics.pdf")
+    s = e.plan.sections[0]
+    import pymupdf
+    with pymupdf.open(e.plan.pdf_path) as d:
+        page = d[s.start_page]
+        w = page.get_text("words")[8]
+        y = (w[1] + w[3]) / 2 / page.rect.height
+    s.subsections = [SubSection(s.start_page + 1, y, SubKind.OBJECTIVE, "MCQs", Certainty.SURE, "", "MCQs", by_hand=True)]
+    b._refresh_plan()
+    done = []
+    b.exportFinished.connect(lambda text, ok: done.append(ok))
+    b.exportAs(True)
+    assert wait_until(lambda: bool(done)) and done == [False]
+    _export_as(b, False)
+    assert _chapters_and_parts(tmp_path / "Physics") == (3, 0)
+
+
+def test_a_refused_button_leaves_the_setting_alone(make_backend, tmp_path):  # noqa: F811
+    b = make_backend()
+    e = _book(b, tmp_path / "a.pdf")
+    said = []
+    b.message.connect(said.append)
+    for s in e.plan.sections:
+        s.included = False
+    b._refresh_plan()
+    b.exportAs(True)
+    assert said[-1] == "No sections are ticked for export." and not b.subsectionFiles
 
 
 def test_papers_are_saved_whole_and_have_nothing_to_choose(make_backend, tmp_path):  # noqa: F811
@@ -88,7 +154,7 @@ def test_papers_are_saved_whole_and_have_nothing_to_choose(make_backend, tmp_pat
         s.kind = SectionKind.SAMPLE_PAPER
         _three_parts(s)
     b._refresh_plan()
-    assert not b.canMakeParts and b.makeText == "one PDF for each paper"
+    assert not b.canMakeParts and not b.partsChosen and b.exportChaptersText == "Export papers (3)"
     _export(b)
     assert _chapters_and_parts(tmp_path / "Papers") == (3, 0)
     assert b.bookExportDone
@@ -101,9 +167,9 @@ def test_paper_and_scheme_words_follow_the_choice_of_files(make_backend, tmp_pat
     p.kind, p.paired_with, m.kind, m.paired_with = SectionKind.SAMPLE_PAPER, 1, SectionKind.MARKING_SCHEME, 0
     x.kind = SectionKind.SAMPLE_PAPER
     b._refresh_plan()
-    assert b.makeText == "a PDF for each paper and each marking scheme"
+    assert b.exportChaptersText == "Export papers (3)"
     b.setLayout([i for i, (_, v) in enumerate(ui_settings.LAYOUT_CHOICES) if v.value == "combined"][0])
-    assert b.makeText == "one PDF for each paper"
+    assert b.exportChaptersText == "Export papers (2)"
 
 
 # ---------------------------------------------------------------- the words, and when step 3 is ticked
@@ -115,19 +181,21 @@ def test_choosing_parts_says_how_many_questions_it_adds(make_backend, tmp_path):
     e.plan.sections[1].certainty = Certainty.CHECK
     e.page_doubts = [NeedsYou(p, "Very faint page: it may be blank.") for p in (6, 7)]
     b._refresh_plan()
-    assert (b.needsCount, b.questionsText, b.makeText) == (3, "1 chapter start, 2 pages", "one PDF for each chapter")
+    assert (b.needsCount, b.questionsText) == (3, "1 chapter start, 2 pages")
+    tip = b.exportPartsTip                                # said before he presses it
+    assert tip.startswith("3 part files too") and "not sure of 1 part: they join" in tip
     b.setSubsectionFiles(True)
     assert b.needsCount == 4 and b.questionsText == "1 chapter start, 1 part, 2 pages"
-    assert b.makeText == "3 part files too, 1 to check in step 1"
-    e.parts_running = True
-    assert b.makeText == "finding the parts…"
-    e.parts_running = False
     e.plan.sections[0].subsections = []
+    e.parts_running = True
+    assert b.canExportParts and b.exportPartsTip == "The parts are still being looked for."
+    e.parts_running = False
     b._refresh_plan()
-    assert b.makeText == "no parts found in this book"
+    assert not b.canExportParts and b.exportPartsTip.startswith("No parts found in this book.")
+    assert b.exportPartsText == "Export chapters + parts"
 
 
-def test_step_3_is_ticked_only_while_the_files_match_the_plan(make_backend, tmp_path):  # noqa: F811
+def test_export_is_ticked_only_while_the_files_match_the_plan(make_backend, tmp_path):  # noqa: F811
     b = make_backend()
     e = _book(b, tmp_path / "a.pdf")
     _three_parts(e.plan.sections[0])
@@ -135,10 +203,8 @@ def test_step_3_is_ticked_only_while_the_files_match_the_plan(make_backend, tmp_
     assert not b.bookExportDone
     _export(b)
     assert b.bookExportDone
-    b.setSubsectionFiles(True)                            # the parts are not written yet
-    assert not b.bookExportDone
-    b.setSubsectionFiles(False)
-    assert b.bookExportDone
+    b.setSubsectionFiles(True)                            # the bar says what was written
+    assert b.bookExportDone and b.exportedText == "Chapters exported"
     b.selectSection(1)
     b.nudgeStart(1)                                       # an edit since
     assert not b.bookExportDone
@@ -242,25 +308,24 @@ def test_the_facts_of_the_old_line_are_still_there(window):
     assert _bar(win, "stepNothing").property("text") == "nothing to answer" and _bar(win, "step1Mark").property("done")
 
 
-def test_make_and_parts_as_files_are_one_setting(window):
+def test_the_blue_button_follows_parts_as_files(window):
     win, b, e = window
     tick = win.findChild(QObject, "subsectionFilesCheck")
-    chapters, parts = _bar(win, "makeChapters"), _bar(win, "makeParts")
+    chapters, parts = _bar(win, "stepExport"), _bar(win, "stepExportParts")
     assert chapters.property("on") and not parts.property("on") and not tick.property("checked")
+    asked = []
+    b.confirmExport.connect(asked.append)
     _click(win, parts, LEFT)
     assert parts.property("on") and not chapters.property("on") and tick.property("checked")
     assert Settings.load(b._settings_path).subsection_files is True
+    assert "1 part inside a chapter still needs you" in asked[0] and not b.exporting
     assert _bar(win, "stepQuestions").property("text") == "2 questions"     # the bar says step 1 grew
-    _click(win, parts, LEFT)                                # pressed again: stays chosen, never a toggle
-    assert b.subsectionFiles
+    win.findChild(QObject, "confirmExportDialog").setProperty("visible", False)
+    QTest.qWait(300)
     _tab(win, 3)
     _click(win, tick, LEFT)                                 # the other place
     assert chapters.property("on") and not parts.property("on")
     assert Settings.load(b._settings_path).subsection_files is False
-    _click(win, parts, LEFT)
-    assert tick.property("checked")                         # the tick still follows after a click on it
-    _click(win, chapters, LEFT)
-    assert not tick.property("checked") and not b.subsectionFiles
 
 
 def test_questions_never_block_the_export(window):
@@ -268,7 +333,7 @@ def test_questions_never_block_the_export(window):
     asked = []
     b.confirmExport.connect(asked.append)
     button = _bar(win, "stepExport")
-    assert button.property("enabled") and button.property("text") == "Export 3 PDFs"
+    assert button.property("enabled") and button.property("text") == "Export chapters (3)"
     _click(win, button, LEFT)
     assert len(asked) == 1 and "export anyway?" in asked[0] and not b.exporting
     win.findChild(QObject, "confirmExportDialog").setProperty("visible", False)
@@ -284,17 +349,28 @@ def test_questions_never_block_the_export(window):
 def test_right_click_offers_what_the_buttons_do(window):
     win, b, e = window
     menu = win.findChild(QObject, "stepMenu")
-    _click(win, _bar(win, "makeParts"))
+    asked = []
+    b.confirmExport.connect(asked.append)
+    _click(win, _bar(win, "stepExportParts"))
     assert _opened(menu)
-    assert not win.findChild(QObject, "stepMenuChapters").property("enabled")      # already so
+    assert win.findChild(QObject, "stepMenuChapters").property("text") == "Export chapters (3)"
     QMetaObject.invokeMethod(win.findChild(QObject, "stepMenuParts"), "click")
     QTest.qWait(250)
-    assert b.subsectionFiles and not _opened(menu)
+    assert b.subsectionFiles and len(asked) == 1
+    win.findChild(QObject, "confirmExportDialog").setProperty("visible", False)
+    QTest.qWait(300)
     _click(win, win.findChild(QObject, "stepBar"), at=(900, 10))
     assert _opened(menu)
     QMetaObject.invokeMethod(win.findChild(QObject, "stepMenuAnswer"), "click")
     QTest.qWait(250)
     assert win.property("view") == 1
+
+
+def test_review_chapters_opens_review(window):
+    win, b, e = window
+    _click(win, _bar(win, "stepReview"), LEFT)
+    assert b.partsEditor.isOpen and b.partsEditor.chapterIndex == 0
+    b.partsEditor.close()
 
 
 def test_nothing_left_in_needs_you_leads_on_to_step_2(window):
@@ -322,7 +398,8 @@ def test_a_chapter_file_is_offered_its_parts_editor(qapp, make_backend, tmp_path
     b.partsEditor.close()
     QTest.qWait(150)
     assert not b.partsEditor.isOpen
-    assert not _bar(win, "makeChapters").isVisible() and b.makeText == "draw a line where each part begins"
+    assert not _bar(win, "stepExportParts").isVisible() and not _bar(win, "stepReview").isVisible()
+    assert _bar(win, "stepExport").property("text") == "Export parts"
     assert not _bar(win, "stepExport").property("enabled")
     _click(win, _bar(win, "makeDrawParts"), LEFT)
     assert b.partsEditor.isOpen

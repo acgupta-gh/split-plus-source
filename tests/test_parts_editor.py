@@ -204,9 +204,9 @@ def test_the_editor_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         QTest.qWait(200)
         # Ctrl+P opens it on the open chapter; the window's own keys are off meanwhile
         QTest.keyClick(win, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier)
-        assert wait_until(lambda: win.findChild(QObject, "partsEditor") is not None
-                          and win.findChild(QObject, "partsEditor").property("visible"), timeout=10)
-        editor = win.findChild(QObject, "partsEditor")
+        assert wait_until(lambda: win.findChild(QObject, "reviewView") is not None
+                          and win.findChild(QObject, "reviewView").property("visible"), timeout=10)
+        editor = win.findChild(QObject, "reviewView")
         assert b.partsVm.isOpen and not win.property("keysOn")
         QTest.qWait(300)
         # a click on page 1, a third of the way down: a new part there, in a white gap

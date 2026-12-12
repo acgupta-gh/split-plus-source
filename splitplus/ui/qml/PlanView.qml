@@ -88,6 +88,7 @@ Item {
             enabled: app.sectionIsChapter
             onTriggered: app.partsEditor.openSelected()
         }
+        MenuEntry { objectName: "chapterMenuTable"; text: "Chapter table…"; keys: "Ctrl+T"; enabled: !app.isChapterFile; onTriggered: app.chapterTable.open() }
         MenuEntry { objectName: "chapterMenuJoinNext"; text: "Join with next"; keys: "Ctrl+J"; enabled: !app.isChapterFile; onTriggered: app.mergeWithNext() }
         MenuEntry {
             objectName: "chapterMenuJoinBefore"
@@ -363,6 +364,34 @@ Item {
                 elide: Text.ElideMiddle
                 font.pixelSize: 12
                 color: Theme.subtext
+            }
+        }
+        Rectangle {
+            objectName: "mismatchBar"
+            visible: app.mismatchText !== ""
+            Layout.fillWidth: true
+            implicitHeight: 40
+            radius: 6
+            color: Theme.checkSoft
+            RowLayout {
+                anchors { fill: parent; leftMargin: 12; rightMargin: 6 }
+                spacing: 8
+                Label {
+                    objectName: "mismatchLabel"
+                    Layout.fillWidth: true
+                    text: "The chapters do not add up. " + app.mismatchText
+                    elide: Text.ElideRight
+                    font.pixelSize: 13
+                    color: Theme.check
+                    ToolTip.visible: mismatchHover.hovered && truncated
+                    ToolTip.text: app.mismatchText
+                    HoverHandler { id: mismatchHover }
+                }
+                ActionButton {
+                    objectName: "mismatchTableButton"
+                    text: "Type the start pages…"
+                    onClicked: app.chapterTable.open()
+                }
             }
         }
         Rectangle {

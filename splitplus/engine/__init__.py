@@ -48,6 +48,7 @@ from . import evidence as ev
 from .pages import PageReader, body_size, page_ink
 from .parts import assign as assign_parts
 from . import polish as tidy
+from . import ranges as fit
 from .plan import (answers_starts, bookmark_starts, build_sections, choose_starts, settle_starts,
                    unit_end_starts,
                    suggestions)
@@ -159,6 +160,7 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     book = ev.Book(reader.pages, body_size(reader.pages, "text"), body_size(reader.pages, "ocr"))
     book.front_span = front_span
     book.ink_fn = lambda no: page_ink(doc[no - 1])
+    book.peek = None if leaves and len(leaves) >= 3 else reader.peek
 
     if pictures and reader.ocr_ok and not leaves:
         # pages that may hold a contents list are read whole
@@ -188,6 +190,9 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     starts = unit_end_starts(book, starts)
     starts = settle_starts(book, starts)
     starts = tidy.drop_inside_numbered(book, starts)
+    if not used_bookmarks:
+        starts = fit.drop_repeats(starts)
+    fit.doubt_lengths(book, starts)
     sections, mode = build_sections(book, starts, mode_hint)
     tidy.polish(book, sections)
     try:
@@ -199,6 +204,8 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
         names = list(dict.fromkeys(s.part for s in sections if s.part))
         plan.notes.append(f"Parts ({part_source}): " + "; ".join(names))
     plan.sections = sections
+    plan.listed = fit.listed_chapters(book)
+    plan.mismatch = fit.check_plan(sections, plan.listed)
     start_pages = {s.page for s in starts}
     plan.suggestions = [g for g in suggestions(book, starts, leaves, used_bookmarks, mode_hint)
                         if not tidy.inside_numbered(book, g.page, start_pages)]

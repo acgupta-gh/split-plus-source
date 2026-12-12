@@ -104,6 +104,8 @@ class ExportOptions:
     mid_page: MidPage = MidPage.CROP  # part-page starts: cut the page (text stays selectable) or "overlap" (whole page in both)
     bookmarks: bool = True            # clickable outline in every file: its sub-sections, or paper + marking scheme
     subsection_files: bool = False    # also write each sub-section of a chapter as its own file ("... - MCQs.pdf")
+    drawn_parts: bool = True          # with subsection_files off: chapters he cut by hand still give their parts as files
+                                      # (False = "Export chapters": chapters only, his lines stay bookmarks)
     index_file: bool = True           # "<book> - Index.pdf" and ".csv": every file, its title and source pages
     searchable_text: bool = False     # add invisible Windows-OCR text to scanned pages (about 0.1-0.3 s a page)
     # --- book structure (approved 6 Dec 2026): a book with Parts names files "<book> - Part B - Ch-03 - ..."

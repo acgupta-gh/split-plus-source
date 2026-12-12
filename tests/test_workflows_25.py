@@ -94,20 +94,14 @@ def test_undo_in_review_shows_the_doubt_it_brought_back(make_backend, tmp_path):
     b = make_backend()
     e = _doubtful_book(b, tmp_path / "book.pdf")
     second = e.plan.sections[1].start_page
+    ed = b.partsVm
     b.startReview()
-    assert b.reviewIndex == 0 and b.reviewRows == 3
-    b.reviewStep(1)
-    b.reviewStep(1)                                   # the last doubt: the possible start
-    assert b.needKind == "suggestion" and b.reviewIndex == 2
-    b.reviewStep(-2)
-    b.reviewAccept()                                  # chapter 2 is right
-    assert e.plan.sections[1].certainty == Certainty.SURE and b.reviewRows == 2
-    b.reviewStep(1)                                   # now on the last row
-    assert b.reviewIndex == 1
+    ed.enter()                                        # chapter 2 is right: on to chapter 3
+    assert e.plan.sections[1].certainty == Certainty.SURE and ed.chapterIndex == 2
     b.undoEdit()                                      # Ctrl+Z / the Undo button
-    assert e.plan.sections[1].certainty == Certainty.CHECK and b.reviewing
-    assert b.needKind == "section" and b.needPage == second, "Review shows the doubt that came back"
-    assert b.reviewRows == 3
+    assert e.plan.sections[1].certainty == Certainty.CHECK and ed.isOpen
+    assert ed.questionKind == "section" and ed.questionPage == second, "Review shows the doubt that came back"
+    assert ed.chapterIndex == 1 and b.needsCount == 3
 
 
 def test_review_buttons_in_the_window(qapp, make_backend, tmp_path):
@@ -116,30 +110,31 @@ def test_review_buttons_in_the_window(qapp, make_backend, tmp_path):
     try:
         win = engine.rootObjects()[0]
         e = _doubtful_book(b, tmp_path / "book.pdf")
-        b.startReview()
+        ed = b.partsVm
+        ed.openFor(0)
         QTest.qWait(150)
-        undo = win.findChild(QObject, "reviewUndo")
+        undo = win.findChild(QObject, "partsUndo")
         prev = win.findChild(QObject, "reviewPrevious")
         nxt = win.findChild(QObject, "reviewNext")
         assert not undo.property("enabled"), "nothing to undo yet: greyed"
-        assert not prev.property("enabled") and nxt.property("enabled")
+        assert not prev.property("enabled") and nxt.property("text") == "Next chapter \u2193"
         _click(nxt)
-        assert b.reviewIndex == 1 and prev.property("enabled")
+        assert ed.chapterIndex == 1 and prev.property("enabled")
         _click(nxt)
-        assert b.reviewIndex == 2 and not nxt.property("enabled"), "greyed at the last doubt"
+        assert ed.chapterIndex == 2 and nxt.property("text") == "Finish"
         _click(prev)
-        _click(prev)
-        assert b.reviewIndex == 0
+        assert ed.chapterIndex == 1
         QTest.keyClick(win, Qt.Key_Return)             # chapter 2 is right
         QTest.qWait(80)
         assert e.plan.sections[1].certainty == Certainty.SURE and undo.property("enabled")
+        assert ed.chapterIndex == 1                    # opened on a chapter: it stays there
         QTest.keyClick(win, Qt.Key_Z, Qt.ControlModifier)   # Ctrl+Z works inside Review
         QTest.qWait(80)
-        assert e.plan.sections[1].certainty == Certainty.CHECK and b.reviewing
+        assert e.plan.sections[1].certainty == Certainty.CHECK and ed.isOpen
         QTest.keyClick(win, Qt.Key_Return)
         QTest.qWait(80)
         _click(undo)                                   # the button does the same
-        assert e.plan.sections[1].certainty == Certainty.CHECK and b.reviewIndex == 0
+        assert e.plan.sections[1].certainty == Certainty.CHECK and ed.chapterIndex == 1
     finally:
         engine.deleteLater()
 
@@ -189,7 +184,7 @@ def test_cancel_throws_away_lines_and_turns_as_one_undo_step(make_backend, tmp_p
     assert asked and asked[0][0] == "cancel" and "2 changes" in asked[0][1] and ed.isOpen
     ed.throwAway()
     assert e.plan.sections[0].subsections == [] and _turn(b, 3) == 0 and not ed.isOpen
-    assert b.undoText == "Undo throwing away the part changes"
+    assert b.undoText == "Undo throwing away your changes in Review"
     b.undoEdit()                                      # ONE step brings all of it back
     assert [(x.start_page, x.title) for x in e.plan.sections[0].subsections] == [(2, "MCQs")]
     assert _turn(b, 3) == 90
@@ -219,23 +214,21 @@ def test_keep_all_guesses_is_one_step(make_backend, tmp_path):
     assert not any(x.by_hand for x in e.plan.sections[0].subsections)
 
 
-def test_remove_all_and_no_parts_ask_when_his_lines_would_go(make_backend, tmp_path):
+def test_no_parts_asks_when_his_lines_would_go(make_backend, tmp_path):
     b = make_backend()
     e = _sure_book(b, tmp_path / "a.pdf")
     _guesses(b, e)
     ed = _open(b, e)
     asked = []
     ed.askFirst.connect(lambda kind, text: asked.append(kind))
-    ed.removeAll(False)                               # only guesses: no question
+    ed.noParts(False)                                 # only guesses: no question
     assert asked == [] and e.plan.sections[0].subsections == []
     b.undoEdit()
     ed.place(3, 0.3)                                  # one of his
-    ed.removeAll(False)
-    assert asked == ["removeAll"] and len(e.plan.sections[0].subsections) == 3
     ed.noParts(False)
-    assert asked == ["removeAll", "noParts"] and ed.isOpen
+    assert asked == ["noParts"] and len(e.plan.sections[0].subsections) == 3
     ed.noParts(True)
-    assert e.plan.sections[0].subsections == [] and not ed.isOpen
+    assert e.plan.sections[0].subsections == [] and ed.isOpen
     b.undoEdit()
     assert len(e.plan.sections[0].subsections) == 3
 
@@ -252,9 +245,9 @@ def test_editor_cancel_menus_and_turn_key_in_the_window(qapp, make_backend, tmp_
         QTest.qWait(200)
         ed = b.partsVm
         ed.openFor(0)
-        assert wait_until(lambda: win.findChild(QObject, "partsEditor") is not None
-                          and win.findChild(QObject, "partsEditor").property("visible"), timeout=10)
-        editor = win.findChild(QObject, "partsEditor")
+        assert wait_until(lambda: win.findChild(QObject, "reviewView") is not None
+                          and win.findChild(QObject, "reviewView").property("visible"), timeout=10)
+        editor = win.findChild(QObject, "reviewView")
         QTest.qWait(300)
         _click(_find(editor, "partsCancel"))          # nothing changed: closes
         assert not ed.isOpen
@@ -302,11 +295,14 @@ def test_editor_cancel_menus_and_turn_key_in_the_window(qapp, make_backend, tmp_
         QMetaObject.invokeMethod(ask, "accept")
         QTest.qWait(200)
         assert not ed.isOpen and e.plan.sections[0].subsections == [] and _turn(b, 1) == 0
-        # "No parts" button
+        # "No parts" button: offered once there is a line
         ed.openFor(0)
         QTest.qWait(200)
+        assert not _find(editor, "partsNoParts").property("visible")
+        _guesses(b, e)
+        QTest.qWait(100)
         _click(_find(editor, "partsNoParts"))
-        assert not ed.isOpen
+        assert ed.isOpen and e.plan.sections[0].subsections == []
     finally:
         engine.deleteLater()
 

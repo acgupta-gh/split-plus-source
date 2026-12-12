@@ -171,7 +171,7 @@ Item {
                 AccentButton {
                     objectName: "needsNextStep"
                     visible: app.hasPlan
-                    text: "Next: make and export"
+                    text: "Next: export"
                     onClicked: app.goToPlace(0)
                 }
             }

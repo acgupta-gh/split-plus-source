@@ -25,8 +25,8 @@ TERMS: dict[str, str] = {
 
 WELCOME_STEPS: list[str] = [
     "Add a book: drop a PDF on the window, or Home > Add books. Split+ finds the chapters itself.",
-    "Look at Needs you: only what Split+ is unsure of. Most books need a few clicks or none.",
-    "Export: one PDF per chapter, in a folder beside the book. Your book itself is never changed.",
+    "Look at Needs you: only what Split+ is unsure of. Review (F9) goes through every chapter, its pages large.",
+    "Export: one PDF per chapter, or the chapters and their parts, in a folder beside the book. Your book itself is never changed.",
 ]
 
 # the order the welcome card lists the words in

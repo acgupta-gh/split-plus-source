@@ -25,9 +25,10 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QTransform
 from PySide6.QtQuick import QQuickImageProvider
 
 from splitplus import appinfo
+from splitplus.engine.ranges import check_plan
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
 from splitplus.export.exporter import chapter_parts
-from splitplus.export.options import COMPRESSIONS, Compression
+from splitplus.export.options import COMPRESSIONS, Compression, ExportOptions
 from splitplus.fingerprint import fingerprint
 from splitplus.library import DupKind, Library, check_book, coc_export_target, default_library, parse_coc_name
 from splitplus.library import corrections, joinparts, learned
@@ -39,11 +40,12 @@ from splitplus.models import (BookMode, BookPlan, Certainty, FixKind, PageFix, S
 from splitplus.ui.analysis import Analyzer, get_analyzer
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.chaptersvm import ChapterFolders
+from splitplus.ui.chaptertable import ChapterTable
 from splitplus.ui.joinsetsvm import JoinSets
 from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
 from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
 from splitplus.ui.listmodel import DictListModel
-from splitplus.ui.partsvm import PartsEditor
+from splitplus.ui.reviewvm import Review
 from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
                                    SIZE_CAP_CHOICES,
@@ -178,7 +180,6 @@ class Backend(QObject):
     confirmExport = Signal(str)              # "2 sections still need you — export anyway?"
     exportFinished = Signal(str, bool)       # plain result, ok
     batchFinished = Signal(str)              # "Export all ready books" summary
-    reviewChanged = Signal()                 # the full-window review opened or closed
     errorShown = Signal(str)                 # an unexpected error, in plain words
     raiseWindow = Signal()                   # a second launch asked for this window
     wholeFileReady = Signal(int)             # a chapter file (uid) is ready: the parts editor opens on it
@@ -200,6 +201,7 @@ class Backend(QObject):
         # %LOCALAPPDATA%\\SplitPlus\\joined for the real app; a throwaway folder for tests and demo
         real = settings_path == "default" and not demo
         self._real_app = real            # the welcome card shows only in the real app, never in tests
+        self.preview = False             # "Split+ Preview": the code itself, so nothing to update
         if joined_dir is None:
             import tempfile
             joined_dir = (appinfo.data_dir() / "joined") if real else tempfile.mkdtemp(prefix="splitplus-joined-")
@@ -215,13 +217,13 @@ class Backend(QObject):
         # where the per-book corrections go (None = %LOCALAPPDATA%\\SplitPlus\\corrections); demo writes none
         self._corrections_dir: Path | None = None
         self._batch: list[int] = []      # uids still to export in "Export all ready books"
-        self._reviewing = False          # the full-window review (one doubt at a time, keys only)
         self._batch_done: list[str] = []
         self._batch_failed: list[str] = []
         self._batch_skipped: list[str] = []
         self._batch_running = False      # "Export all ready books" is under way (its summary is due)
         self._undo: dict[int, list[tuple]] = {}    # per book uid: (sections, suggestions, sel, what) before each edit
         self._export_parts = False       # ... and whether it writes the parts as files
+        self._chapters_only = False      # "Export chapters" was pressed: no part files, not even of lines he drew
         self._export_edits = 0           # the book's edit count when the running export took its copy
         self._add_batches = 0            # books added together share a number (BookEntry.batch)
         self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
@@ -290,7 +292,8 @@ class Backend(QObject):
         self.chaptersVm = ChapterFolders(self, chapter_maps_path, demo=demo)
         self.joinVm = JoinParts(self)
         self.joinSetsVm = JoinSets(self)      # 2.7: several sets joined in one run
-        self.partsVm = PartsEditor(self)      # 2.4: a chapter cut into parts by hand
+        self.partsVm = Review(self)           # Review: every chapter, its questions and its parts (2.4, 2.9)
+        self.chapterTableVm = ChapterTable(self)   # every chapter's first page, typed in one table
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
             queued = time.time()
@@ -320,6 +323,7 @@ class Backend(QObject):
     joinParts = Property(QObject, lambda s: s.joinVm, constant=True)
     joinSets = Property(QObject, lambda s: s.joinSetsVm, constant=True)
     partsEditor = Property(QObject, lambda s: s.partsVm, constant=True)
+    chapterTable = Property(QObject, lambda s: s.chapterTableVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -445,10 +449,6 @@ class Backend(QObject):
         if key == "part":
             return float(secs[r["sectionIndex"]].subsections[r["itemIndex"]].start_y or 0.0)
         return 0.0
-
-    def _need_cut(self) -> float:
-        r, e = self._cur_need(), self._entry()
-        return self._need_y(e.plan.sections, r, needwords.group_of(r, False)) if r and e and e.has_plan else 0.0
 
     def _group_needs(self, e: BookEntry | None, needs: list[dict[str, Any]]) -> None:
         """The Needs you rows as groups of cards: one question for all that look alike."""
@@ -775,13 +775,19 @@ class Backend(QObject):
     sectionCount = _p(lambda s: len(s._entry().plan.sections) if s._entry() and s._entry().has_plan else 0, int)
     planSummary = _p(lambda s: s._summary(), str)
     learnedText = _p(lambda s: s._learned_text(), str)
+    mismatchText = _p(lambda s: s._mismatch_text(), str)
     problem = _p(lambda s: s._problem(), str)
     exportEnabled = _p(lambda s: s._export_blocker() == "", bool)
     exportLabel = _p(lambda s: s._export_label(), str)
-    # the 3-step bar over the chapter list (StepBar.qml): 1 Check, 2 Make, 3 Export
+    # the bar over the chapter list (StepBar.qml): 1 Check, 2 Export (two buttons)
     questionsText = _p(lambda s: s._questions_text(), str)
     canMakeParts = _p(lambda s: s._can_make_parts(s._entry()), bool)
-    makeText = _p(lambda s: s._make_text(), str)
+    partsChosen = _p(lambda s: s._parts_chosen(s._entry()), bool)        # which export button is the blue one
+    exportChaptersText = _p(lambda s: s._export_words(False), str)
+    exportPartsText = _p(lambda s: s._export_words(True), str)
+    exportPartsTip = _p(lambda s: s._export_parts_tip(), str)
+    canExportParts = _p(lambda s: s._can_export_parts(), bool)
+    exportedText = _p(lambda s: s._exported_text(), str)
     exportWhyNot = _p(lambda s: s._export_blocker(), str)
     bookExportDone = _p(lambda s: s._book_export_done(), bool)
     modeLabel = _p(lambda s: "Sample papers with marking schemes" if s._entry() and s._entry().plan.mode == BookMode.SAMPLE_PAPERS else "Chapters", str)
@@ -1088,18 +1094,24 @@ class Backend(QObject):
                     used.add(secs[i].paired_with)
         return len([i for i in chosen if i not in used]), front_off
 
-    # ---- the 3-step bar ------------------------------------------------
-    def _part_files_to_write(self, e: BookEntry) -> int:
+    # ---- the step bar (1 Check, 2 Export) ------------------------------
+    def _part_files_to_write(self, e: BookEntry, all_parts: bool | None = None) -> int:
         """The part files the export writes beside the chapters, as the exporter decides them
-        (its _build_jobs: chapters only; "Parts as files", or lines he drew in the chapter).
-        tests/test_step_bar.py checks it against the real exporter's output."""
-        on = bool(self.settings.subsection_files)
+        (its _build_jobs: chapters only; "Parts as files" = all_parts, else only in chapters
+        he drew lines in). tests/test_step_bar.py checks it against the real exporter."""
+        on = bool(self.settings.subsection_files) if all_parts is None else all_parts
         n = 0
         for s in e.plan.sections:
             if s.included and s.kind == SectionKind.CHAPTER and (on or any(x.by_hand for x in s.subsections)):
                 k = len(chapter_parts(s))
                 n += k if k >= 2 else 0
         return n
+
+    def _parts_chosen(self, e: BookEntry | None) -> bool:
+        """The blue button (and Ctrl+E) is "chapters + parts": he asked for parts as files,
+        or he drew part lines in this book."""
+        return self._can_make_parts(e) and (bool(self.settings.subsection_files) or any(
+            s.included and x.by_hand for s in e.plan.sections if s.kind == SectionKind.CHAPTER for x in s.subsections))
 
     @staticmethod
     def _can_make_parts(e: BookEntry | None) -> bool:
@@ -1121,40 +1133,60 @@ class Backend(QObject):
                 out.append(f"{n} {what}" if n == 1 or what.startswith("thing") else f"{n} {what}s")
         return ", ".join(out)
 
-    def _make_text(self) -> str:
-        """The small line under step 2: what comes out besides one PDF per chapter."""
+    def _export_words(self, parts: bool) -> str:
+        """The two export buttons, with how many PDFs each writes."""
         e = self._entry()
         if not e or not e.has_plan:
-            return ""
+            return "Export"
         if e.whole_file:
-            n = self._hand_parts(e)
-            return f"{_plural(n, 'part')} drawn" if n else "draw a line where each part begins"
+            return self._export_label()
+        n = self._files_to_write(e)[0]
         if not self._can_make_parts(e):
-            schemes = any(s.included and s.kind == SectionKind.MARKING_SCHEME for s in e.plan.sections)
-            return ("a PDF for each paper and each marking scheme"
-                    if schemes and self.settings.paper_layout != "combined" else "one PDF for each paper")
-        n = self._part_files_to_write(e)
-        if not self.settings.subsection_files:
-            return f"and {_plural(n, 'part')} you drew" if n else "one PDF for each chapter"
-        if e.parts_running:
-            return "finding the parts…"
+            return f"Export papers ({n})"
+        if not parts:
+            return f"Export chapters ({n})"
+        k = self._part_files_to_write(e, True)
+        return f"Export chapters + parts ({n + k})" if k else "Export chapters + parts"
+
+    def _export_parts_tip(self) -> str:
+        """What "Export chapters + parts" makes, or why there is nothing for it to make."""
+        e = self._entry()
+        if not self._can_make_parts(e):
+            return ""
+        n = self._part_files_to_write(e, True)
         if not n:
-            return "no parts found in this book"
-        doubts = e.part_doubts()
-        return f"{_plural(n, 'part file')} too" + (f", {doubts} to check in step 1" if doubts else "")
+            return ("The parts are still being looked for." if e.parts_running else
+                    "No parts found in this book. In Review (F9) you can click where each part begins.")
+        unsure = sum(1 for s in e.plan.sections if s.included and s.kind == SectionKind.CHAPTER
+                     and not any(x.by_hand for x in s.subsections)
+                     for x in s.subsections if x.certainty == Certainty.CHECK)
+        return (f"{_plural(n, 'part file')} too (theory, MCQs, exercises…), in a folder for each chapter."
+                + (f" Split+ is not sure of {_plural(unsure, 'part')}: they join the questions in step 1." if unsure else ""))
+
+    def _can_export_parts(self) -> bool:
+        e = self._entry()
+        return bool(self._can_make_parts(e) and (e.parts_running or self._part_files_to_write(e, True)))
 
     def _book_export_done(self) -> bool:
-        """This plan, made this way, is written: no edit since, and step 2 still says the same."""
+        """This plan is written: no edit since."""
         e = self._entry()
-        return bool(e and e.has_plan and e.exported_to and not e.unexported
-                    and (e.exported_parts == bool(self.settings.subsection_files) or not self._can_make_parts(e)))
+        return bool(e and e.has_plan and e.exported_to and not e.unexported)
+
+    def _exported_text(self) -> str:
+        """The line under the buttons after an export: what was written."""
+        e = self._entry()
+        if not self._book_export_done():
+            return ""
+        return ("Parts" if e.whole_file else "Papers" if not self._can_make_parts(e)
+                else "Chapters and parts" if e.exported_parts else "Chapters") + " exported"
 
     def _export_label(self) -> str:
+        """The ribbon's Export button (Ctrl+E): what the blue button of the bar writes, in all."""
         e = self._entry()
         if e and e.has_plan and e.whole_file:
             n = self._hand_parts(e)
             return f"Export {n} parts" if n else "Export parts"
-        n = self._files_to_write(e)[0] if e and e.has_plan else 0
+        n = self._files_to_write(e)[0] + self._part_files_to_write(e) if e and e.has_plan else 0
         return f"Export {n} PDF" + ("" if n == 1 else "s") if n else "Export"
 
     def _export_blocker(self, e: BookEntry | None = None) -> str:
@@ -1854,6 +1886,7 @@ class Backend(QObject):
             return
         _keep_hand_parts(e.plan.sections, found.sections)
         e.plan.sections = found.sections
+        self.partsVm.guesses_found(e)
         e.parts_running, e.parts_done = False, True
         e.guess_turns = dict(turns or {})
         self._check_turned_parts(e)        # a page turned while the search ran
@@ -1903,6 +1936,7 @@ class Backend(QObject):
             else:
                 e.guess_turns.pop(p, None)
         if changed:
+            self.partsVm.guesses_found(e)
             self.partsVm.guesses_changed(e.uid)
             if self._entry() is e:
                 gone = sorted(failed & same)
@@ -2006,7 +2040,20 @@ class Backend(QObject):
         stack.append((sections, None, self._sel, what, (turns, doubts)))
         del stack[:-self.UNDO_DEPTH]
 
-    def _undo_pages(self, e: BookEntry, turns: list, doubts: list) -> None:
+    def _remember_all(self, what: str, pages: list, asked_again: list) -> None:
+        """One Undo step for Review's Cancel, which puts the whole book back: chapters and
+        possible starts, the pages' fixes as (page, old, kind), and the questions it asks
+        again (Undo of the Cancel takes those away once more: they are answered then)."""
+        self._remember(what)
+        e = self._entry()
+        stack = self._undo.get(e.uid) if e else None
+        if stack:
+            secs, sugg, sel, what, _ = stack[-1]
+            stack[-1] = (secs, sugg, sel, what, (pages, [], asked_again))
+
+    def _undo_pages(self, e: BookEntry, turns: list, doubts: list, answered: list | tuple = ()) -> None:
+        gone = {id(d) for d in answered}
+        e.page_doubts = [d for d in e.page_doubts if id(d) not in gone]
         for t in turns:
             p, old, kind = (*t, FixKind.ROTATE)[:3]
             fix = next((f for f in e.plan.fixes if f.page == p and f.kind == kind), None)
@@ -2065,7 +2112,6 @@ class Backend(QObject):
         if not stack or e.uid == self._export_uid or not e.has_plan:
             return
         secs, sugg, sel, what, pages = stack.pop()
-        before = {(r["kind"], r["page"], r["title"]) for r in self._needs.rows}
         e.edits += 1
         if pages is not None:             # page turns: only those pages go back
             self._undo_pages(e, *pages)
@@ -2079,10 +2125,6 @@ class Backend(QObject):
             self._sel = sel if 0 <= sel < len(secs) else -1
         self._refresh_plan()
         self.selectedSectionChanged.emit()
-        rows = self._needs.rows
-        if self._reviewing and rows:     # Review shows the doubt the undo brought back (2.5 A2)
-            back = next((k for k, r in enumerate(rows) if (r["kind"], r["page"], r["title"]) not in before), -1)
-            self.selectNeed(back if back >= 0 else max(0, min(self._need, len(rows) - 1)))
         self.message.emit(f"Undone: {what}.")
 
     def _name_of(self, s: Section) -> str:
@@ -2283,6 +2325,34 @@ class Backend(QObject):
         n = e.learned.count
         where = "this book" if e.learned.origin == "book" else "this publisher's books"
         return f"{n} of your earlier fixes to {where} applied (marked learned)." if n > 1 else             f"Your earlier fix to {where} applied (marked learned)."
+
+    def _mismatch_text(self) -> str:
+        """Why the chapters do not add up (a number twice, one the contents page lists that the
+        plan has not), as the plan stands now; "" when they do."""
+        e = self._entry()
+        if not e or not e.has_plan or e.whole_file or e.plan.mode == BookMode.SAMPLE_PAPERS:
+            return ""
+        # once he has set the chapters from the table, his word stands against the contents page
+        return check_plan(e.plan.sections, [] if e.table_used else e.plan.listed)
+
+    def use_chapter_table(self, sections: list[Section]) -> None:
+        """The plan as the chapter table has it, in one Undo step. The parts of its chapters are
+        looked for again (the lines he drew stay)."""
+        e = self._entry()
+        if not e or not e.has_plan or e.uid == self._export_uid:
+            return
+        self._remember("the chapter table")
+        e.table_used = True
+        e.plan.sections, e.plan.suggestions = sections, []
+        self._sel = -1
+        if not e.parts_running:      # a search still running sees the plan changed and starts over
+            e.parts_running, e.parts_done = True, False
+            gen = e.generation
+            self._quality_lane.submit(lambda: self._parts_job(e, gen))
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        count = sum(1 for s in sections if s.kind != SectionKind.FRONT_MATTER)
+        self.message.emit(f"{_plural(count, 'chapter')} set from the table. Ctrl+Z puts the old plan back.")
 
     @Slot()
     def undoLearned(self) -> None:
@@ -2747,22 +2817,12 @@ class Backend(QObject):
     def reviewNeed(self, i: int) -> None:
         """A click on a card's picture: that page large (Review), with the same answers."""
         self.selectNeed(i)
-        self.startReview()
+        self.partsVm.openNeed(i)
 
-    # ---- fast review: one doubt at a time, page large, keys only (2.1 part 3) ----
-    reviewing = Property(bool, lambda s: s._reviewing, notify=reviewChanged)
-    reviewPosition = _pg_prop(lambda s: (f"{s._need + 1} of {len(s._needs.rows)}"
-                                         if s._cur_need() else ""), str)
-    # where Review stands, for its Previous / Next buttons (greyed at either end)
-    reviewIndex = _pg_prop(lambda s: s._need if s._cur_need() else -1, int)
-    reviewRows = _pg_prop(lambda s: len(s._needs.rows), int)
-    reviewQuestion = _pg_prop(lambda s: s._review_question(), str)
-    # how far down the page the start in question is cut (0 = at its top): Review draws the line
+    # ---- a question's words and answers: the same on its card and in Review (reviewvm.py) ----
     needOther = _pg_prop(lambda s: needwords.other_page(s._cur_need()["why"], s._cur_need()["page"])
                          if s._cur_need() and s._cur_need()["kind"] == "section" else 0, int)
-    needCut = _pg_prop(lambda s: s._need_cut(), float)
     needShort = _pg_prop(lambda s: needwords.short_why(s._cur_need()["why"]) if s._cur_need() else "", str)
-    reviewCanMove = _pg_prop(lambda s: bool(s._cur_need() and s._cur_need()["kind"] in ("section", "suggestion")), bool)
     reviewAcceptText = _pg_prop(lambda s: s._review_accept_text(), str)
     reviewRejectText = _pg_prop(lambda s: s._review_reject_text(), str)
 
@@ -2810,34 +2870,22 @@ class Backend(QObject):
 
     @Slot()
     def startReview(self) -> None:
-        e = self._entry()
-        if not e or not e.has_plan or not self._needs.rows:
+        """Needs you's "One at a time" (and F9 there): Review, at the question picked."""
+        if not self._needs.rows:
             self.message.emit("Nothing needs you in this book.")
             return
-        self._reviewing = True
-        self.selectNeed(self._need if self._cur_need() else 0)
-        self.reviewChanged.emit()
-
-    @Slot()
-    def endReview(self) -> None:
-        if self._reviewing:
-            self._reviewing = False
-            self.reviewChanged.emit()
+        self.reviewNeed(self._need if self._cur_need() else 0)
 
     def _review_next(self) -> None:
-        """After an answer the answered row is gone; the same position is now the next doubt."""
+        """After an answer the answered row is gone; the same position is now the next doubt.
+        (Review stays on its chapter and finds its own next question.)"""
+        if self.partsVm.isOpen:
+            return
         rows = self._needs.rows
         if not rows:
-            self.endReview()
             self.message.emit("Nothing left to decide in this book.")
             return
         self.selectNeed(min(max(self._need, 0), len(rows) - 1))
-
-    @Slot(int)
-    def reviewStep(self, step: int) -> None:
-        rows = self._needs.rows
-        if rows:
-            self.selectNeed(max(0, min(len(rows) - 1, (self._need if self._cur_need() else 0) + step)))
 
     @Slot()
     def reviewAccept(self) -> None:
@@ -3017,9 +3065,33 @@ class Backend(QObject):
                                               if s.entry_by_uid(s._export_uid) else ""), notify=exportChanged)
     lastExportFolder = Property(str, lambda s: s._last_export_dir, notify=exportChanged)
 
+    def _options(self) -> ExportOptions:
+        """The export options, with what the button he pressed says about the parts."""
+        o = self.settings.export_options()
+        if self._chapters_only:
+            o.subsection_files = o.drawn_parts = False
+        return o
+
+    @Slot(bool)
+    def exportAs(self, parts: bool) -> None:
+        """The bar's two buttons. "Export chapters" writes the chapters and nothing else, even
+        where he drew part lines; "Export chapters + parts" writes the parts too. The choice is
+        the one setting "Parts as files" (Output tab) and stays for the next book."""
+        if self._export_blocker():
+            self.requestExport()             # says why, and the setting is not touched
+            return
+        if self._can_make_parts(self._entry()) and parts != bool(self.settings.subsection_files):
+            self.setSubsectionFiles(parts)
+        self._request_export(chapters_only=not parts)
+
     @Slot()
     def requestExport(self) -> None:
-        """The Export button: ask for a folder once, ask once about open doubts, then export."""
+        """The ribbon's Export and Ctrl+E: what the bar's blue button does."""
+        self._request_export(chapters_only=False)
+
+    def _request_export(self, chapters_only: bool) -> None:
+        """Ask once about open doubts, then export."""
+        self._chapters_only = chapters_only
         why = self._export_blocker()
         if why:
             self.message.emit(why)
@@ -3058,7 +3130,7 @@ class Backend(QObject):
             return
         e = self._entry()
         choice, self._existing_choice = self._existing_choice or self.settings.if_split, ""
-        book_dir = self._book_dir_for(e.plan.pdf_path, self.settings.export_options())
+        book_dir = self._book_dir_for(e.plan.pdf_path, self._options())
         if choice == "ask" and _has_files(book_dir):
             what = "The parts of this chapter file" if e.whole_file else "This book"
             self.askExisting.emit(f"{what} already {'have' if e.whole_file else 'has'} files in "
@@ -3071,11 +3143,11 @@ class Backend(QObject):
     def _start_export(self, e: BookEntry, choice: str) -> None:
         """Write one book on the export lane (the checks were done by the caller)."""
         plan = copy.deepcopy(e.plan)       # he may keep editing while it writes
-        out_dir, options = self._resolve_existing(plan.pdf_path, self.settings.export_options(), choice)
+        out_dir, options = self._resolve_existing(plan.pdf_path, self._options(), choice)
         lib = None if e.whole_file else self.library()    # a chapter file is not a book of the history
         self._export_uid = e.uid
         self._export_edits = e.edits     # what this export covers (later edits stay unexported)
-        self._export_parts = bool(options.subsection_files)
+        self._export_parts = not self._chapters_only and self._part_files_to_write(e) > 0
         self._export_progress, self._export_stage = 0.0, "Starting"
         self._export_cancel = threading.Event()
         cancel = self._export_cancel
@@ -3187,6 +3259,7 @@ class Backend(QObject):
             if not self._is_ready(e):           # he changed it meanwhile
                 self._batch_skipped.append(f"{book_short(e.name)} (changed, now needs you)")
                 continue
+            self._chapters_only = False
             self._start_export(e, self.settings.if_split)
             return
         done, failed, skipped = self._batch_done, self._batch_failed, self._batch_skipped
@@ -3236,7 +3309,7 @@ class Backend(QObject):
     def _replace_targets(self, e: BookEntry) -> list[Path]:
         """The files a Replace export would write over, as export_book names them."""
         from splitplus.export.exporter import _plan_jobs   # read-only: the same names the export uses
-        out_dir, o = self._resolve_existing(e.plan.pdf_path, self.settings.export_options(), "replace")
+        out_dir, o = self._resolve_existing(e.plan.pdf_path, self._options(), "replace")
         book = naming.safe_name(o.book_name or Path(e.plan.pdf_path).stem, "Book")
         book_dir = Path(out_dir) / book if o.book_subfolder else Path(out_dir)
         jobs = _plan_jobs(copy.deepcopy(e.plan), o, book, book_dir)
@@ -3585,6 +3658,7 @@ class Backend(QObject):
     terms = Property("QVariantMap", lambda s: dict(TERMS), constant=True)
     welcomeSteps = Property("QVariantList", lambda s: list(WELCOME_STEPS), constant=True)
     welcomeTerms = Property("QVariantList", lambda s: [TERMS[k] for k in WELCOME_TERMS], constant=True)
+    isPreview = Property(bool, lambda s: s.preview, constant=True)
     welcomeDue = Property(bool, lambda s: s._real_app and not s.settings.welcome_seen, constant=True)
 
     @Slot()
@@ -3666,6 +3740,10 @@ class Backend(QObject):
     @Slot()
     def checkForUpdates(self, quiet: bool = False) -> None:
         from splitplus import update
+        if self.preview:
+            if not quiet:
+                self.message.emit("This is the Preview. It always runs the newest code, so there is nothing to update.")
+            return
         if self._update_state in ("downloading", "installing"):
             return
         saved = self.settings.update_feed_url

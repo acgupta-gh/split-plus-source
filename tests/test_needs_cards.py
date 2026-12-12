@@ -322,10 +322,11 @@ def test_review_draws_the_line_it_talks_about(make_backend, tmp_path):  # noqa: 
     s[2].certainty, s[2].why = Certainty.CHECK, ONLY_LIST
     b._refresh_plan()
     b.reviewNeed(0)
-    assert b.needCut == 0.38
-    b.reviewStep(1)
-    assert b.needCut == 0
-    b.endReview()
+    ed = b.partsVm                                       # the chapter begins at that line on its first page
+    assert [r["fromY"] for r in ed.pages.rows][0] == 0.38 and ed.questionPage == s[1].start_page
+    ed.nextQuestion()
+    assert [r["fromY"] for r in ed.pages.rows][0] == 0 and ed.chapterIndex == 2
+    ed.close()
     b.selectSection(2)                                   # the chapter's own panel: the same few words
     assert b.sectionShort == "The contents list says so, but the page shows no clear heading."
     assert b.sectionWhy == ONLY_LIST
@@ -356,7 +357,7 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         card = _find(starts, "needCard_1")
         assert card.property("height") < 360 and card.property("width") < 360      # more than one fits
         _click(win, _find(card, "needYes"), Qt.MouseButton.LeftButton)
-        assert e.plan.sections[2].certainty == Certainty.SURE and not b.reviewing
+        assert e.plan.sections[2].certainty == Certainty.SURE and not b.partsVm.isOpen
         QTest.qWait(450)
         _click(win, _find(starts, "needOther"), Qt.MouseButton.LeftButton)
         assert "start" not in _groups(b) and not starts.property("visible")
@@ -393,11 +394,12 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         QTest.qWait(100)
         turn = _find(area, "needGroup_turn")
         _click(win, _find(turn, "needCardPicture"), Qt.MouseButton.LeftButton)
-        assert b.reviewing and b.needPage == 2 and b.reviewQuestion == "Is this page the right way up now?"
+        assert b.partsVm.isOpen and b.needPage == 2 and b.partsVm.questionText == "Is this page the right way up now?"
+        QTest.qWait(150)
         _click(win, win.findChild(QObject, "needTurn180"), Qt.MouseButton.LeftButton)
-        assert b.pageTurns == {"2": 270} and b.needPage == 4 and b.reviewing      # 180 from the turn shown (90)
+        assert b.pageTurns == {"2": 270} and b.needPage == 4 and b.partsVm.isOpen      # 180 from the turn shown (90)
         QTest.keyClick(win, Qt.Key.Key_Escape)
-        assert not b.reviewing and win.property("view") == 1
+        assert not b.partsVm.isOpen and win.property("view") == 1
         assert not [m for m in problems if "qml" in m.lower()], problems
     finally:
         qInstallMessageHandler(None)

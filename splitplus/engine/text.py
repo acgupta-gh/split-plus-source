@@ -46,6 +46,12 @@ def clean_title(s: str, limit: int = 90) -> str:
     return s[:limit]
 
 
+def roman_appendix(title: str) -> str:
+    """'Appendix ll: Answers' -> 'Appendix II: Answers': the capital I read as l."""
+    return re.sub(r"^(Appendix\s+)([lI|]{1,3})(?=\s*(?:[:.\-]|$))", lambda m: m.group(1) + "I" * len(m.group(2)),
+                  title, flags=re.IGNORECASE)
+
+
 def similar(a: str, b: str, ratio: float = 0.8) -> bool:
     """Fuzzy equality of two dense / letter keys (OCR noise, truncation)."""
     if not a or not b:

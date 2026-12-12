@@ -347,27 +347,28 @@ def _doubtful_book(b, path):
 
 
 def test_review_answers_one_doubt_at_a_time(make_backend, tmp_path):
+    """Opened from Needs you: each answer leads on to the next question, the last one closes it."""
     b = make_backend()
     e = _doubtful_book(b, tmp_path / "book.pdf")
     n_sections = len(e.plan.sections)
     second = e.plan.sections[1].start_page
+    ed = b.partsVm
     b.startReview()
-    assert b.reviewing and b.reviewPosition == "1 of 3" and b.needKind == "section"
-    assert b.needPage == second and b.reviewCanMove
-    b.reviewMove(1)                                    # the start is really a page later
-    assert e.plan.sections[1].start_page == second + 1 and b.needPage == second + 1
-    assert b.reviewPosition == "1 of 3"                # still on it until he answers
-    b.reviewAccept()                                   # Enter: now it is right
-    assert e.plan.sections[1].certainty == Certainty.SURE and b.reviewPosition == "1 of 2"
-    b.reviewReject()                                   # Delete: chapter 3 is not a start
-    assert len(e.plan.sections) == n_sections - 1 and b.needKind == "suggestion"
-    b.reviewStep(-1)
-    assert b.reviewPosition == "1 of 1"                # nothing before the last one left
-    b.reviewMove(1)                                    # the possible start, a page later
+    assert ed.isOpen and ed.positionText == "2 of 3" and ed.questionKind == "section" and ed.questionPage == second
+    assert ed.questionText == "Does a new chapter start on this page?" and ed.elsewhere == 2
+    ed.moveStart(1)                                    # the start is really a page later
+    assert e.plan.sections[1].start_page == second + 1 and ed.questionPage == second + 1
+    assert ed.positionText == "2 of 3"                 # still on it until he answers
+    ed.enter()                                         # Enter: now it is right
+    assert e.plan.sections[1].certainty == Certainty.SURE and ed.positionText == "3 of 3"
+    ed.drop()                                          # Delete: chapter 3 is not a start
+    assert len(e.plan.sections) == n_sections - 1
+    assert ed.questionKind == "suggestion" and ed.positionText == "1 of 2"
+    ed.moveStart(1)                                    # the possible start, a page later
     page = e.plan.suggestions[0].page
-    b.reviewAccept()
+    ed.enter()
     assert any(x.start_page == page for x in e.plan.sections)
-    assert not b.reviewing and b.needsCount == 0      # all answered: the review closes itself
+    assert not ed.isOpen and b.needsCount == 0         # all answered: the review closes itself
     assert e.suggestions_taken == [page]
 
 
@@ -386,14 +387,14 @@ def test_review_window_keys(qapp, make_backend, tmp_path):
         QTest.keyClick(win, Qt.Key_Return)             # chapter 2 is right
         QTest.qWait(50)
         assert e.plan.sections[1].certainty == Certainty.SURE
-        QTest.keyClick(win, Qt.Key_Down)
-        assert b.reviewPosition == "2 of 2"
+        QTest.keyClick(win, Qt.Key_F8)
+        assert b.partsVm.questionKind == "suggestion"
         QTest.keyClick(win, Qt.Key_Delete)             # the possible start is not one
         QTest.qWait(50)
-        assert e.plan.suggestions == [] and b.reviewing
+        assert e.plan.suggestions == [] and b.partsVm.isOpen
         QTest.keyClick(win, Qt.Key_Escape)
         QTest.qWait(100)
-        assert not b.reviewing and not view.property("visible")
+        assert not b.partsVm.isOpen and not view.property("visible")
     finally:
         engine.deleteLater()
 

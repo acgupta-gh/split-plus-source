@@ -126,6 +126,17 @@ class Suggestion:
 
 
 @dataclass
+class ListedChapter:
+    """One chapter as the book's own contents page lists it."""
+
+    number: str = ""                 # "3" as printed; "" where the list gives none
+    title: str = ""
+    printed: str = ""                # its pages as printed: "3.1 - 3.42"
+    page: int | None = None          # the PDF page it was matched to
+    pages: int | None = None         # how long the list says it is
+
+
+@dataclass
 class BookPlan:
     """Everything the engine decided about one book; the screen edits it."""
 
@@ -138,6 +149,8 @@ class BookPlan:
     notes: list[str] = field(default_factory=list)
     cancelled: bool = False          # analysis was stopped; sections are empty
     suggestions: list[Suggestion] = field(default_factory=list)   # possible starts he decides on
+    listed: list[ListedChapter] = field(default_factory=list)     # the book's contents page, chapter by chapter
+    mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
 
     def needs_you(self) -> list[Section]:
         return [s for s in self.sections if s.included and s.certainty == Certainty.CHECK]

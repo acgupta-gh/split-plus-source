@@ -322,6 +322,37 @@ class PageReader:
             self._ocr_threads(pages, whole, phase, label)
         self.ocr_seconds += time.perf_counter() - t0
 
+    def peek(self, pages: list[int]) -> dict[int, Page]:
+        """What the pictures of these pages say, whole, without changing the
+        pages (for a page whose text layer cannot be trusted). {} when text
+        recognition is not available."""
+        from ..ocr import ocr_image
+        if not pages or not self.ocr_ok:
+            return {}
+        out: dict[int, Page] = {}
+        jobs = []
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=OCR_THREADS, thread_name_prefix="splitplus-peek") as pool:
+            for no in dict.fromkeys(pages):
+                if self.cancelled():
+                    break
+                try:
+                    img, H, W, segs, _, _ = render_strips(self.doc[no - 1], True)
+                except Exception:
+                    log.warning("render failed", extra={"page": no}, exc_info=True)
+                    continue
+                if img is not None:
+                    jobs.append((no, pool.submit(ocr_image, img), H, W, segs))
+            for no, fut, H, W, segs in jobs:
+                try:
+                    rows = ocr_rows(fut.result(), H, W, segs)
+                except Exception as ex:
+                    log.warning("ocr failed", extra={"page": no, "error": str(ex)})
+                    continue
+                out[no] = Page(no=no, src="ocr", rows=rows, full=True)
+        self.ocr_seconds += time.perf_counter() - t0
+        return out
+
     def _store(self, no: int, rows: list[Row], whole: bool, inkless: bool = False, ink: float = -1.0) -> None:
         p = self.pages[no - 1]
         p.rows = rows

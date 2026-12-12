@@ -37,7 +37,7 @@ from collections import Counter
 from ..models import Certainty, Section, SectionKind
 from .evidence import Book
 from .plan import Start, _alike
-from .text import RE_OPENER_MARK, RE_PART, clean_title, dense, letters, norm_heading
+from .text import RE_OPENER_MARK, RE_PART, clean_title, dense, letters, norm_heading, roman_appendix
 
 TOP_BAND = 0.36
 RE_STOP = re.compile(r"(?:objectiv|thischapter|learningout|chapteroverview|afterstudying|inthischapter|"
@@ -358,6 +358,16 @@ def _fuller(page: str, old: str, vocab: Counter, contents_words: list[str] | Non
     return bool(garbled and covered >= 0.75 and _known_share(page, vocab) > _known_share(old, vocab))
 
 
+def better_print(listed: str, page: str) -> bool:
+    """The opener prints the listed name, a letter or a space apart ('ofa Partner',
+    'Finn' for 'Firm'): its big print was read better than the small list's."""
+    a, b = ([w.lower() for w in RE_WORD.findall(t)] for t in (listed, page))
+    if not b or a == b:
+        return False                      # the same words: the list's own punctuation stays
+    la, lb = letters(listed), letters(page)
+    return abs(len(la) - len(lb)) <= 1 and difflib.SequenceMatcher(None, la, lb, autojunk=False).ratio() >= 0.92
+
+
 def _tidy(title: str) -> str:
     t = re.sub(r"(?<=\w)\s*[=~]+[.\s]*(?=\w)", " - ", title)     # 'Procedures=.Rules' -> 'Procedures - Rules'
     t = re.sub(r"\s*[\u2014\u2013]\s*", " - ", t)                  # a long dash is a dash
@@ -384,6 +394,10 @@ def _on_contents(title: str, contents_words: list[str]) -> bool:
 # the tidy-up
 
 def polish(book: Book, sections: list[Section]) -> None:
+    for s in sections:
+        s.title = roman_appendix(s.title)
+        if s.kind == SectionKind.CHAPTER and not s.number and re.match(r"(?i)appendix\b", s.title):
+            s.kind = SectionKind.APPENDIX
     chapters = [s for s in sections if s.kind == SectionKind.CHAPTER]
     if not chapters:
         return
@@ -402,6 +416,9 @@ def polish(book: Book, sections: list[Section]) -> None:
         if unnamed and on_page and _known_share(on_page, vocab) >= 0.7:
             new = on_page
         elif on_page and _known_share(on_page, vocab) >= 0.7 and _fuller(on_page, old, vocab, contents_words):
+            new = on_page
+        elif s.start_page in book.confirmed and better_print(_strip_number(old), on_page):
+            s.number = s.number or (lead_number(old)[1] or "")
             new = on_page
         else:
             new = old

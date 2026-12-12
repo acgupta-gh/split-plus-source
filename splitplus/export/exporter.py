@@ -307,7 +307,7 @@ def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> l
         stem = naming.fit_stem(folder, pattern, book, num, title)
         segs = [_seg(x, crop, _part_label(x)) for x in group]
         jobs.append(_Job(kind, title or stem, folder, stem, segs, part, num, str(s.number or "").strip()))
-        if s.kind == SectionKind.CHAPTER and (o.subsection_files or any(x.by_hand for x in s.subsections)):
+        if s.kind == SectionKind.CHAPTER and (o.subsection_files or (o.drawn_parts and any(x.by_hand for x in s.subsections))):
             jobs.extend(_sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
                                   book, num, title or stem, crop, part))
     _unique_stems(jobs, reserved={naming.safe_name(f"{book} - {INDEX_SUFFIX}").lower()}, book_dir=book_dir)
@@ -898,7 +898,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             jobs = _plan_jobs(plan, o, book, book_dir)
             if not jobs:
                 raise _Refused("Nothing to export: no sections are ticked for export.")
-            if MidPage(o.mid_page) == MidPage.CROP:
+            if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)
             old_files = _old_record(book_dir) if o.overwrite else []
             exported = sorted({p for j in jobs for p, *_ in j.pages()})

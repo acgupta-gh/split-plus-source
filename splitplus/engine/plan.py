@@ -116,7 +116,7 @@ def snap_to_headings(book: Book) -> None:
         return max((c.weight for c in book.clues.get(no, []) if c.source == "heading"
                     and c.kind in ("chapter", "paper", "scheme", "")), default=0.0)
 
-    def fits(q: int, movable: list[Clue]) -> bool:
+    def fits(q: int, movable: list[Clue], no: int) -> bool:
         """The heading on q can be the one the moved clue names: it names a
         kind of section, or its words match the contents title."""
         here = book.clues.get(q, [])
@@ -125,6 +125,10 @@ def snap_to_headings(book: Book) -> None:
             return False      # q is where the contents list puts another section ('Special Tips ... R.51',
             # 'Answers ... R.53'): its heading is that section's
         heads = [c for c in here if c.source == "heading" and c.weight >= 0.45]
+        if no in book.confirmed:
+            # this very page prints the listed title, where the whole list puts
+            # it: only a heading with the same name can open the section earlier
+            return any(_alike(h.title, m.title) for h in heads for m in movable if m.title)
         for h in heads:
             for m in movable:
                 # a chapter's entry does not move onto a test / paper heading (a
@@ -145,7 +149,7 @@ def snap_to_headings(book: Book) -> None:
         for q in (no - 1, no - 2, no - 3, no + 1, no + 2):
             if q > no and any(c.note == TITLE_PRINTED for c in movable):
                 break       # the contents title is printed on this very page: the section does not open later
-            if 1 <= q <= book.n and heading_w(q) >= 0.45 and fits(q, movable):
+            if 1 <= q <= book.n and heading_w(q) >= 0.45 and fits(q, movable, no):
                 between = range(min(q, no) + 1, max(q, no))
                 if any(heading_w(b) >= 0.45 for b in between):
                     break

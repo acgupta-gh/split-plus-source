@@ -85,6 +85,9 @@ class Book:
     held: list = field(default_factory=list)            # (page, title, kind, why): kept from being starts by a rule, offered
     run_pages: set[int] = field(default_factory=set)    # headings that one numbered run of look-alikes confirms
     ink_fn: object = None          # page -> share of dark pixels on the whole page (picture pages), or None
+    peek: object = None            # pages -> {page: Page read from its picture}, or None (no text recognition)
+    confirmed: set[int] = field(default_factory=set)    # fitted first pages whose picture prints the listed title
+    by_length: set[int] = field(default_factory=set)    # first pages only the contents list's lengths vouch for
     _ink: dict = field(default_factory=dict)
 
     @property
@@ -134,10 +137,19 @@ class Book:
             self.clues[no].append(clue)
 
 
+def reread_contents(book: "Book") -> None:
+    book.contents_pages.clear()
+    book.entries = []
+    contents_pass(book, book.front_span)
+
+
 def gather(book: "Book", mode_hint: str | None) -> None:
     """Every source adds its clues, in the order they depend on each other."""
+    from .ranges import contents_from_picture, fit_contents
     folio_pass(book)
     contents_pass(book, book.front_span)
+    contents_from_picture(book)
+    fit_contents(book)
     running_pass(book)
     heading_pass(book, mode_hint)
     series_pass(book)
@@ -280,7 +292,9 @@ def folio_restart_pass(book: Book) -> None:
         if last is not None and not (last < c <= last + 3):
             continue      # "40.1" amid chapters 21 and 22: a misread folio
         last = c
-        book.add(start, Clue("folio", 0.45, "chapter", f"Chapter {c}", c, f"printed pages restart at {c}.1"))
+        book.add(start, Clue("folio", 0.45, "chapter", f"Chapter {c}", c, f"printed pages restart at {c}.1")
+                 if start not in book.by_length else
+                 Clue("folio", 0.2, "chapter", f"Chapter {c}", c, f"the contents list's lengths put {c}.1 here"))
     # a lettered series beginning at 1-3 (A-1, P-1, QP-1): a new block of the book
     first: dict[str, tuple[int, int]] = {}
     for ser, num, pdf in sorted(book.folios, key=lambda x: x[2]):
@@ -919,6 +933,9 @@ def _entry_line(text: str) -> str:
                   r"[.,'\u2019;:]\s?(\d{1,3})\s*$", line)
     if m and m.group(1) == m.group(3) and int(m.group(2)) < int(m.group(4)):
         line = f"{line[:m.start()]}{m.group(1)}.{m.group(2)} - {m.group(3)}.{m.group(4)}"
+    # '4.1  4.26': the dash not read at all; only from a chapter's first page to a later page of it
+    line = re.sub(r"(?<![\d.])(\d{1,2})\.1\s+\1\.(\d{1,3})\s*$",
+                  lambda m: f"{m.group(1)}.1 - {m.group(1)}.{m.group(2)}" if int(m.group(2)) > 1 else m.group(0), line)
     # 'R;l3 - R.16': the same in a lettered range, a 1 read as l
     m = re.search(r"(?<![A-Za-z])([A-Z]{1,3})\s?[.;:,]\s?([lI|\d]\d{0,2})\s*[" + DASH + r"'\u2019~]+\s*\1\s?[.;:,]\s?"
                   r"([lI|\d]\d{0,2})\s*$", line)
@@ -965,91 +982,102 @@ def _dot(m: re.Match) -> str:
     return f"{m.group(1)}.{m.group(2)}"
 
 
+def page_entries(book: Book, p: Page, known: set[int], need_word: bool = False) -> tuple[list[dict], bool]:
+    """(the entries read on the page, is it a contents list?). `known`: the
+    contents pages found so far (a list runs on over the next page).
+    need_word: only a page that says 'Contents' (or follows one that does)."""
+    front_span = book.front_span
+    rows = p.rows
+    has_word = any(RE_CONTENTS_WORD.match(lead_strip(r.dense)) and len(letters(r.text)) <= 25
+                   for r in rows if r.y < 0.3)
+    if not has_word and p.no > front_span and p.no - 1 not in known:
+        return [], False
+    if need_word and not has_word and p.no - 1 not in known:
+        return [], False
+    found = []
+    pending = ""
+    breaks = set()      # a Part heading before found[i]: its numbers may start again
+    for r in rows:
+        if part_label(r.readable):
+            breaks.add(len(found))
+        line = _entry_line(r.readable)
+        m = RE_ENTRY.match(line)
+        bare = None if m else RE_BARE_RANGE.match(line)
+        if bare and bare.group(1) == bare.group(2) and found and "." in found[-1]["num"]:
+            # '6.1 - 6.64' alone, between entries printed the same way: the
+            # line's name was not read, its chapter and pages were
+            found.append({"title": f"Chapter {bare.group(1)}", "series": "", "num": f"{bare.group(1)}.1",
+                          "page": p.no, "y": r.y, "dash": True, "end": None, "last": int(bare.group(3)), "nameless": True})
+            pending = ""
+            continue
+        if not m:
+            rd = r.readable.strip()
+            pending = rd if re.match(r"^\W{0,3}\d{1,2}\s*\.", rd) and len(rd) < 90 else ""
+            continue
+        title = lead_strip(m.group(1)).strip(" .-:")
+        if pending and not re.match(r"^\d", title):
+            title = f"{lead_strip(pending)} {title}"
+        pending = ""
+        numbered = re.match(r"^\d{1,2}\s*[.)]", title) and len(letters(title)) >= 4
+        # a one-word title with a page range ('Poverty 70-85') is a contents
+        # line: a range of pages is what a contents list prints
+        ranged = bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)) \
+            and re.fullmatch(r"[A-Za-z][A-Za-z ,&'-]*[a-z]", title.strip()) and len(letters(title)) >= 5
+        if not numbered and not ranged and (len(letters(title)) < 8 and not re.search(r"[A-Za-z]{3,}\W+\w*\d", title)
+                             or len(re.findall(r"[A-Za-z]{2,}", title)) < 2 and len(letters(title)) < 10):
+            continue
+        num = m.group(3).replace(" ", "")
+        rng = re.search(r"[" + DASH + r"]\s*(\d{1,2})\.\d{1,3}\s*$", line)
+        if "." not in num and rng:
+            num = f"{rng.group(1)}.1"     # "Ledger 9,1-9.22": chapter 9 starts at 9.1
+        found.append({"title": title, "series": (m.group(2) or "").lower(), "num": num, "page": p.no,
+                      "y": r.y, "dash": bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)),
+                      "end": int(rng_end.group(1)) if (rng_end := re.search(r"\d\s*[" + DASH + r"]\s*(\d{1,3})\s*$",
+                                                                              line)) else None,
+                      "last": _range_last(line)})
+    # "Topper's Sheet ... 25 44": a page range whose dash the scan lost; the
+    # entry starts on the first number (only where the list gives ranges)
+    if sum(1 for f in found if f["dash"]) >= 2:
+        prev = prev_end = 0
+        for f in found:
+            mm = re.match(r"^(.*?[A-Za-z)].*?)[\s.·…_]+(\d{1,3})$", f["title"])
+            if not f["dash"] and mm and "." not in f["num"] and 0 < int(f["num"]) - int(mm.group(2)) <= 150:
+                first = int(mm.group(2))
+                # "Sample Paper 2 15" is paper 2 on page 15; a range goes on
+                # from where the entry before it ended
+                numbered = re.search(r"(?i)(paper|chapter|unit|part|test|set|no\.?|project)\W*$", mm.group(1))
+                if first == prev_end + 1 or (first >= prev and not numbered):
+                    f["end"] = int(f["num"])
+                    f["title"], f["num"] = mm.group(1).strip(" .-:"), mm.group(2)
+            if "." not in f["num"]:
+                prev = int(f["num"])
+            prev_end = f.get("end") or 0
+    # 1.12 comes after 1.6: dotted numbers compare chapter first, then page
+    nums = [(int(f["num"].split(".")[0]) * 1000 + int(f["num"].split(".")[1]) if "." in f["num"]
+             else int(f["num"])) / (1000 if "." in f["num"] else 1)
+            + (1000 * (ord(f["series"][0]) - 96) if f["series"] else 0) for f in found]
+    # a new lettered series (P.1, SP.1, QP.1 after chapter pages) starts its own order
+    increasing = sum(1 for i, (a, b) in enumerate(zip(nums, nums[1:]), 1)
+                     if b > a or i in breaks or found[i]["series"] != found[i - 1]["series"])
+    texty = sum(1 for r in rows if len(letters(r.text)) >= 4)
+    plain = sorted(int(float(x)) for x in nums if x < 1000)
+    spread = plain[-1] - plain[0] if plain else 0
+    page_like = (spread >= 15 or any(x >= 1000 for x in nums) or any("." in f["num"] for f in found)) \
+        and len(found) >= 0.35 * texty
+    ok_order = len(found) >= 2 and increasing >= 0.7 * (len(found) - 1)
+    is_contents = (has_word and len(found) >= 3 and ok_order) or \
+        (p.no <= front_span and len(found) >= 5 and page_like and ok_order) or \
+        (p.no - 1 in known and len(found) >= 3 and ok_order
+         and len(found) >= 0.25 * texty)
+    return found, bool(is_contents)
+
+
 def contents_pass(book: Book, front_span: int) -> None:
     entries = []
     for p in book.pages:
         if not p.full or not p.rows:
             continue
-        rows = p.rows
-        has_word = any(RE_CONTENTS_WORD.match(lead_strip(r.dense)) and len(letters(r.text)) <= 25
-                       for r in rows if r.y < 0.3)
-        if not has_word and p.no > front_span and p.no - 1 not in book.contents_pages:
-            continue
-        found = []
-        pending = ""
-        breaks = set()      # a Part heading before found[i]: its numbers may start again
-        for r in rows:
-            if part_label(r.readable):
-                breaks.add(len(found))
-            line = _entry_line(r.readable)
-            m = RE_ENTRY.match(line)
-            bare = None if m else RE_BARE_RANGE.match(line)
-            if bare and bare.group(1) == bare.group(2) and found and "." in found[-1]["num"]:
-                # '6.1 - 6.64' alone, between entries printed the same way: the
-                # line's name was not read, its chapter and pages were
-                found.append({"title": f"Chapter {bare.group(1)}", "series": "", "num": f"{bare.group(1)}.1",
-                              "page": p.no, "y": r.y, "dash": True, "end": None, "last": int(bare.group(3)), "nameless": True})
-                pending = ""
-                continue
-            if not m:
-                rd = r.readable.strip()
-                pending = rd if re.match(r"^\W{0,3}\d{1,2}\s*\.", rd) and len(rd) < 90 else ""
-                continue
-            title = lead_strip(m.group(1)).strip(" .-:")
-            if pending and not re.match(r"^\d", title):
-                title = f"{lead_strip(pending)} {title}"
-            pending = ""
-            numbered = re.match(r"^\d{1,2}\s*[.)]", title) and len(letters(title)) >= 4
-            # a one-word title with a page range ('Poverty 70-85') is a contents
-            # line: a range of pages is what a contents list prints
-            ranged = bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)) \
-                and re.fullmatch(r"[A-Za-z][A-Za-z ,&'-]*[a-z]", title.strip()) and len(letters(title)) >= 5
-            if not numbered and not ranged and (len(letters(title)) < 8 and not re.search(r"[A-Za-z]{3,}\W+\w*\d", title)
-                                 or len(re.findall(r"[A-Za-z]{2,}", title)) < 2 and len(letters(title)) < 10):
-                continue
-            num = m.group(3).replace(" ", "")
-            rng = re.search(r"[" + DASH + r"]\s*(\d{1,2})\.\d{1,3}\s*$", line)
-            if "." not in num and rng:
-                num = f"{rng.group(1)}.1"     # "Ledger 9,1-9.22": chapter 9 starts at 9.1
-            found.append({"title": title, "series": (m.group(2) or "").lower(), "num": num, "page": p.no,
-                          "y": r.y, "dash": bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)),
-                          "end": int(rng_end.group(1)) if (rng_end := re.search(r"\d\s*[" + DASH + r"]\s*(\d{1,3})\s*$",
-                                                                                  line)) else None,
-                          "last": _range_last(line)})
-        # "Topper's Sheet ... 25 44": a page range whose dash the scan lost; the
-        # entry starts on the first number (only where the list gives ranges)
-        if sum(1 for f in found if f["dash"]) >= 2:
-            prev = prev_end = 0
-            for f in found:
-                mm = re.match(r"^(.*?[A-Za-z)].*?)[\s.·…_]+(\d{1,3})$", f["title"])
-                if not f["dash"] and mm and "." not in f["num"] and 0 < int(f["num"]) - int(mm.group(2)) <= 150:
-                    first = int(mm.group(2))
-                    # "Sample Paper 2 15" is paper 2 on page 15; a range goes on
-                    # from where the entry before it ended
-                    numbered = re.search(r"(?i)(paper|chapter|unit|part|test|set|no\.?|project)\W*$", mm.group(1))
-                    if first == prev_end + 1 or (first >= prev and not numbered):
-                        f["end"] = int(f["num"])
-                        f["title"], f["num"] = mm.group(1).strip(" .-:"), mm.group(2)
-                if "." not in f["num"]:
-                    prev = int(f["num"])
-                prev_end = f.get("end") or 0
-        # 1.12 comes after 1.6: dotted numbers compare chapter first, then page
-        nums = [(int(f["num"].split(".")[0]) * 1000 + int(f["num"].split(".")[1]) if "." in f["num"]
-                 else int(f["num"])) / (1000 if "." in f["num"] else 1)
-                + (1000 * (ord(f["series"][0]) - 96) if f["series"] else 0) for f in found]
-        # a new lettered series (P.1, SP.1, QP.1 after chapter pages) starts its own order
-        increasing = sum(1 for i, (a, b) in enumerate(zip(nums, nums[1:]), 1)
-                         if b > a or i in breaks or found[i]["series"] != found[i - 1]["series"])
-        texty = sum(1 for r in rows if len(letters(r.text)) >= 4)
-        plain = sorted(int(float(x)) for x in nums if x < 1000)
-        spread = plain[-1] - plain[0] if plain else 0
-        page_like = (spread >= 15 or any(x >= 1000 for x in nums) or any("." in f["num"] for f in found)) \
-            and len(found) >= 0.35 * texty
-        ok_order = len(found) >= 2 and increasing >= 0.7 * (len(found) - 1)
-        is_contents = (has_word and len(found) >= 3 and ok_order) or \
-            (p.no <= front_span and len(found) >= 5 and page_like and ok_order) or \
-            (p.no - 1 in book.contents_pages and len(found) >= 3 and ok_order
-             and len(found) >= 0.25 * texty)
+        found, is_contents = page_entries(book, p, book.contents_pages)
         if not is_contents:
             continue
         book.contents_pages.add(p.no)
@@ -1117,7 +1145,9 @@ def map_contents(book: Book) -> None:
         numm = re.match(r"^\W{0,2}(\d{1,2})\s*[.)]?\s", title)
         cnum = int(numm.group(1)) if numm else (hit[1] if hit else None)
         target, votes = None, 0
-        if "." in e["num"]:
+        if e.get("fit"):
+            target, votes = e["fit"], 3       # the whole list was fitted to the book (ranges.py)
+        elif "." in e["num"]:
             c, k = (int(x) for x in e["num"].split("."))
             if c in book.dotted:
                 target, votes = book.dotted[c] + (k - 1), 3
@@ -1163,7 +1193,12 @@ def map_contents(book: Book) -> None:
         tk = letters(re.sub(r"^\W*\d{1,2}\s*[.)]?\s*", "", title))[:40]
         if len(tk) >= 6 and not e.get("nameless"):     # "Chapter 6" stands in for a name never read
             for q in (target, target - 1, target + 1, target - 2, target + 2):
-                if 1 <= q <= book.n and q not in book.contents_pages and _title_on_page(book, book.page(q), tk):
+                if q != target and (book.chapter_of(q) or (0, 1))[1] > 1:
+                    continue      # the page number says it is inside a chapter: the title is its running header
+                if 1 <= q <= book.n and q not in book.contents_pages and (
+                        _title_on_page(book, book.page(q), tk)
+                        or (q == target and book.page(q).rows and prints_title(book.page(q).rows, tk, 0.5)
+                            and not _running_line(book.page(q).rows[0], 1.0))):
                     pending.append((e, q, Clue("contents", 0.35, kind, title, cnum, TITLE_PRINTED)))
                     break
         e["cnum"] = cnum
@@ -1451,6 +1486,30 @@ def _entry_kind(e: dict) -> str:
 
 def _title_key(title: str) -> str:
     return letters(re.sub(r"^\W*\d{1,2}\s*[.)]?\s*", "", clean_title(title)))[:40]
+
+
+def fold(s: str) -> str:
+    """Letters that look alike in print, made one: 'lntroduction' is 'Introduction'."""
+    return letters(s).replace("i", "l").replace("j", "l")
+
+
+def prints_title(rows: list[Row], key: str, limit: float = 0.6) -> bool:
+    """The title is printed in the upper part of the page, over one line or
+    several ('Meaning, Scope / and Importance / of Statistics')."""
+    key = fold(key)
+    if len(key) < 5:
+        return False
+    parts = [fold(r.text) for r in rows if r.y < limit]
+    parts = [p for p in parts if p]
+    for i in range(len(parts)):
+        run = ""
+        for p in parts[i:i + 4]:
+            run += p
+            if len(run) > 1.4 * len(key) + 8:
+                break
+            if key == run or (len(key) >= 8 and len(run) >= 0.8 * len(key) and similar(key, run, 0.85)):
+                return True
+    return False
 
 
 def _title_on_page(book: Book, p: Page, tk: str) -> bool:

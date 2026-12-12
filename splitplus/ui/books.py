@@ -66,13 +66,14 @@ class BookEntry:
     file_info: object = None           # library.splitfile.SplitFileInfo when Split+'s record lists it
     detect_whole: bool = True
     repaired: bool = False             # the PDF was damaged; PyMuPDF repaired it on opening
+    table_used: bool = False             # his chapter table made the plan: the contents page no longer overrules it
     learned_turns: dict = field(default_factory=dict)   # page -> degrees put back from his last export          # look for that record when added (False: he chose how to open it)
     # his edits (plan, turns, part lines) since the last finished export: closing the window or
     # an update asks first while any book has some. A count, not a flag: an edit made WHILE an
     # export writes is not covered by it (the export works on a copy taken when it started).
     edits: int = 0
     exported_edits: int = 0
-    exported_parts: bool = False       # that export also wrote the parts as files (step 2 of the bar)
+    exported_parts: bool = False       # that export also wrote the parts as files (the bar says so)
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
 
     @property
