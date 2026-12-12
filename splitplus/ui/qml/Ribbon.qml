@@ -19,7 +19,6 @@ Rectangle {
         { key: "chapters", label: app.modeLabel === "Chapters" ? "Chapters" : "Papers", tip: "C" },
         { key: "pages", label: "Pages", tip: "P" },
         { key: "output", label: "Output", tip: "O" },
-        { key: "files", label: "Files", tip: "F" },
         { key: "help", label: "Help", tip: "Y" }
     ]
     signal addBooks()
@@ -45,6 +44,17 @@ Rectangle {
         if (collapsed) drop.open()
     }
     function commandDone() { if (drop.opened) drop.close() }
+    // "More" on the Output tab. A press outside the panel closes it, its own button included:
+    // the click that ends that press (however slow) must not open it again.
+    property bool moreWasOpen: false
+    function toggleMore() {
+        const was = moreWasOpen
+        moreWasOpen = false
+        if (more.visible) { more.close(); return }
+        if (was) return
+        more.x = Math.max(8, Math.min(moreButton.mapToItem(ribbon, 0, 0).x, ribbon.width - more.width - 10))
+        more.open()
+    }
     function findTip(item, letter) {
         if (!item) return null
         for (var i = 0; i < item.children.length; i++) {
@@ -76,9 +86,11 @@ Rectangle {
                 }
                 keyTips.setLevel(0)
             } else if (keyTips.level === 2) {
-                var c = ribbon.findTip(stack.children[ribbon.current], letter)
+                var c = (more.visible ? ribbon.findTip(moreBody, letter) : null)
+                        || ribbon.findTip(stack.children[ribbon.current], letter)
                 keyTips.setLevel(0)
                 if (c) { c.activate(); ribbon.commandDone() }
+                if (c === moreButton && more.visible) keyTips.setLevel(2)    // on to the letters inside it
             }
         }
         function onLevelChanged() {
@@ -251,6 +263,139 @@ Rectangle {
         background: Rectangle {
             color: Theme.raised
             border.color: Theme.line
+        }
+    }
+
+    // ---- Output > More: the settings chosen once (each saves at once; Esc, Close or a click outside closes)
+    Popup {
+        id: more
+        objectName: "morePanel"
+        y: ribbon.height - 4
+        padding: 16
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 8
+            color: Theme.card
+            border.color: Theme.line
+        }
+        component MoreTitle: Label {
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            color: Theme.subtext
+            Layout.bottomMargin: 2
+        }
+        contentItem: ColumnLayout {
+            id: moreBody
+            objectName: "moreBody"
+            spacing: 12
+            RowLayout {
+                spacing: 28
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 6
+                    MoreTitle { text: "Inside each file" }
+                    RibbonCheck {
+                        objectName: "bookmarksCheck"
+                        text: "Bookmarks"
+                        keyTip: "B"
+                        checked: app.bookmarks
+                        enabled: app.bookmarksSupported
+                        hint: "A clickable outline in every file: its parts (MCQs, answers...), or the paper and its marking scheme."
+                        onChangedByHim: function(on) { app.setBookmarks(on) }
+                    }
+                    RibbonCheck {
+                        objectName: "searchableTextCheck"
+                        text: "Searchable text"
+                        keyTip: "T"
+                        checked: app.searchableText
+                        hint: "Adds invisible text to scanned pages so they can be searched. Takes about 0.1 to 0.3 s a page."
+                        onChangedByHim: function(on) { app.setSearchableText(on) }
+                    }
+                    RibbonCombo {
+                        objectName: "midPage"
+                        boxWidth: 172
+                        popupWidth: 330
+                        shortModel: ["Shared page: cut", "Shared page: whole"]
+                        keyTip: "D"
+                        model: app.midPageOptions
+                        currentIndex: app.midPageIndex
+                        hint: "When a chapter starts part-way down a page: cut the page at the line (text stays selectable), or put the whole page in both files."
+                        onActivated: function(i) { app.setMidPage(i) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 6
+                    MoreTitle { text: "Folders" }
+                    RibbonCheck {
+                        objectName: "cocFoldersCheck"
+                        text: "Class folders"
+                        keyTip: "C"
+                        checked: app.cocFolders
+                        hint: "Only for books named class_WB_type_publisher_year, like 11A_WB_TB_ABC_2025-26: "
+                              + "they go into <class>\\<type>\\<book> folders (11A\\TB\\…). Other books are not affected."
+                        onChangedByHim: function(on) { app.setCocFolders(on) }
+                    }
+                    RibbonCheck {
+                        objectName: "partFoldersCheck"
+                        text: "Part folders"
+                        keyTip: "G"
+                        checked: app.partFolders
+                        enabled: app.partFoldersSupported
+                        hint: app.partFoldersSupported
+                              ? "A book with Parts (Part A, Part B...): one folder for each Part."
+                              : "One folder for each Part of a book: comes with the next engine update."
+                        onChangedByHim: function(on) { app.setPartFolders(on) }
+                    }
+                    RibbonCheck {
+                        objectName: "indexFileCheck"
+                        text: "Index file"
+                        keyTip: "X"
+                        checked: app.indexFile
+                        hint: "An Index.pdf and Index.csv listing every file with its title and source pages."
+                        onChangedByHim: function(on) { app.setIndexFile(on) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 6
+                    MoreTitle { text: "After export" }
+                    RibbonCheck {
+                        objectName: "openAfterExportCheck"
+                        text: "Open the folder"
+                        keyTip: "A"
+                        checked: app.openAfterExport
+                        hint: "When an export finishes, open the book's folder in Explorer."
+                        onChangedByHim: function(on) { app.setOpenAfterExport(on) }
+                    }
+                    RibbonCombo {
+                        objectName: "ifSplitCombo"
+                        caption: "Already split"
+                        boxWidth: 190
+                        keyTip: "L"
+                        model: app.ifSplitOptions
+                        currentIndex: app.ifSplitIndex
+                        hint: "When the book's folder already has files from an earlier split."
+                        onActivated: function(i) { app.setIfSplit(i) }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: "Saved as you change them, for every book."
+                    font.pixelSize: 12
+                    color: Theme.faint
+                }
+                ActionButton {
+                    objectName: "moreClose"
+                    implicitHeight: 28
+                    text: "Close"
+                    onClicked: more.close()
+                }
+            }
         }
     }
 
@@ -694,6 +839,8 @@ Rectangle {
             }
 
             // -------------------------------------------------------- Output
+            // One tab since 2.8 (it was two, Output and Files): what is chosen per book is here,
+            // what is set once and forgotten is under More. A key-tip letter is used once in all of it.
             Row {
                 objectName: "pane_output"
                 RibbonGroup {
@@ -714,11 +861,11 @@ Rectangle {
                         onClicked: app.useBesideBook()
                     }
                     ColumnLayout {
-                        spacing: 2
+                        spacing: 4
                         Label {
                             objectName: "outputFolderLabel"
-                            Layout.preferredWidth: 150
-                            Layout.maximumWidth: 150
+                            Layout.preferredWidth: ribbon.compact ? 96 : 130
+                            Layout.maximumWidth: 130
                             text: app.outputFolder !== "" ? app.outputFolder : "Beside each book"
                             elide: Text.ElideMiddle
                             font.pixelSize: 12
@@ -726,15 +873,6 @@ Rectangle {
                             ToolTip.visible: outMouse.containsMouse
                             ToolTip.text: "This book goes to: " + app.exportTarget
                             MouseArea { id: outMouse; anchors.fill: parent; hoverEnabled: true }
-                        }
-                        RibbonCheck {
-                            objectName: "cocFoldersCheck"
-                            text: "Class folders"
-                            keyTip: "C"
-                            checked: app.cocFolders
-                            hint: "Only for books named class_WB_type_publisher_year, like 11A_WB_TB_ABC_2025-26: "
-                                  + "they go into <class>\\<type>\\<book> folders (11A\\TB\\…). Other books are not affected."
-                            onChangedByHim: function(on) { app.setCocFolders(on) }
                         }
                         RibbonButton {
                             objectName: "ribbonOpenOutput2"
@@ -745,59 +883,40 @@ Rectangle {
                     }
                 }
                 RibbonGroup {
-                    label: "After export"
+                    label: "Files"
                     ColumnLayout {
-                        spacing: 2
+                        spacing: 1
                         RibbonCheck {
-                            objectName: "openAfterExportCheck"
-                            text: "Open the folder"
-                            keyTip: "A"
-                            checked: app.openAfterExport
-                            hint: "When an export finishes, open the book's folder in Explorer."
-                            onChangedByHim: function(on) { app.setOpenAfterExport(on) }
+                            objectName: "subsectionFilesCheck"
+                            text: "Parts as files"
+                            keyTip: "R"
+                            checked: app.subsectionFiles
+                            hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own. The same as step 2 of the bar over the chapter list."
+                            onChangedByHim: function(on) { app.setSubsectionFiles(on) }
+                        }
+                        RibbonCheck {
+                            objectName: "frontMatterCheck"
+                            text: "Front matter too"
+                            keyTip: "M"
+                            checked: app.includeFrontMatter
+                            hint: "Also export the cover and contents pages as a file."
+                            onChangedByHim: function(on) { app.setIncludeFrontMatter(on) }
                         }
                         RibbonCombo {
-                            objectName: "ifSplitCombo"
-                            caption: "Already split"
-                            boxWidth: 190
-                            keyTip: "L"
-                            model: app.ifSplitOptions
-                            currentIndex: app.ifSplitIndex
-                            hint: "When the book's folder already has files from an earlier split."
-                            onActivated: function(i) { app.setIfSplit(i) }
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Quality and size"
-                    ColumnLayout {
-                        spacing: 2
-                        RibbonCombo {
-                            objectName: "preset"
-                            caption: "Quality"
-                            boxWidth: 168
-                            keyTip: "Q"
-                            model: app.presetOptions
-                            currentIndex: app.presetIndex
-                            hint: app.presetMeaning
-                            onActivated: function(i) { app.setPreset(i) }
-                        }
-                        RibbonCombo {
-                            objectName: "compression"
-                            boxWidth: 168
+                            objectName: "sizeCap"
+                            boxWidth: ribbon.compact ? 140 : 168
                             popupWidth: 250
-                            shortModel: ["Compression: off", "Smaller (identical)", "Much smaller"]
-                            keyTip: "Z"
-                            model: app.compressionOptions
-                            currentIndex: app.compressionIndex
-                            hint: app.compressionMeaning
-                            onActivated: function(i) { app.setCompression(i) }
+                            shortModel: ["Size: no limit", "Size: 10 MB", "Size: 25 MB", "Size: 50 MB"]
+                            keyTip: "S"
+                            model: app.sizeCapOptions
+                            currentIndex: app.sizeCapIndex
+                            hint: "For WhatsApp or e-mail: bigger chapters are split into Part 1, Part 2…"
+                            onActivated: function(i) { app.setSizeCap(i) }
                         }
                     }
                 }
                 RibbonGroup {
                     label: "Names"
-                    separator: false
                     GridLayout {
                         columns: 2
                         rowSpacing: 8
@@ -805,7 +924,7 @@ Rectangle {
                         Label { text: "Chapters"; font.pixelSize: 12; color: Theme.subtext }
                         RibbonCombo {
                             objectName: "naming"
-                            boxWidth: 176
+                            boxWidth: ribbon.compact ? 136 : 176
                             popupWidth: 330
                             shortModel: ["Book - Ch-06 - Title", "06 Title", "Chapter 06 - Title"]
                             keyTip: "N"
@@ -817,7 +936,7 @@ Rectangle {
                         Label { text: "Papers"; font.pixelSize: 12; color: Theme.subtext }
                         RibbonCombo {
                             objectName: "layout"
-                            boxWidth: 176
+                            boxWidth: ribbon.compact ? 136 : 176
                             popupWidth: 330
                             shortModel: ["Two files", "One file", "Two folders"]
                             keyTip: "P"
@@ -828,98 +947,44 @@ Rectangle {
                         }
                     }
                 }
-            }
-
-            // ----------------------------------------------------------- Files
-            // (its own tab since 2.4: with the size choices added, the Output tab ran
-            // off the right edge of his 1266-px window)
-            Row {
-                objectName: "pane_files"
                 RibbonGroup {
-                    label: "Files"
+                    label: "Quality and size"
                     ColumnLayout {
-                        spacing: 1
+                        spacing: 2
                         RibbonCombo {
-                            objectName: "sizeCap"
-                            boxWidth: 168
-                            keyTip: "S"
-                            model: app.sizeCapOptions
-                            currentIndex: app.sizeCapIndex
-                            hint: "For WhatsApp or e-mail: bigger chapters are split into Part 1, Part 2…"
-                            onActivated: function(i) { app.setSizeCap(i) }
+                            objectName: "preset"
+                            caption: "Quality"
+                            boxWidth: ribbon.compact ? 140 : 168
+                            keyTip: "Q"
+                            model: app.presetOptions
+                            currentIndex: app.presetIndex
+                            hint: app.presetMeaning
+                            onActivated: function(i) { app.setPreset(i) }
                         }
-                        RibbonCheck {
-                            objectName: "frontMatterCheck"
-                            text: "Front matter too"
-                            keyTip: "M"
-                            checked: app.includeFrontMatter
-                            hint: "Also export the cover and contents pages as a file."
-                            onChangedByHim: function(on) { app.setIncludeFrontMatter(on) }
+                        RibbonCombo {
+                            objectName: "compression"
+                            boxWidth: ribbon.compact ? 140 : 168
+                            popupWidth: 250
+                            shortModel: ["Compression: off", "Smaller (identical)", "Much smaller"]
+                            keyTip: "Z"
+                            model: app.compressionOptions
+                            currentIndex: app.compressionIndex
+                            hint: app.compressionMeaning
+                            onActivated: function(i) { app.setCompression(i) }
                         }
                     }
                 }
                 RibbonGroup {
-                    label: "Inside the files"
+                    label: "Set once"
                     separator: false
-                    GridLayout {
-                        columns: 2
-                        rowSpacing: 1
-                        columnSpacing: 14
-                        RibbonCheck {
-                            objectName: "bookmarksCheck"
-                            text: "Bookmarks"
-                            keyTip: "B"
-                            checked: app.bookmarks
-                            enabled: app.bookmarksSupported
-                            hint: "A clickable outline in every file: its parts (MCQs, answers...), or the paper and its marking scheme."
-                            onChangedByHim: function(on) { app.setBookmarks(on) }
-                        }
-                        RibbonCheck {
-                            objectName: "subsectionFilesCheck"
-                            text: "Parts as files"
-                            keyTip: "R"
-                            checked: app.subsectionFiles
-                            hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own."
-                            onChangedByHim: function(on) { app.setSubsectionFiles(on) }
-                        }
-                        RibbonCheck {
-                            objectName: "indexFileCheck"
-                            text: "Index file"
-                            keyTip: "X"
-                            checked: app.indexFile
-                            hint: "An Index.pdf and Index.csv listing every file with its title and source pages."
-                            onChangedByHim: function(on) { app.setIndexFile(on) }
-                        }
-                        RibbonCheck {
-                            objectName: "searchableTextCheck"
-                            text: "Searchable text"
-                            keyTip: "T"
-                            checked: app.searchableText
-                            hint: "Adds invisible text to scanned pages so they can be searched. Takes about 0.1 to 0.3 s a page."
-                            onChangedByHim: function(on) { app.setSearchableText(on) }
-                        }
-                        RibbonCheck {
-                            objectName: "partFoldersCheck"
-                            text: "Part folders"
-                            keyTip: "F"
-                            checked: app.partFolders
-                            enabled: app.partFoldersSupported
-                            hint: app.partFoldersSupported
-                                  ? "A book with Parts (Part A, Part B...): one folder for each Part."
-                                  : "One folder for each Part of a book: comes with the next engine update."
-                            onChangedByHim: function(on) { app.setPartFolders(on) }
-                        }
-                        RibbonCombo {
-                            objectName: "midPage"
-                            boxWidth: 172
-                            popupWidth: 330
-                            shortModel: ["Shared page: cut", "Shared page: whole"]
-                            keyTip: "D"
-                            model: app.midPageOptions
-                            currentIndex: app.midPageIndex
-                            hint: "When a chapter starts part-way down a page: cut the page at the line (text stays selectable), or put the whole page in both files."
-                            onActivated: function(i) { app.setMidPage(i) }
-                        }
+                    RibbonButton {
+                        id: moreButton
+                        objectName: "ribbonMore"
+                        large: true; glyph: "\uE712"; text: "More"
+                        keyTip: "V"
+                        hint: "Settings you choose once: bookmarks, searchable text, shared pages, folders, the index file, and what happens after an export."
+                        onPressed: ribbon.moreWasOpen = more.visible
+                        onClicked: ribbon.toggleMore()
                     }
                 }
             }

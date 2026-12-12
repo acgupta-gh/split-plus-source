@@ -165,6 +165,8 @@ def tag_contents_parts(book) -> list[PartHead]:
     stack: list[PartHead] = []
     done = set()
     bare = None         # a Part label alone on its line ("PART-A"): its name may follow
+    above = None        # the Part line just read (page, row): a long name runs on under it
+    under: set[str] = set()     # how the entries listed under the open Part are numbered ("" = 5.1, "A" = A.1)
     for cp, y, r in rows:
         head = part_label(r.readable)
         if head and head.word == "unit" and words - {"unit"}:
@@ -175,6 +177,17 @@ def tag_contents_parts(book) -> list[PartHead]:
             bare.title += f": {_nice(r.readable)}"
             bare = None
             continue
+        if head is None and above is not None and stack and above[0] == cp and 0 < y - above[1].y <= 0.035 \
+                and r.x0 >= above[1].x0 + 0.03 and 0.8 <= r.size / (above[1].size or 1) <= 1.25 \
+                and _closing_heading(r.readable):
+            # 'UNIT 7: FORMS OF MARKET AND PRICE DETERMINATION UNDER PERFECT' / '      COMPETITION
+            # WITH SIMPLE APPLICATIONS': set in from the line above, it ends that Unit's name
+            more = _nice(r.readable)
+            if more and len(stack[-1].title) + len(more) < 110:
+                stack[-1].title += f" {more}"
+            above = None
+            continue
+        above = (cp, r) if head else None
         bare = head if head and ":" not in head.title else None
         if head:
             while stack and (stack[-1].scheme == head.scheme or
@@ -182,6 +195,7 @@ def tag_contents_parts(book) -> list[PartHead]:
                 stack.pop()
             stack.append(head)
             heads.append(head)
+            under = set()
         elif stack and _closing_heading(r.readable):
             stack.clear()
         # entries read from this row (an entry's y is its last row's)
@@ -190,6 +204,12 @@ def tag_contents_parts(book) -> list[PartHead]:
                 continue
             done.add(id(e))
             num = int(e["num"]) if e["num"].isdigit() and not e["series"] else None
+            if stack and under and e["series"] and e["series"] not in under and "." not in e["num"] \
+                    and e.get("last") and not part_label(e["title"]) and _closing_heading(e["title"]):
+                # 'PROJECT WORK  P.1 - P.12' in capitals after a Unit's chapters 5.1 - 5.42: not in
+                # that Unit (chapters all printed A.1 - A.30 under 'PART A' are)
+                stack.clear()
+            under.add(e["series"] or "")
             while stack and num is not None and stack[-1].last is not None and num > stack[-1].last \
                     and not part_label(e["title"]):
                 stack.pop()

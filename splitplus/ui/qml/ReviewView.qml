@@ -43,7 +43,7 @@ Rectangle {
             }
             Label {
                 Layout.fillWidth: true
-                text: app.needTitle + (app.needWhere !== "" ? "  ·  " + app.needWhere : "")
+                text: app.reviewQuestion + "  " + app.needTitle + (app.needPage > 0 ? "  ·  p. " + app.needPage : "")
                 elide: Text.ElideRight
                 font.family: Theme.displayFont
                 font.pixelSize: 19
@@ -54,8 +54,12 @@ Rectangle {
         }
         Label {
             Layout.fillWidth: true
-            visible: app.needWhy !== ""
-            text: app.needWhy
+            visible: app.needShort !== ""
+            text: app.needShort
+            HoverHandler { id: whyOver }
+            ToolTip.visible: whyOver.hovered && app.needWhy !== app.needShort
+            ToolTip.delay: 500
+            ToolTip.text: app.needWhy
             wrapMode: Text.WordWrap
             font.pixelSize: 14
             color: Theme.check
@@ -85,6 +89,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     PagePicture {
+                        id: reviewPage
                         objectName: "reviewPage"
                         anchors.fill: parent
                         bookKey: app.bookKey
@@ -93,6 +98,16 @@ Rectangle {
                         // anything else shows the page as it will be exported
                         turn: app.needTurn !== 0 ? app.needTurn : (app.pageTurns[String(app.needPage)] || 0)
                         selectable: false
+                        Rectangle {       // the page is cut here: what is above stays with the one before
+                            objectName: "reviewCut"
+                            parent: reviewPage.paper
+                            z: 5
+                            visible: app.needCut > 0.001
+                            width: parent.width
+                            height: 3
+                            y: app.needCut * parent.height - 1
+                            color: Theme.accent
+                        }
                     }
                 }
             }
@@ -122,6 +137,25 @@ Rectangle {
                 visible: app.reviewCanMove
                 text: "Page later →"
                 onClicked: app.reviewMove(1)
+            }
+            // 2.5 C2: a page in doubt can be turned any way, not only the suggested one
+            ActionButton {
+                objectName: "needTurnLeft"
+                visible: app.needKind === "page"
+                text: "Turn left"
+                onClicked: { app.reviewTurn(270); root.forceActiveFocus() }
+            }
+            ActionButton {
+                objectName: "needTurnRight"
+                visible: app.needKind === "page"
+                text: "Turn right"
+                onClicked: { app.reviewTurn(90); root.forceActiveFocus() }
+            }
+            ActionButton {
+                objectName: "needTurn180"
+                visible: app.needKind === "page"
+                text: "Upside down"
+                onClicked: { app.reviewTurn(180); root.forceActiveFocus() }
             }
             Item { Layout.fillWidth: true }
             // 2.5 A2: back / next / undo as buttons, not keys only

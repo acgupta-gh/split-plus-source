@@ -13,6 +13,7 @@ Item {
     signal addBooks()
     signal addFolder()
     signal splitAsk()
+    signal outputSettings()
 
     // Right-click on a chapter row (or the Menu key / Shift+F10 on the open one): the row
     // is opened first, so every item acts on the chapter he clicked and on no other.
@@ -314,9 +315,10 @@ Item {
                 onClicked: app.undoEdit()
             }
         }
-        NeedsStrip {
+        StepBar {
             Layout.fillWidth: true
             onGo: function(v) { root.go(v) }
+            onOutputSettings: root.outputSettings()
         }
         Rectangle {
             objectName: "joinSuggestBar"

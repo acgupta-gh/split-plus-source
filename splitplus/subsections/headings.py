@@ -23,8 +23,17 @@ class Heading:
     forms: tuple[str, ...]   # compact spellings (capital letters only)
 
 
+# the length of each word of a compact form: "CHAPTERTEST" -> (7, 4)
+_WORDS: dict[str, tuple[int, ...]] = {}
+
+
 def _c(*words: str) -> tuple[str, ...]:
-    return tuple(re.sub(r"[^A-Z]", "", w.upper()) for w in words)
+    out = []
+    for w in words:
+        parts = [re.sub(r"[^A-Z]", "", x) for x in w.upper().split()]
+        out.append("".join(parts))
+        _WORDS[out[-1]] = tuple(len(x) for x in parts if x)
+    return tuple(out)
 
 
 HEADINGS: tuple[Heading, ...] = (
@@ -36,7 +45,8 @@ HEADINGS: tuple[Heading, ...] = (
             _c("Objective Type Questions", "Objective Questions", "Objective Type")),
     Heading(SubKind.OBJECTIVE, "Assertion-Reason Questions", "Assertion-Reason",
             _c("Assertion Reason Questions", "Assertion Reason Type Questions", "Assertion and Reason",
-               "Assertion and Reason Questions", "Assertion Reason")),
+               "Assertion and Reason Questions", "Assertion Reason", "Assertion Reason Based MCQs",
+               "Assertion Reason Based Questions")),
     Heading(SubKind.OBJECTIVE, "Statement Based Questions", "Statements",
             _c("Statement Questions", "Statement Based Questions", "Statement Type Questions")),
     Heading(SubKind.OBJECTIVE, "Fill in the Blanks", "Fill in the Blanks",
@@ -56,17 +66,19 @@ HEADINGS: tuple[Heading, ...] = (
                "Passage Based Questions", "Competency Based Questions")),
     # --- exercises
     Heading(SubKind.EXERCISES, "Very Short Answer Questions", "Very Short Answer",
-            _c("Very Short Answer Questions", "Very Short Answer Type Questions", "Very Short Answer")),
+            _c("Very Short Answer Questions", "Very Short Answer Type Questions", "Very Short Answer",
+               "Very Short Answer Type")),
     Heading(SubKind.EXERCISES, "Short Answer Questions", "Short Answer",
             _c("Short Answer Questions", "Short Answer Type Questions", "Short Answer Type I Questions",
-               "Short Answer Type II Questions", "Short Answer")),
+               "Short Answer Type II Questions", "Short Answer", "Short Answer Type")),
     Heading(SubKind.EXERCISES, "Long Answer Questions", "Long Answer",
-            _c("Long Answer Questions", "Long Answer Type Questions", "Long Answer",
+            _c("Long Answer Questions", "Long Answer Type Questions", "Long Answer", "Long Answer Type",
                "Essay Type Questions")),
     Heading(SubKind.EXERCISES, "Practical Problems", "Practical Problems",
             _c("Practical Problems", "Numerical Questions", "Numerical Problems", "Practical Questions")),
     Heading(SubKind.EXERCISES, "Solved Problems", "Solved Problems",
-            _c("Solved Problems", "Solved Examples", "Solved Questions", "Solved Numericals")),
+            _c("Solved Problems", "Solved Examples", "Solved Questions", "Solved Numericals",
+               "Solved Practicals")),
     Heading(SubKind.EXERCISES, "Problems for Revision", "Revision Problems",
             _c("Problems for Revision", "Questions for Revision", "Revision Problems")),
     Heading(SubKind.EXERCISES, "Practical Exercises", "Practicals",
@@ -76,12 +88,18 @@ HEADINGS: tuple[Heading, ...] = (
                "Questions from Previous Years", "Previous Years Examination Questions", "PYQs")),
     Heading(SubKind.EXERCISES, "Exercises", "Exercises",
             _c("Exercises", "Exercise", "Unsolved Questions", "Unsolved Problems", "Test Yourself",
-               "Chapter Test", "Practice Questions", "Questions for Practice", "Self Assessment",
-               "Higher Order Thinking Skills", "HOTS Questions", "Value Based Questions",
-               "Revision Exercise", "Review Questions")),
+               "Practice Questions", "Questions for Practice", "Self Assessment",
+               "Unsolved Practicals",
+               "Value Based Questions", "Revision Exercise", "Review Questions")),
+    Heading(SubKind.EXERCISES, "HOTS Questions", "HOTS",
+            _c("HOTS Questions", "Higher Order Thinking Skills", "Higher Order Thinking Skills Questions",
+               "HOTS Higher Order Thinking Skills", "HOTS Higher Order Thinking Skills Questions")),
+    Heading(SubKind.EXERCISES, "Chapter Test", "Test",
+            _c("Chapter Test", "Revision Test", "Revision Test Paper", "Revision Test Papers",
+               "Chapter Test Paper")),
     # --- revision / NCERT
     Heading(SubKind.REVISION, "NCERT Questions", "NCERT",
-            _c("NCERT Questions", "NCERT Textbook Questions", "NCERT Exercises", "NCERT Solutions",
+            _c("NCERT Questions", "NCERT Textbook Questions", "NCERT Textbook Questions Solved", "NCERT Exercises", "NCERT Solutions",
                "NCERT Corner", "NCERT Exemplar", "NCERT Exemplar Questions", "Questions from NCERT",
                "Textbook Questions", "NCERT Textbook Exercises")),
     Heading(SubKind.REVISION, "Chapter at a Glance", "Revision",
@@ -131,6 +149,15 @@ class Match:
     extra: int          # letters on the line that are not the heading
     text: str           # the line as read
 
+    form: int = 0       # letters in the heading's wording that was matched
+
+    @property
+    def sure(self) -> bool:
+        """Read well enough not to be asked about."""
+        if self.extra > 4:
+            return False
+        return self.score >= 0.95 or (self.form >= LONG_FORM and self.score >= 0.85 and self.extra <= 3)
+
     @property
     def exact(self) -> bool:
         return self.score >= 0.999 and self.extra <= 2
@@ -145,11 +172,65 @@ def _needed(form: str) -> float:
     return 0.8
 
 
+def _words_read(form: str, line: str) -> bool:
+    """Every real word of the form was read, not only most of its letters.
+
+    "Chapter 3 > Demand" holds the CHAPTER of "Chapter Test" and nothing of TEST;
+    "Important Questions" holds the QUESTIONS of "Practice Questions" (12 Dec 2026:
+    running heads and other headings became parts on the letters of one shared word)."""
+    words = _WORDS.get(form, ())
+    if len(words) < 2:
+        return True
+    got = [False] * len(form)
+    for b in SequenceMatcher(None, line, form, autojunk=False).get_matching_blocks():
+        for i in range(b.b, b.b + b.size):
+            got[i] = True
+    at, poor = 0, []
+    for n in words:
+        share = sum(got[at:at + n]) / n
+        if n >= 4 and share < WORD_READ:
+            poor.append((n, share))
+        at += n
+    if not poor:
+        return True
+    # "MULTIPLE Ctto~cB QUESTIONS": one long word smudged between two well-read ones
+    n, share = poor[0]
+    others = sum(got) - round(n * share)
+    return (len(poor) == 1 and n >= 6 and share >= 0.5 and len(words) >= 3
+            and others >= 0.95 * (len(form) - n))
+
+
+WORD_READ = 0.65     # share of a word's letters that must have been read (TYPE as "Tlpe" is 0.75)
+ONE_WORD_EXTRA = 3   # letters allowed beside a one-word or short heading: "Practicals on PPF" is not "Practicals"
+POOR_EXTRA = 3       # letters allowed beside a heading that was itself badly read
+SHORT_FORM = 11      # "Chapter Test" and shorter
+LONG_FORM = 14       # a heading this long with a slip or two ("THINKING SKltts") is read, not doubtful
+
+# the book's own short name after a heading, "(MCQs)", "(VSAQS)", "(SBQsl", "IMCQs)": not extra words
+_ABBREVIATION = re.compile(r"[\s(\[{Il|]+[A-Za-z0-9$]{0,3}[A-Z0-9$][QUO][Ss5$][)\]}Il|]?(?!\w)")
+
+
+_MARKS = re.compile(r"[(\[]\s*[0-9]{1,2}(?:\s*[x×X*]\s*[0-9]+\s*=?\s*[0-9]*)?\s*marks?(?:\s+each)?\s*[)\]]", re.I)  # "(1 mark each)"
+_NUMBERED = re.compile(r"^\W*[0-9]{1,2}\s?[.·]\s?[0-9]{1,2}\s+|\s*[-–—]*\s*[0-9]{1,2}\s*$")  # "7.4 SOLVED...", "... PAPER - 1"
+
+
 def match_heading(text: str) -> Match | None:
     """The sub-section heading this line is, or None. Prefers the longest
     (most specific) wording: "Very Short Answer" over "Short Answer"."""
-    line = compact(text)
-    if len(line) < 3 or len(line) > 70:
+    text = text or ""
+    if re.match(r"\W*(?:\S\W+)?scan\b", text, re.I):
+        return None             # "Scan for Very Short Answer Questions": the line beside a QR code
+    plain = _NUMBERED.sub("", _MARKS.sub("", text))
+    best: Match | None = None
+    for t in dict.fromkeys((plain, _ABBREVIATION.sub(" ", plain, count=1))):
+        m = _match(compact(t), text.strip())
+        if m is not None and (best is None or m.sure and not best.sure):
+            best = m
+    return best
+
+
+def _match(line: str, text: str) -> Match | None:
+    if len(line) < 3 or len(line) > 70 or "SUBJECTIVE" in line:     # not "objective"
         return None
     best: Match | None = None
     best_key = None
@@ -162,11 +243,17 @@ def match_heading(text: str) -> Match | None:
                 continue
             if extra > max(5, int(0.6 * len(form))):
                 continue   # the line says much more than the heading: a sentence
+            if extra > ONE_WORD_EXTRA and (len(_WORDS.get(form, ())) == 1 or len(form) <= SHORT_FORM):
+                continue
+            if score < 0.9 and extra > POOR_EXTRA:
+                continue   # "asset in real sense" is not "Assertion Reason"
+            if not _words_read(form, line):
+                continue
             matched = score * len(form)
             # letters of the heading read, less a penalty for letters missing or extra
             key = matched - 0.5 * (len(form) - matched) - 0.3 * extra
             if best_key is None or key > best_key:
-                best, best_key = Match(h, score, extra, text.strip()), key
+                best, best_key = Match(h, score, extra, text, len(form)), key
     return best
 
 

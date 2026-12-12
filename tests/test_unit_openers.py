@@ -133,3 +133,34 @@ def test_unit_and_number_lines_go_with_their_chapter_text_layer(books):
 def test_unit_and_number_lines_go_with_their_chapter_pictures(books):
     text, pic = books
     _check(find_subsections(pic, _plan(pic)), text)
+
+
+def _title_page(path, top: float, body: bool):
+    """A title set over three lines, then "CHAPTER LEARNING OBJECTIVES" under it."""
+    doc = pymupdf.open()
+    for p in (1, 2):
+        page = doc.new_page(width=W, height=H)
+        for y in range(60, 780, 15):
+            if p == 1 or (body and y < top - 60) or y > top + 120:
+                page.insert_text((60, y), f"Body {p}: cells tissue organ plant animal growth {y}", fontsize=10)
+        if p == 2:
+            for k, text in enumerate(("Transport of Water", "and Simple", "Minerals")):
+                page.insert_text((330, top + 32 * k), text, fontsize=24, fontname="hebo")
+            page.insert_text((330, top + 100), "CHAPTER LEARNING OBJECTIVES", fontsize=13, fontname="hebo")
+    doc.save(str(path))
+    doc.close()
+    s = [Section(1, 1, SectionKind.CHAPTER, "Cell Structure", "1"),
+         Section(2, 2, SectionKind.CHAPTER, "Transport of Water and Simple Minerals", "2")]
+    plan = BookPlan(str(path), "fp", 2, sections=s)
+    from splitplus.subsections import finder
+    with pymupdf.open(str(path)) as d:
+        finder._refine_starts(plan, {2: read_page(d[1], 2)})
+    return plan
+
+
+def test_a_title_over_three_lines_is_never_cut_from_its_chapter(tmp_path):
+    plan = _title_page(tmp_path / "top.pdf", 85, body=False)     # the whole page is chapter 2's
+    assert plan.sections[1].start_y == 0 and plan.sections[0].end_page == 1
+    assert plan.sections[1].why == ""
+    plan = _title_page(tmp_path / "mid.pdf", 430, body=True)     # part-way down: above the title's first line
+    assert 0.40 < plan.sections[1].start_y < 0.485 and plan.sections[0].end_page == 2

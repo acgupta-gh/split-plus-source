@@ -52,6 +52,7 @@ def test_left_panel_ribbon_and_places_exist(ui):
 
 
 def test_needs_you_count_matches_check_sections(ui):
+    from tests.test_menus import _find
     win, backend, _ = ui
     for i, entry in enumerate(backend._entries):
         backend.selectBook(i)
@@ -61,7 +62,7 @@ def test_needs_you_count_matches_check_sections(ui):
         expected = (sum(1 for s in entry.plan.sections if s.certainty == Certainty.CHECK)
                     + len(entry.page_doubts))          # guessed parts: asked only when parts are files
         assert backend.needsCount == expected
-        assert win.findChild(QObject, "needsList").property("count") == expected
+        assert len([k for k in range(expected + 3) if _find(win.findChild(QObject, "needsPanel"), f"needCard_{k}")]) == expected
     backend.selectBook(0)
     assert backend.needsCount == 3  # two unsure chapter starts, one doubtful page (its 2 guessed parts: not asked)
     kinds = [r["kind"] for r in backend._needs.rows]
@@ -99,7 +100,7 @@ def test_undo_fix_and_looks_right(ui):
 
 # ---------------------------------------------------------------- ribbon and left panel
 
-TABS = ("home", "chapters", "pages", "output", "files", "help")
+TABS = ("home", "chapters", "pages", "output", "help")
 
 
 def find_item(item, name):
@@ -113,7 +114,7 @@ def find_item(item, name):
     return None
 
 
-def test_ribbon_has_its_six_tabs(ui):
+def test_ribbon_has_its_five_tabs(ui):
     win, backend, _ = ui
     ribbon = win.findChild(QObject, "ribbon")
     for i, key in enumerate(TABS):

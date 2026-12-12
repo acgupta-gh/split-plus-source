@@ -55,6 +55,9 @@ RE_WORD = re.compile(r"[A-Za-z]+")
 
 def inside_numbered(book: Book, page: int | None, start_pages: set[int]) -> bool:
     """The page is printed c.k (k >= 2) of a chapter c whose page c.1 is a start."""
+    ck = book.chapter_of(page) if page else None
+    if ck and ck[1] >= 2 and page - (ck[1] - 1) in start_pages:
+        return True
     ck = book.dotted_pages.get(page) if page else None
     return bool(ck and ck[1] >= 2 and book.dotted.get(ck[0]) == page - (ck[1] - 1)
                 and page - (ck[1] - 1) in start_pages)
@@ -68,7 +71,7 @@ def drop_inside_numbered(book: Book, starts: list[Start]) -> list[Start]:
         # a start a planning rule made on purpose (a Unit's end-of-unit question
         # section, answers, a block of papers) carries its reason in .doubt: kept
         if not named and not s.doubt and s.kind in ("", "chapter") and inside_numbered(book, s.page, pages):
-            ck = book.dotted_pages[s.page]
+            ck = book.chapter_of(s.page) or book.dotted_pages[s.page]
             book.notes.append(f"Page {s.page} is printed {ck[0]}.{ck[1]}: inside chapter {ck[0]}, "
                               "so its heading is not a new chapter.")
             continue
@@ -188,7 +191,10 @@ def _has_chapter_word(book: Book, no: int) -> bool:
     return any(_chapter_word(t) for r in _head_rows(book, no) for t in r.text.split())
 
 
-def page_title(book: Book, no: int) -> str:
+RE_PLACEHOLDER = re.compile(r"^\W*chapter\s*\d{1,2}\W*$", re.I)
+
+
+def page_title(book: Book, no: int, least: int = 5) -> str:
     """The big title lines printed at the top of a chapter's opening page, or "".
 
     Read only where the page clearly opens a chapter: the word CHAPTER or a
@@ -227,7 +233,7 @@ def page_title(book: Book, no: int) -> str:
         else:
             out = f"{out} {text}"
     out = re.sub(r"\s+-\s*|\s*-\s+", " - ", out).strip(" -,.")
-    return out if len(letters(out)) >= 5 else ""
+    return out if len(letters(out)) >= least else ""
 
 
 def _known_share(title: str, vocab: Counter) -> float:
@@ -271,8 +277,26 @@ def _strip_number(title: str) -> str:
     """'2. Basic Accounting Terms', '0 Accounting Equation', 'I Accounts ...',
     'IO. Accounts' (an OCR'd 10): the chapter's number has its own field; a
     number or stray letter in front of the name goes."""
-    t = re.sub(r"^\W*(?:\d{1,2}|[Il1][O0o]|[IVXl]{1,4}|[0O])(?:\s*[.:)\-]\s*|\s+)(?=[A-Z(])", "", title)
+    t = re.sub(r"^\W*(?:\d{1,2}|[Il1][O0o]|[IVXl]{1,4}|[0O]|i(?=\s*\.))(?:\s*[.:)\-]\s*|\s+)(?=[A-Z(])", "", title)
     return t if len(letters(t)) >= 3 else title
+
+
+CONFUSED = {"g": "c", "c": "g"}
+
+
+def _misread_first(title: str, vocab: Counter) -> str:
+    """A first letter the scan misread: 'lntroduction', 'lmportant' (no English
+    word begins ln- or lm-: the l is a capital I), and 'Gost' / 'Gase' where
+    the book prints 'cost' / 'case' ten times as often."""
+    title = re.sub(r"\bl(?=[nm][a-z]{2})", "I", title)
+
+    def fix(m: re.Match) -> str:
+        w = m.group(0)
+        other = CONFUSED.get(w[0].lower())
+        if other is None or vocab[other + w[1:].lower()] < 10 * max(1, vocab[w.lower()]):
+            return w
+        return (other.upper() if w[0].isupper() else other) + w[1:]
+    return re.sub(r"[A-Za-z]{4,}", fix, title)
 
 
 RE_LEAD_CH = re.compile(r"^\W*(?:chapter|chap|ch)\s*[-.]?\s*(\d{1,2})\s*[:.\-]?\s*(?=[A-Za-z(])", re.I)
@@ -372,12 +396,17 @@ def polish(book: Book, sections: list[Section]) -> None:
     for s in chapters:
         old = s.title
         # a start on a Part page keeps the Part's name ('Part B: Indian Economic Development')
-        on_page = "" if keeps_own_name(old) else page_title(book, s.start_page)
-        if on_page and _known_share(on_page, vocab) >= 0.7 and _fuller(on_page, old, vocab, contents_words):
+        unnamed = bool(RE_PLACEHOLDER.match(old or ""))     # its line of the contents list lost its words
+        on_page = "" if keeps_own_name(old) else page_title(book, s.start_page, 4 if unnamed else 5)
+        on_page = _misread_first(on_page, vocab)
+        if unnamed and on_page and _known_share(on_page, vocab) >= 0.7:
+            new = on_page
+        elif on_page and _known_share(on_page, vocab) >= 0.7 and _fuller(on_page, old, vocab, contents_words):
             new = on_page
         else:
             new = old
-        new, lead = lead_number(_tidy(new))
+        new = re.sub(r"(?<=[a-z])'(?=[a-z]{4})", "-", new)     # "Multi'disciplinary": a hyphen read as a speck
+        new, lead = lead_number(_misread_first(_tidy(new), vocab))
         new = _tidy(repair_words(split_runs(new, vocab), vocab))
         if len(letters(new)) >= 3:
             s.title = new

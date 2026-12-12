@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from ..models import BookMode, Certainty, Section, SectionKind, Suggestion
-from .evidence import Book, Clue
+from .evidence import TITLE_PRINTED, Book, Clue, listed_spans
 from .text import RE_FRONT, RE_INNER, RE_SUBNUM, clean_title, dense, letters, number_in, similar
 
 ACCEPT = 0.5
@@ -94,6 +94,16 @@ def score_page(no: int, clues: list[Clue]) -> Start:
             tp = pr + {"contents": 3, "bookmarks": 3, "heading": 0.5 if c.weight >= 0.45 else 0}.get(c.source, 0)
             if tp > best_t:
                 title, best_t = c.title, tp
+    listed = next((c.title for c in clues if _mapped(c) and c.title), "")
+    if listed and number is not None and not any(c.number is not None and _mapped(c) for c in clues) \
+            and re.search(rf"[A-Za-z]{{2,}}\W.*?(?<!\d){number}(?!\d)", listed):
+        number = None          # 'Microeconomics in 12 Pages': the number is a word of its name, not chapter 12
+    if kind == "paper" and RE_ANSWERS_HEAD.match(letters(listed)) and not re.search(r"\d|\b[IVX]+\b", listed) \
+            and not any(c.source == "series" for c in clues):
+        # 'Answers of Revision Test Papers', set on two lines: the line 'Test Papers'
+        # is the end of its name, and 'Chapter 1' under it is the first block of answers
+        # ('Answers: Sample Paper 3' is one paper's: its number stays)
+        kind, number = "scheme", None
     title = re.sub(r"^(?i:c\W?h\W?a\W?p\W?t\W?e\W?r)\W*(?=[A-Za-z])", "", title).strip() or title
     return Start(no, score, families, kind, title, number, list(clues))
 
@@ -109,7 +119,12 @@ def snap_to_headings(book: Book) -> None:
     def fits(q: int, movable: list[Clue]) -> bool:
         """The heading on q can be the one the moved clue names: it names a
         kind of section, or its words match the contents title."""
-        heads = [c for c in book.clues.get(q, []) if c.source == "heading" and c.weight >= 0.45]
+        here = book.clues.get(q, [])
+        own = [c for c in here if _mapped(c)]
+        if own and not any(_alike(c.title, m.title) for c in own for m in movable):
+            return False      # q is where the contents list puts another section ('Special Tips ... R.51',
+            # 'Answers ... R.53'): its heading is that section's
+        heads = [c for c in here if c.source == "heading" and c.weight >= 0.45]
         for h in heads:
             for m in movable:
                 # a chapter's entry does not move onto a test / paper heading (a
@@ -128,6 +143,8 @@ def snap_to_headings(book: Book) -> None:
         if not movable or heading_w(no) >= 0.45:
             continue
         for q in (no - 1, no - 2, no - 3, no + 1, no + 2):
+            if q > no and any(c.note == TITLE_PRINTED for c in movable):
+                break       # the contents title is printed on this very page: the section does not open later
             if 1 <= q <= book.n and heading_w(q) >= 0.45 and fits(q, movable):
                 between = range(min(q, no) + 1, max(q, no))
                 if any(heading_w(b) >= 0.45 for b in between):
@@ -558,6 +575,38 @@ def _first_line(book: Book, no: int, y: float) -> bool:
     return not any(len(letters(r.text)) >= 3 and 0.07 <= r.y < y - 0.003 for r in p.rows)
 
 
+def begun_before(book: Book, c: Start) -> bool:
+    """Only the contents list points here, and the title it gives already heads
+    pages just before: the page carries it as a running header, so it is inside
+    that section (a misprinted page number), not its first page."""
+    from .evidence import _title_key, _title_on_page
+    if any(cl.source != "contents" for cl in c.clues):
+        return False
+    tk = next((_title_key(cl.title) for cl in c.clues if _mapped(cl) and cl.title), "")
+    if len(tk) < 6:
+        return False
+    before = [no for no in range(max(1, c.page - 4), c.page) if no not in book.contents_pages]
+    return sum(_title_on_page(book, book.page(no), tk) for no in before) >= 2
+
+
+def inside_listed(book: Book, c: Start, spans: list[tuple[int, int, dict]]) -> bool:
+    """The book's own page numbers put this page inside a section, past its
+    first page: printed c.k (k >= 2) in a chapter's run of pages (a chapter's
+    own 'Revision Test Paper' on page 5.39), or inside a page range the
+    contents list prints ('Answers ... R.53 - R.58', whose pages name every
+    chapter again). A start the contents list or a bookmark names is not
+    judged, nor a paper inside a listed block of papers."""
+    if any(cl.source in ("contents", "bookmarks") for cl in c.clues):
+        return False
+    ck = book.chapter_of(c.page)
+    if ck is not None and ck[1] >= 2:
+        return True
+    for first, last, e in spans:
+        if first < c.page <= last:
+            return not (c.kind in ("paper", "scheme") and _entry_kind_of(e) in ("paper", "scheme"))
+    return False
+
+
 def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
     _contents_blocks_later(book)
     snap_to_headings(book)
@@ -604,6 +653,16 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
         return False
 
     cands = [score_page(no, cl) for no, cl in book.clues.items() if cl]
+    cands = [c for c in cands if not begun_before(book, c)]
+    spans = listed_spans(book)
+    held_in = [c for c in cands if inside_listed(book, c, spans)]
+    if held_in:
+        cands = [c for c in cands if c not in held_in]
+        big_ = sorted(c.page for c in held_in if c.families.get("heading", 0) >= 0.45)
+        if big_:
+            book.notes.append(f"Headings on {len(big_)} pages are inside a chapter by the book's own page numbers, "
+                              f"so they are not new sections (pages {', '.join(map(str, big_[:12]))}"
+                              f"{' ...' if len(big_) > 12 else ''}).")
     # A page whose only paper sign is its 'Time allowed / Maximum marks' line
     # (one source, however many clues it gave) opens a paper only where papers
     # are expected: inside the contents' papers, or in a paper book. It is
@@ -715,7 +774,7 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
         """A contents entry maps to this page AND its title is printed on it: a
         one-page chapter next to the next one is still two chapters."""
         mapped_ = {cl.title for cl in s.clues if cl.source == "contents" and cl.note.startswith("contents: '")}
-        printed = {cl.title for cl in s.clues if cl.source == "contents" and cl.note == "contents title printed here"}
+        printed = {cl.title for cl in s.clues if cl.source == "contents" and cl.note == TITLE_PRINTED}
         return bool(mapped_ & printed)
 
     # neighbours compete: two starts one page apart are rarely both real
@@ -1055,7 +1114,7 @@ def _prints_start(c: Clue) -> bool:
         return c.kind != "front" and c.weight >= (0.3 if c.kind else 0.4)
     if c.source == "series":
         return c.weight >= 0.45
-    return c.source == "contents" and c.note in ("contents title printed here",
+    return c.source == "contents" and c.note in (TITLE_PRINTED,
                                                  "contents entry placed by its heading")
 
 
@@ -1166,7 +1225,7 @@ def competitor(book: Book, s: Start, others: set[int]) -> tuple[int, str] | None
         if q in s.marks:
             return q, "the book's bookmark points there"
         for c in book.clues.get(q, []):
-            if c.source == "contents" and (_mapped(c) or c.note == "contents title printed here"):
+            if c.source == "contents" and (_mapped(c) or c.note == TITLE_PRINTED):
                 return q, "the contents list points there"
             if c.source in ("heading", "series") and c.weight >= 0.45 and c.kind in ("chapter", "paper", "scheme", "back") \
                     and _same_section(c, s):
@@ -1205,7 +1264,7 @@ def strict(s: Start, book: Book, others: set[int]) -> tuple[Certainty, str]:
     names = [c.title for c in s.clues if c.source in ("contents", "bookmarks") and c.title]
     heads = [c for c in book.clues.get(where, []) if c.source == "heading" and _prints_start(c) and c.title]
     keys = [re.sub(r"^\d+", "", letters(n)) for n in names]
-    name_printed = any(c.source == "contents" and c.note in ("contents title printed here",
+    name_printed = any(c.source == "contents" and c.note in (TITLE_PRINTED,
                                                              "contents entry placed by its heading")
                        for c in book.clues.get(where, [])) \
         or any(len(k) >= 6 and k in letters(c.title) for k in keys for c in heads)
@@ -1648,11 +1707,15 @@ def page_openers(book: Book, starts: list[Start]) -> list[tuple[int, str, str, s
     heady = {no for no, cl in book.clues.items()
              if any(c.source == "heading" and c.weight >= 0.45 for c in cl)}
     out = []
+    spans = listed_spans(book)
     for no in sorted(book.clues):
         if no < first or no <= front or no in book.contents_pages or no >= book.n - 1 \
                 or any(abs(no - t) <= 1 for t in taken):
             continue
         c = _opener_clue(book, no)
+        if c is not None and any(a < no <= b and not (c.kind == "paper" and _entry_kind_of(e) in ("paper", "scheme"))
+                                 for a, b, e in spans):
+            continue          # inside a page range the contents list prints for one section
         if c is None or seen[_heading_key(c.title)] >= 3 or {no - 1, no + 1} & heady:
             continue
         kind = "paper" if c.kind == "paper" else "chapter"

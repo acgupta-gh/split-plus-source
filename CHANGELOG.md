@@ -4,6 +4,22 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.8.0] - 2026-12-12
+
+- **Three steps above the chapter list:** Check, Make, Export.
+- **One Output tab** for how files are saved; rarely used settings are
+  under More.
+- **Questions are picture cards** answered Yes or No, with one answer for a
+  whole group.
+- **Better chapter starts** in books scanned sideways, and from the page
+  numbers printed in the book.
+- **Fewer false parts** inside chapters.
+- **"Fixed for you" says what was checked.**
+- Fixed: the window could lock up if books arrived while its first pictures
+  were loading.
+- Checks: full (prodcheck prodcheck_20261212_131548.json, one book rerun alone
+  prodcheck_20261212_151632.json)
+
 ## [2.7.1] - 2026-12-11
 
 - **Part lines follow a turned page.** When a page is turned (by you, by

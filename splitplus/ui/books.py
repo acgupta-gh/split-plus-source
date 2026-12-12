@@ -72,6 +72,7 @@ class BookEntry:
     # export writes is not covered by it (the export works on a copy taken when it started).
     edits: int = 0
     exported_edits: int = 0
+    exported_parts: bool = False       # that export also wrote the parts as files (step 2 of the bar)
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
 
     @property

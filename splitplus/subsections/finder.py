@@ -238,6 +238,22 @@ def _opener_top(pl: PageLines, ln: Line) -> Line:
     return top
 
 
+def _title_above(pl: PageLines, s: Section, ln: Line) -> Line | None:
+    """The first line of the section's title when it is set over two to four lines
+    above `ln`: none of its lines names the section alone, so the first line that
+    did was one under the title ("CHAPTER LEARNING OBJECTIVES"), and the cut fell
+    between the two (12 Dec 2026)."""
+    above = [a for a in pl.lines if a.y0 < ln.y0 - 1e-6 and a.y1 - a.y0 > 0.004]
+    above.sort(key=lambda a: (a.y0, a.x0))
+    for n in range(2, 5):
+        for i in range(len(above) - n + 1):
+            run = above[i:i + n]
+            if all(a.text and (a.featured or a.big) for a in run) \
+                    and hd.title_score(" ".join(a.text.strip() for a in run), s.title) >= 0.85:
+                return run[0]
+    return None
+
+
 def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
     order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
     for prev, s in zip(order, order[1:]):
@@ -257,7 +273,7 @@ def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
         if best is None:
             continue
         sc, ln = best
-        top = _opener_top(pl, ln)
+        top = _opener_top(pl, _title_above(pl, s, ln) or ln)
         body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
         if len(body_above) < 2:
             continue   # nothing of the previous section on this page
@@ -284,14 +300,106 @@ def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
 
 LEAD_WHY = "the chapter's opening part, before the first sub-heading"
 
+_OBJECTIVE_LIKE = (SubKind.OBJECTIVE, SubKind.CASE_STUDY)
+_HOLDS_OBJECTIVE = "Objective Type Questions"   # its MCQs, blanks, matching... are inside it
+_HOLDS_ANSWERS = "Exercises"                    # "Revision Exercise": its short and long answer questions
+_ANSWER_TYPES = ("Short Answer Questions", "Long Answer Questions")
+_AFTER_ANSWERS = ("Chapter Test",)              # what may follow a chapter's answers
+_TOPIC = re.compile(r"^\W{0,2}([0-9]{1,2})\s?[.·]\s?([0-9]{1,2})\.?\s+(?=\S*[A-Za-z]{2})(.{4,90})$")
+_KEY = re.compile(r"(?:^|\s)[0-9lIOSsote]{1,3}\s?[.,)]\s{0,2}[(\[]\s?[a-d]\s?[)\]]")   # "4. (a)" of an answer key
+KEY_LEAST = 5       # this many "4. (a)" on one page below a heading: answers, not questions
+
+
+def inside_part(before: list[SubSection], h: SubSection) -> bool:
+    """Is this heading inside the part before it, not a part of its own?
+
+    Rules across the parts of one chapter (also used when a turned page is read again)."""
+    if not before:
+        return False
+    prev = before[-1]
+    if prev.title == h.title:
+        return True         # the same heading again (running head, "contd.")
+    if h.title == "Answers" and prev.kind in _OBJECTIVE_LIKE:
+        return True         # a bare "Answers" after objective questions is their answer key
+    if prev.title == _HOLDS_OBJECTIVE and h.kind == SubKind.OBJECTIVE:
+        return True
+    if prev.title == _HOLDS_ANSWERS and h.title in _ANSWER_TYPES:
+        return True
+    # an answer key repeats the headings of the objective questions it answers; with
+    # none before it, these are new questions that follow the answers
+    return prev.title == "Answers" and h.kind in _OBJECTIVE_LIKE and any(x.kind in _OBJECTIVE_LIKE for x in before[:-1])
+
+
+def stray_answers(parts: list[SubSection], i: int) -> bool:
+    """A bare "Answers" in the middle of a chapter is the answer key of the questions
+    above it (whose heading was missed); only the chapter's closing answers are a part
+    of their own (a test paper may still follow them)."""
+    return parts[i].title == "Answers" and any(x.title not in _AFTER_ANSWERS for x in parts[i + 1:])
+
+
+def _topics(s: Section, pages: dict[int, PageLines]) -> list[tuple[int, float, int]]:
+    """(page, y, k) of the chapter's own numbered topics, "9.4 SUPPLY FUNCTION" in chapter 9.
+
+    Empty when the chapter's number is not known or fewer than three topics were read."""
+    digits = re.sub(r"[^0-9]", "", s.number or "")
+    if not digits:
+        return []
+    out = []
+    for p in range(s.start_page, s.end_page + 1):
+        pl = pages.get(p)
+        for ln in pl.lines if pl else ():
+            m = _TOPIC.match((ln.text or "").strip()) if ln.y0 >= HEADER_ZONE else None
+            if (m and int(m[1]) == int(digits) and ln.x0 < 0.5 and m[3][0].isupper()
+                    and (ln.featured or m[3].upper() == m[3]) and hd.match_heading(ln.text) is None):
+                out.append((p, ln.y0, int(m[2])))
+    return out if len({k for _, _, k in out}) >= 3 else []
+
+
+def _contents_box(s: Section, pl: PageLines) -> float:
+    """Where the list of the chapter's topics on its opening page ends (0 = there is none).
+
+    "4.8 Solved Practicals" in that list is not where the practicals start."""
+    digits = re.sub(r"[^0-9]", "", s.number or "")
+    if not digits or pl.page != s.start_page:
+        return 0.0
+    seen: list[tuple[float, int]] = []
+    for ln in pl.lines:
+        m = _TOPIC.match((ln.text or "").strip())
+        if m and int(m[1]) == int(digits):
+            seen.append((ln.y0, int(m[2])))
+    # the list runs up to where the numbers start again: 4.1 ... 4.8, then "4.1 Introduction"
+    for (a, ka), (b, kb) in zip(seen, seen[1:]):
+        if kb < ka:
+            return b
+    return seen[-1][0] + 1e-6 if len(seen) >= 4 else 0.0
+
+
+def _answer_key_below(pl: PageLines, ln: Line) -> bool:
+    n = sum(len(_KEY.findall(a.text)) for a in pl.lines if a.text and a.y0 >= ln.y0 - 1e-6)
+    return n >= KEY_LEAST
+
 
 def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
+    topics = _topics(s, pages)
+    hits, inside = _headings_of(s, pages, topics)
+    if not hits and len(inside) >= 3:
+        # every one of three or more different parts would go: the numbered topics after
+        # them are the chapter's closing pages (a glossary), not its theory going on
+        hits, _ = _headings_of(s, pages, [])
+    return _with_lead(s, hits)
+
+
+def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int, float, int]]
+                 ) -> tuple[list[SubSection], set[str]]:
+    """The chapter's part headings, and the names of those held back because its
+    numbered topics go on after them (two or more: one alone is a closing page)."""
     hits: list[SubSection] = []
-    objective_like = (SubKind.OBJECTIVE, SubKind.CASE_STUDY)
+    inside: set[str] = set()
     for p in range(s.start_page, s.end_page + 1):
         pl = pages.get(p)
         if pl is None:
             continue
+        box = _contents_box(s, pl)
         for ln in pl.lines:
             if not ln.text:
                 continue
@@ -305,27 +413,36 @@ def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
             if m is None:
                 continue
             h = m.heading
-            # a bare "Answers" after objective questions is their answer key
-            if h.title == "Answers" and hits and hits[-1].kind in objective_like:
-                continue
-            if hits and hits[-1].title == h.title:
-                continue   # the same heading again (running head, "contd.")
+            if ln.y0 < box:
+                continue            # a line of the topics list on the chapter's opening page
+            if len({k for q, y, k in topics if (q, y) > (p, ln.y0)}) >= 2:
+                inside.add(h.title)
+                continue            # numbered topics go on after it: a short exercise inside the theory
+            if (h.kind in _OBJECTIVE_LIKE and hits and hits[-1].kind not in _OBJECTIVE_LIKE
+                    and any(x.kind in _OBJECTIVE_LIKE for x in hits) and _answer_key_below(pl, ln)):
+                h = next(x for x in hd.HEADINGS if x.title == "Answers")
             body_above = [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004]
             y = _cut_above(pl, ln) if body_above else 0.0
-            sure = m.score >= 0.95 and m.extra <= 4
+            sure = m.sure
             why = f"heading '{m.text}' on page {p}"
-            if not sure:
+            if h is not m.heading:
+                why = f"the answers start at '{m.text}' on page {p}"
+            elif not sure:
                 why = f"heading read as '{m.text}' on page {p}; check that a new part '{h.title}' starts here"
-            hits.append(SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK,
-                                   why, h.short))
-    # a bare "Answers" heading in the middle of a chapter is the answer key of
-    # the questions above it (whose heading was missed); only the chapter's
-    # closing answers become a part of their own
-    hits = [h for i, h in enumerate(hits) if h.title != "Answers" or i == len(hits) - 1]
+            new = SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK, why, h.short)
+            if not inside_part(hits, new):
+                hits.append(new)
+    return [h for i, h in enumerate(hits) if not stray_answers(hits, i)], inside
+
+
+def _with_lead(s: Section, hits: list[SubSection]) -> list[SubSection]:
+    """The parts with the chapter's opening part before them."""
     if not hits:
         return []
     first = hits[0]
     if first.start_page == s.start_page:
+        if len(hits) == 1:
+            return []                       # "Project Work" at the top of Project Work: the whole chapter, no part of it
         first.start_y = s.start_y           # the chapter's title goes with its first part
     else:
         hits.insert(0, SubSection(s.start_page, s.start_y, SubKind.THEORY, "Theory", Certainty.SURE,

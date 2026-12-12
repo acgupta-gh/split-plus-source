@@ -10,11 +10,11 @@ TERMS: dict[str, str] = {
              "everything else is already done.",
     "check": "check: Split+ is not sure a chapter starts on this page. Look at its first page once.",
     "fixed": "Fixed for you: page fixes Split+ made by itself (a sideways page turned, a blank page "
-             "left out). Each one can be undone.",
+             "left out), and what it checked. Each one can be undone.",
     "rescan": "Rescan list: pages that look badly scanned (missing, blurred, cut off), "
               "worth scanning again.",
     "front": "Front matter: the pages before the first chapter (cover, contents). They are not "
-             "written unless you tick Front matter too on the Files tab.",
+             "written unless you tick Front matter too on the Output tab.",
     "join": "Join PDFs: several PDF files (a book scanned in parts, or any PDFs) made into one. "
             "Join sets in a folder does every _P1, _P2 set there in one run.",
     "chapterFile": "Chapter file: a chapter PDF Split+ made before, opened again to cut it into "

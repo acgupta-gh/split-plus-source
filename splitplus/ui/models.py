@@ -49,6 +49,7 @@ from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CH
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane
+from splitplus.ui import needs as needwords
 from splitplus.ui import turnedparts
 from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
 
@@ -220,6 +221,7 @@ class Backend(QObject):
         self._batch_skipped: list[str] = []
         self._batch_running = False      # "Export all ready books" is under way (its summary is due)
         self._undo: dict[int, list[tuple]] = {}    # per book uid: (sections, suggestions, sel, what) before each edit
+        self._export_parts = False       # ... and whether it writes the parts as files
         self._export_edits = 0           # the book's edit count when the running export took its copy
         self._add_batches = 0            # books added together share a number (BookEntry.batch)
         self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
@@ -272,6 +274,10 @@ class Backend(QObject):
              "subCount", "subsections", "partHeader"], self)
         self._needs = DictListModel(["needIndex", "kind", "itemIndex", "sectionIndex", "page", "title", "why",
                                      "rangeText", "actionText", "turn"], self)
+        # the same questions as cards, look-alikes together (splitplus/ui/needs.py)
+        self._cards = {k: DictListModel(["needIndex", "key", "page", "name", "short", "why", "turn", "other",
+                                         "startY", "canNo", "canYes"], self) for k in needwords.GROUPS}
+        self._need_words: dict[str, dict[str, Any]] = {}
         self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
         self._rescan = DictListModel(["page", "printed", "why", "where"], self)
         # "All pages" (2.4): one row per page of the book, for the grid where he turns pages
@@ -300,6 +306,11 @@ class Backend(QObject):
     books = Property(QObject, lambda s: s._books, constant=True)
     sections = Property(QObject, lambda s: s._sections, constant=True)
     needs = Property(QObject, lambda s: s._needs, constant=True)
+    needGroups = Property("QVariantList", lambda s: list(needwords.GROUPS), constant=True)
+
+    @Slot(str, result=QObject)
+    def needCards(self, group: str) -> DictListModel | None:
+        return self._cards.get(group)
     fixes = Property(QObject, lambda s: s._fixes, constant=True)
     rescan = Property(QObject, lambda s: s._rescan, constant=True)
     allPages = Property(QObject, lambda s: s._grid, constant=True)
@@ -413,6 +424,56 @@ class Backend(QObject):
                         "k": k, "page": sub.start_page})
         return out
 
+    def _checked_lines(self) -> list[dict[str, str]]:
+        e = self._entry()
+        if not e or not e.has_plan or not e.quality_done or e.whole_file:
+            return []
+        from splitplus.quality.summary import checked
+        his = (TURNED_BY_YOU, LEFT_OUT_BY_YOU)
+        return checked(e.report, [f for f in e.plan.fixes if f.reason not in his], len(e.page_doubts))
+
+    def _checked_text(self) -> str:
+        e = self._entry()
+        n = len(e.report.pages) if e and e.quality_done and e.report is not None and not e.whole_file else 0
+        return f"{_plural(n, 'page')} checked" if n else ""
+
+    @staticmethod
+    def _need_y(secs: list[Section], r: dict[str, Any], key: str) -> float:
+        """How far down its page the chapter or part in question starts (0 = at the top)."""
+        if key == "start":
+            return float(secs[r["sectionIndex"]].start_y or 0.0)
+        if key == "part":
+            return float(secs[r["sectionIndex"]].subsections[r["itemIndex"]].start_y or 0.0)
+        return 0.0
+
+    def _need_cut(self) -> float:
+        r, e = self._cur_need(), self._entry()
+        return self._need_y(e.plan.sections, r, needwords.group_of(r, False)) if r and e and e.has_plan else 0.0
+
+    def _group_needs(self, e: BookEntry | None, needs: list[dict[str, Any]]) -> None:
+        """The Needs you rows as groups of cards: one question for all that look alike."""
+        groups: dict[str, list[dict[str, Any]]] = {k: [] for k in needwords.GROUPS}
+        problems = len(e.plan_problems()) if needs and e else 0
+        secs = e.plan.sections if needs and e else []
+        for r in needs:
+            i = r["sectionIndex"]
+            key = needwords.group_of(r, r["needIndex"] < problems)
+            name = r["title"].removeprefix("Possible start: ")
+            before = secs[i - 1] if 0 < i < len(secs) else None
+            groups[key].append({
+                "needIndex": r["needIndex"], "key": f"{r['kind']}|{r['page']}|{r['title']}|{r['why']}",
+                "page": r["page"], "name": name, "short": needwords.short_why(r["why"]), "why": r["why"],
+                "turn": r["turn"], "startY": self._need_y(secs, r, key), "canYes": key in ("start", "part") or bool(r["actionText"]),
+                "other": needwords.other_page(r["why"], r["page"]) if key == "start" else 0,
+                # "No" on a start joins it to the one before: not for the first, nor for a pair
+                "canNo": key != "problem" and (key != "start" or (
+                    before is not None and before.paired_with is None and secs[i].paired_with is None
+                    and _touch(before, secs[i])))})
+        noun = "paper" if e and e.has_plan and e.plan.mode == BookMode.SAMPLE_PAPERS else "chapter"
+        self._need_words = {k: {**needwords.words(k, len(v), noun), "count": len(v)} for k, v in groups.items()}
+        for k, rows in groups.items():
+            self._cards[k].update_rows(rows, "key")
+
     @staticmethod
     def _rescan_rows(e: BookEntry) -> list[dict[str, Any]]:
         """Pages to scan again, from the page checks' report: PDF page, printed number, problem."""
@@ -505,6 +566,7 @@ class Backend(QObject):
         self._grid.set_rows(self._grid_rows(e) if e and e.has_plan else [])
         self._sections.set_rows(sections)
         self._needs.set_rows(needs)
+        self._group_needs(e, needs)
         self._fixes.set_rows(fixes)
         self._rescan.set_rows(rescan)
         if self._fix >= len(fixes):
@@ -701,9 +763,13 @@ class Backend(QObject):
     stage = _p(lambda s: s._entry().stage if s._entry() else "", str)
     checkingPages = _p(lambda s: bool(s._entry() and s._entry().has_plan and s._entry().quality_running), bool)
     findingParts = _p(lambda s: bool(s._entry() and s._entry().has_plan and s._entry().parts_running), bool)
+    # what the page checks looked for and what came of it, one line each (quality/summary.py)
+    checkedLines = _p(lambda s: s._checked_lines(), "QVariantList")
+    checkedText = _p(lambda s: s._checked_text(), str)
     qualityProgress = _p(lambda s: s._entry().quality_progress if s._entry() else 0.0, float)
     bookName = _p(lambda s: s._entry().name if s._entry() else "", str)
     bookKey = _p(lambda s: s._entry().uid if s._entry() else 0, int)
+    needWords = _p(lambda s: dict(s._need_words), "QVariantMap")
     needsCount = _p(lambda s: s._entry().needs_count() if s._entry() else 0, int)
     fixedCount = _p(lambda s: sum(f.applied for f in s._entry().plan.fixes) if s._entry() and s._entry().has_plan else 0, int)
     sectionCount = _p(lambda s: len(s._entry().plan.sections) if s._entry() and s._entry().has_plan else 0, int)
@@ -712,6 +778,12 @@ class Backend(QObject):
     problem = _p(lambda s: s._problem(), str)
     exportEnabled = _p(lambda s: s._export_blocker() == "", bool)
     exportLabel = _p(lambda s: s._export_label(), str)
+    # the 3-step bar over the chapter list (StepBar.qml): 1 Check, 2 Make, 3 Export
+    questionsText = _p(lambda s: s._questions_text(), str)
+    canMakeParts = _p(lambda s: s._can_make_parts(s._entry()), bool)
+    makeText = _p(lambda s: s._make_text(), str)
+    exportWhyNot = _p(lambda s: s._export_blocker(), str)
+    bookExportDone = _p(lambda s: s._book_export_done(), bool)
     modeLabel = _p(lambda s: "Sample papers with marking schemes" if s._entry() and s._entry().plan.mode == BookMode.SAMPLE_PAPERS else "Chapters", str)
     standIn = _p(lambda s: not s.real_engine and not s._demo, bool)
     bookShort = _p(lambda s: book_short(s._entry().name) if s._entry() else "", str)
@@ -985,7 +1057,7 @@ class Backend(QObject):
                     else f"A chapter file of {e.plan.page_count} pages: draw where its parts begin")
         n, front_off = self._files_to_write(e)
         return (f"{_plural(n, 'file')} from {e.plan.page_count} pages"
-                + (" (front matter not written: Files tab)" if front_off else ""))
+                + (" (front matter not written: Output tab)" if front_off else ""))
 
     @staticmethod
     def _shared_pages(plan: BookPlan, i: int) -> list[int]:
@@ -1016,6 +1088,67 @@ class Backend(QObject):
                     used.add(secs[i].paired_with)
         return len([i for i in chosen if i not in used]), front_off
 
+    # ---- the 3-step bar ------------------------------------------------
+    def _part_files_to_write(self, e: BookEntry) -> int:
+        """The part files the export writes beside the chapters, as the exporter decides them
+        (its _build_jobs: chapters only; "Parts as files", or lines he drew in the chapter).
+        tests/test_step_bar.py checks it against the real exporter's output."""
+        on = bool(self.settings.subsection_files)
+        n = 0
+        for s in e.plan.sections:
+            if s.included and s.kind == SectionKind.CHAPTER and (on or any(x.by_hand for x in s.subsections)):
+                k = len(chapter_parts(s))
+                n += k if k >= 2 else 0
+        return n
+
+    @staticmethod
+    def _can_make_parts(e: BookEntry | None) -> bool:
+        """Only chapters are cut into parts: a book of papers alone has nothing to choose."""
+        return bool(e and e.has_plan and not e.whole_file
+                    and any(s.kind == SectionKind.CHAPTER for s in e.plan.sections))
+
+    def _questions_text(self) -> str:
+        """What the questions are about, for the bar's hover text."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return ""
+        noun = "paper" if e.plan.mode == BookMode.SAMPLE_PAPERS else "chapter"
+        out = []
+        for n, what in ((len(e.plan_problems()), "thing that stops the export"), (e.section_doubts(), f"{noun} start"),
+                        (e.suggestion_count(), f"possible {noun}"), (e.part_doubts(), "part"),
+                        (len(e.page_doubts), "page")):
+            if n:
+                out.append(f"{n} {what}" if n == 1 or what.startswith("thing") else f"{n} {what}s")
+        return ", ".join(out)
+
+    def _make_text(self) -> str:
+        """The small line under step 2: what comes out besides one PDF per chapter."""
+        e = self._entry()
+        if not e or not e.has_plan:
+            return ""
+        if e.whole_file:
+            n = self._hand_parts(e)
+            return f"{_plural(n, 'part')} drawn" if n else "draw a line where each part begins"
+        if not self._can_make_parts(e):
+            schemes = any(s.included and s.kind == SectionKind.MARKING_SCHEME for s in e.plan.sections)
+            return ("a PDF for each paper and each marking scheme"
+                    if schemes and self.settings.paper_layout != "combined" else "one PDF for each paper")
+        n = self._part_files_to_write(e)
+        if not self.settings.subsection_files:
+            return f"and {_plural(n, 'part')} you drew" if n else "one PDF for each chapter"
+        if e.parts_running:
+            return "finding the parts…"
+        if not n:
+            return "no parts found in this book"
+        doubts = e.part_doubts()
+        return f"{_plural(n, 'part file')} too" + (f", {doubts} to check in step 1" if doubts else "")
+
+    def _book_export_done(self) -> bool:
+        """This plan, made this way, is written: no edit since, and step 2 still says the same."""
+        e = self._entry()
+        return bool(e and e.has_plan and e.exported_to and not e.unexported
+                    and (e.exported_parts == bool(self.settings.subsection_files) or not self._can_make_parts(e)))
+
     def _export_label(self) -> str:
         e = self._entry()
         if e and e.has_plan and e.whole_file:
@@ -1035,7 +1168,7 @@ class Backend(QObject):
             return "No sections are ticked for export."
         if not e.whole_file and self._files_to_write(e)[0] == 0:
             return ("Only the front matter is ticked, and front matter is not written "
-                    "(tick Front matter too on the Files tab).")
+                    "(tick Front matter too on the Output tab).")
         if e.plan.check():
             return "The plan has a problem: " + e.plan.check()[0]
         if e.whole_file and not self._hand_parts(e):
@@ -1050,6 +1183,7 @@ class Backend(QObject):
     selectedSection = _sel_prop(lambda s: s._sel if s._section() else -1, int)
     sectionTitle = _sel_prop(lambda s: s._section().title if s._section() else "", str)
     sectionKindText = _sel_prop(lambda s: s._kind_text(), str)
+    sectionShort = _sel_prop(lambda s: needwords.short_why(s.sectionWhy), str)     # the same, in a few plain words
     sectionWhy = _sel_prop(lambda s: s._section().why if s._section() and s._section().certainty == Certainty.CHECK else "", str)
     sectionIsCheck = _sel_prop(lambda s: bool(s._section() and s._section().certainty == Certainty.CHECK), bool)
     firstPage = _sel_prop(lambda s: s._section().start_page if s._section() else 0, int)
@@ -1122,6 +1256,9 @@ class Backend(QObject):
     def _doubt_on_page(self) -> int:
         e = self._entry()
         if e and e.has_plan and self._page:
+            r = self._cur_need()         # a page may have two questions: the one picked is meant
+            if r and r["kind"] == "page" and r["page"] == self._page and 0 <= r["itemIndex"] < len(e.page_doubts):
+                return r["itemIndex"]
             for i, d in enumerate(e.page_doubts):
                 if d.page == self._page:
                     return i
@@ -1200,6 +1337,12 @@ class Backend(QObject):
             self._fix = i
             self._page = e.plan.fixes[i].page
             self.pageSelectionChanged.emit()
+
+    @Slot()
+    def closeFix(self) -> None:
+        """Fixed for you: back from one fix to what was checked."""
+        self._fix = -1
+        self.pageSelectionChanged.emit()
 
     @Slot(int)
     def selectNeed(self, i: int) -> None:
@@ -1875,8 +2018,8 @@ class Backend(QObject):
                 fix.rotate_degrees, fix.applied, fix.reason = old
             else:
                 e.plan.fixes.append(PageFix(p, kind, old[0], old[2], old[1]))
-        open_pages = {d.page for d in e.page_doubts}
-        e.page_doubts = sorted(e.page_doubts + [d for d in doubts if d.page not in open_pages],
+        still = {(d.page, d.why) for d in e.page_doubts}
+        e.page_doubts = sorted(e.page_doubts + [d for d in doubts if (d.page, d.why) not in still],
                                key=lambda d: d.page)
         if not 0 <= self._fix < len(e.plan.fixes):
             self._fix = -1
@@ -1930,6 +2073,9 @@ class Backend(QObject):
             e.plan.sections = secs
             if sugg is not None:
                 e.plan.suggestions = sugg
+                again = {g.page for g in sugg}      # asked again: his earlier answer does not count
+                e.suggestions_taken = [p for p in e.suggestions_taken if p not in again]
+                e.suggestions_dismissed = [p for p in e.suggestions_dismissed if p not in again]
             self._sel = sel if 0 <= sel < len(secs) else -1
         self._refresh_plan()
         self.selectedSectionChanged.emit()
@@ -2444,16 +2590,19 @@ class Backend(QObject):
         if not e:
             return
         d = e.page_doubts.pop(i)
-        turns = []
-        if d.suggested is not None:
-            fix = copy.copy(d.suggested)
-            fix.applied = True
-            old = next((f for f in e.plan.fixes if f.page == fix.page and f.kind == fix.kind), None)
-            turns.append((fix.page, None if old is None else (old.rotate_degrees, old.applied, old.reason), fix.kind))
-            e.plan.fixes = [f for f in e.plan.fixes if not (f.page == fix.page and f.kind == fix.kind)]
-            e.plan.fixes.append(fix)
+        turns = [self._take_fix(e, d.suggested)] if d.suggested is not None else []
         self._remember_pages(f"taking the fix for page {d.page}", turns, [d])
         self._refresh_plan()
+
+    @staticmethod
+    def _take_fix(e: BookEntry, suggested: PageFix) -> tuple:
+        """Put a suggested fix in force; returns the page's fix as it was, for Undo."""
+        fix = copy.copy(suggested)
+        fix.applied = True
+        old = next((f for f in e.plan.fixes if f.page == fix.page and f.kind == fix.kind), None)
+        e.plan.fixes = [f for f in e.plan.fixes if not (f.page == fix.page and f.kind == fix.kind)]
+        e.plan.fixes.append(fix)
+        return fix.page, None if old is None else (old.rotate_degrees, old.applied, old.reason), fix.kind
 
     @Slot(int)
     def dismissPageDoubt(self, i: int) -> None:
@@ -2494,6 +2643,10 @@ class Backend(QObject):
             except ValueError:
                 pass
             new.certainty, new.why = Certainty.SURE, ""
+        else:                                        # a section starts there already: it is right
+            self._remember(f"“yes” to “{g.title or 'a possible start'}”")
+            s.title = s.title or g.title
+            s.certainty, s.why = Certainty.SURE, ""
         if g.page:
             e.suggestions_taken.append(g.page)       # only now: a refused one was not taken
         e.edits += 1
@@ -2505,11 +2658,96 @@ class Backend(QObject):
         """Not a start: the suggestion leaves Needs you."""
         e = self._entry()
         if e and e.has_plan and 0 <= i < len(e.plan.suggestions):
+            self._remember(f"“no” to “{e.plan.suggestions[i].title or 'a possible start'}”")
             g = e.plan.suggestions.pop(i)
-            e.edits += 1
             if g.page:
                 e.suggestions_dismissed.append(g.page)
             self._refresh_plan()
+
+    # ---- Needs you, as cards: one answer for one page or for the whole group ----
+    @Slot(int, bool)
+    def answerNeed(self, i: int, yes: bool) -> None:
+        """Yes / No on a card. One Undo step; the other cards stay where they are."""
+        if not 0 <= i < len(self._needs.rows):
+            return
+        self.selectNeed(i)
+        (self.reviewAccept if yes else self.reviewReject)()
+
+    def _answers_wait(self) -> bool:
+        """This book is being exported: an answer now could not be undone, so it waits."""
+        e = self._entry()
+        if e is not None and e.uid == self._export_uid:
+            self.message.emit("This book is being exported; answer when that ends.")
+            return True
+        return False
+
+    @Slot(int, int)
+    def turnNeed(self, i: int, degrees: int) -> None:
+        """Turn left / right on a card that asks which way. One Undo step."""
+        if 0 <= i < len(self._needs.rows):
+            self.selectNeed(i)
+            self.reviewTurn(degrees)
+
+    @Slot(int)
+    def startElsewhere(self, i: int) -> None:
+        """"It starts on p. N" on a card: the chapter starts on the page named in the reason,
+        and is no longer in doubt. One Undo step."""
+        rows = self._needs.rows
+        e = self._entry()
+        if not e or not 0 <= i < len(rows) or rows[i]["kind"] != "section" or self._answers_wait():
+            return
+        page = needwords.other_page(rows[i]["why"], rows[i]["page"])
+        self.selectNeed(i)
+        s = self._section()
+        if page and s is not None:
+            self.moveStartTo(page)
+            if s.start_page == page:
+                s.certainty, s.why = Certainty.SURE, ""
+                self._refresh_plan()
+                self.selectedSectionChanged.emit()
+
+    @Slot(str)
+    def answerGroup(self, group: str) -> None:
+        """One answer for every card of a group (the button says which), as one Undo step."""
+        e = self._entry()
+        rows = list(self._cards[group].rows) if group in self._cards else []
+        if not e or not e.has_plan or not rows or group == "problem":
+            return
+        if self._answers_wait():
+            return
+        needs = [self._needs.rows[r["needIndex"]] for r in rows]
+        n = len(needs)
+        secs = e.plan.sections
+        if group in ("start", "part"):
+            self._remember(f"“yes” to {_plural(n, 'question')}")
+            for r in needs:
+                x = secs[r["sectionIndex"]]
+                x = x if group == "start" else x.subsections[r["itemIndex"]]
+                x.certainty, x.why = Certainty.SURE, "" if group == "start" else x.why
+        elif group in ("missing", "nopage"):
+            self._remember(f"“no” to {_plural(n, 'possible start')}" if group == "missing"
+                           else f"“OK” to {_plural(n, 'title')} not found")
+            mine = {r["itemIndex"] for r in needs}
+            e.suggestions_dismissed += [g.page for k, g in enumerate(e.plan.suggestions) if k in mine and g.page]
+            e.plan.suggestions = [g for k, g in enumerate(e.plan.suggestions) if k not in mine]
+        else:
+            doubts = [e.page_doubts[r["itemIndex"]] for r in needs]
+            gone = {id(d) for d in doubts}
+            e.page_doubts = [d for d in e.page_doubts if id(d) not in gone]
+            turns = [self._take_fix(e, d.suggested) for d in doubts if group == "turn"]
+            self._remember_pages(f"turning {_plural(n, 'page')}" if group == "turn"
+                                 else f"“OK” to {_plural(n, 'page')}", turns, doubts)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        left = len(self._needs.rows)
+        self.message.emit(f"{_plural(n, 'question')} answered" + (f", {left} left." if left else ": nothing else needs you.")
+                          + " Ctrl+Z undoes it.")
+
+    @Slot(int)
+    def reviewNeed(self, i: int) -> None:
+        """A click on a card's picture: that page large (Review), with the same answers."""
+        self.selectNeed(i)
+        self.startReview()
 
     # ---- fast review: one doubt at a time, page large, keys only (2.1 part 3) ----
     reviewing = Property(bool, lambda s: s._reviewing, notify=reviewChanged)
@@ -2518,6 +2756,12 @@ class Backend(QObject):
     # where Review stands, for its Previous / Next buttons (greyed at either end)
     reviewIndex = _pg_prop(lambda s: s._need if s._cur_need() else -1, int)
     reviewRows = _pg_prop(lambda s: len(s._needs.rows), int)
+    reviewQuestion = _pg_prop(lambda s: s._review_question(), str)
+    # how far down the page the start in question is cut (0 = at its top): Review draws the line
+    needOther = _pg_prop(lambda s: needwords.other_page(s._cur_need()["why"], s._cur_need()["page"])
+                         if s._cur_need() and s._cur_need()["kind"] == "section" else 0, int)
+    needCut = _pg_prop(lambda s: s._need_cut(), float)
+    needShort = _pg_prop(lambda s: needwords.short_why(s._cur_need()["why"]) if s._cur_need() else "", str)
     reviewCanMove = _pg_prop(lambda s: bool(s._cur_need() and s._cur_need()["kind"] in ("section", "suggestion")), bool)
     reviewAcceptText = _pg_prop(lambda s: s._review_accept_text(), str)
     reviewRejectText = _pg_prop(lambda s: s._review_reject_text(), str)
@@ -2531,13 +2775,26 @@ class Backend(QObject):
         s = e.plan.sections[i] if 0 <= i < len(e.plan.sections) else None
         return s if s is not None and s.certainty == Certainty.CHECK else None
 
+    def _review_question(self) -> str:
+        """The card's own question, for one page."""
+        need, e = self._cur_need(), self._entry()
+        if not need or not e or not e.has_plan:
+            return ""
+        key = needwords.group_of(need, self._need < len(e.plan_problems()))
+        noun = "paper" if e.plan.mode == BookMode.SAMPLE_PAPERS else "chapter"
+        return need["title"] if key == "problem" else needwords.words(key, 1, noun)["question"]
+
     def _review_accept_text(self) -> str:
         need = self._cur_need()
         if not need:
             return ""
         if need["kind"] == "section":
-            return "Start is right" if self._review_section() else ""
-        return need["actionText"] or "OK"
+            return "Yes, it starts here" if self._review_section() else ""
+        if need["kind"] == "part":
+            return "Yes, a new part"
+        if need["kind"] == "suggestion":
+            return "Yes, add it" if need["actionText"] else ""
+        return f"Yes: {need['actionText'].lower()}" if need["actionText"] else ""
 
     def _review_reject_text(self) -> str:
         need = self._cur_need()
@@ -2545,8 +2802,11 @@ class Backend(QObject):
             return ""
         kind = need["kind"]
         if kind == "section":
-            return "Not a start (join to the one before)" if self._review_section() else ""
-        return {"suggestion": "Not a start", "part": "Not a separate part"}.get(kind, "Leave as it is")
+            return "No, join it to the one before" if self._review_section() else ""
+        if kind == "page" and not need["actionText"]:
+            return "OK, leave it"
+        return {"suggestion": "No, nothing starts here" if need["actionText"] else "OK, leave it out",
+                "part": "No, same part"}.get(kind, "No, leave it as it is")
 
     @Slot()
     def startReview(self) -> None:
@@ -2583,7 +2843,7 @@ class Backend(QObject):
     def reviewAccept(self) -> None:
         """Enter: the doubt is answered the suggested way (a start: it is right)."""
         need = self._cur_need()
-        if not need:
+        if not need or self._answers_wait():
             return
         if need["kind"] == "section":
             if self._review_section() is None:       # pages in no file etc.: only moving fixes it
@@ -2599,7 +2859,7 @@ class Backend(QObject):
     def reviewReject(self) -> None:
         """Delete: not a start (a doubtful chapter joins the one before), or leave the page as it is."""
         need = self._cur_need()
-        if not need:
+        if not need or self._answers_wait():
             return
         if need["kind"] == "section":
             i = need["sectionIndex"]
@@ -2620,6 +2880,23 @@ class Backend(QObject):
         self._review_next()
 
     @Slot(int)
+    def reviewTurn(self, degrees: int) -> None:
+        """Turn the page in question another way than the one suggested; that answers it.
+        `degrees` is from what the screen shows, and that is the page turned the suggested way."""
+        need = self._cur_need()
+        if need and need["kind"] == "page" and not self._answers_wait():
+            turn = degrees % 360
+            if need["turn"]:             # shown turned the suggested way, whatever turn it has now
+                turn = (degrees + need["turn"] - self.pageTurns.get(str(need["page"]), 0)) % 360
+            if not turn:                 # back to how it was scanned
+                self.reviewReject()
+                return
+            n = len(self._needs.rows)
+            self.turnPage(turn)
+            if len(self._needs.rows) < n:
+                self._review_next()
+
+    @Slot(int)
     def reviewMove(self, delta: int) -> None:
         """Left / Right: the start (or the possible start) is a page earlier or later."""
         need, e = self._cur_need(), self._entry()
@@ -2635,6 +2912,7 @@ class Backend(QObject):
         elif need["kind"] == "suggestion":
             g = e.plan.suggestions[need["itemIndex"]]
             if g.page and 1 <= g.page + delta <= e.plan.page_count:
+                self._remember(f"moving “{g.title or 'a possible start'}” to page {g.page + delta}")
                 g.page += delta
                 self._refresh_plan()
         else:
@@ -2797,6 +3075,7 @@ class Backend(QObject):
         lib = None if e.whole_file else self.library()    # a chapter file is not a book of the history
         self._export_uid = e.uid
         self._export_edits = e.edits     # what this export covers (later edits stay unexported)
+        self._export_parts = bool(options.subsection_files)
         self._export_progress, self._export_stage = 0.0, "Starting"
         self._export_cancel = threading.Event()
         cancel = self._export_cancel
@@ -2988,6 +3267,7 @@ class Backend(QObject):
             if e:
                 e.exported_to = folder
                 e.exported_edits = self._export_edits
+                e.exported_parts = self._export_parts
             self.historyVm.refresh()
             if self.settings.open_after_export and folder and os.path.isdir(folder) and not self._batch_running:
                 try:

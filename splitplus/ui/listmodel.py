@@ -40,6 +40,36 @@ class DictListModel(QAbstractListModel):
         self.endResetModel()
         self.countChanged.emit()
 
+    def update_rows(self, rows: list[dict[str, Any]], key: str) -> None:
+        """Like set_rows, but when rows only go (the same `key` stays the same row) just those are
+        removed, so a screen of cards does not jump or reload after one answer. With a row that
+        is new (Undo, another book) or moved, the list starts afresh.
+
+        Never by beginInsertRows / endInsertRows: PySide keeps Python's lock during them, and a
+        new row makes its picture there. While Qt is still starting its picture thread it waits
+        for that thread, which needs the lock (our PageProvider is Python): the window froze for
+        good (12 Dec 2026, tests/test_listmodel_freeze.py). A reset lets go of the lock."""
+        new = [r[key] for r in rows]
+        have = {r[key] for r in self._rows}
+        kept = [r[key] for r in self._rows if r[key] in set(new)]
+        if len(set(new)) != len(new) or not have.issuperset(new) or kept != new:
+            self.beginResetModel()      # not set_rows: a new row never takes over an old card
+            self._rows = list(rows)
+            self.endResetModel()
+            self.countChanged.emit()
+            return
+        before = len(self._rows)
+        for i in range(len(self._rows) - 1, -1, -1):
+            if self._rows[i][key] not in new:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self._rows[i]
+                self.endRemoveRows()
+        if self._rows != rows:
+            self._rows = list(rows)
+            self.dataChanged.emit(self.index(0), self.index(len(rows) - 1))
+        if len(self._rows) != before:
+            self.countChanged.emit()
+
     count = Property(int, lambda s: len(s._rows), notify=countChanged)
 
     @property

@@ -78,6 +78,19 @@ def is_faint_doubt(m) -> bool:
             and (m.clusters == 0 or m.small_mark_only) and m.ink < 0.0005)
 
 
+def scan_dirt(m) -> list[str]:
+    """What a scan-cleaning would put right on this page: a tilt, a black scanner edge, a
+    grey background (says nothing about whether the page may be cleaned)."""
+    reasons = []
+    if (m.lines_up + m.lines_down) >= 6 and DESKEW_MIN <= abs(m.skew_deg) <= DESKEW_MAX and m.gain_h >= 1.05:
+        reasons.append(f"tilted {abs(m.skew_deg):.1f} deg")
+    if m.border >= BORDER_MIN:
+        reasons.append("black scanner edge")
+    if m.paper < GREY_PAPER and m.ink >= 0.0005:
+        reasons.append("grey background")
+    return reasons
+
+
 def decide(report, hint_for: Callable[[int], tuple[int, float] | None] | None = None) -> None:
     pages = report.pages
     fixes: list[PageFix] = []
@@ -157,16 +170,10 @@ def decide(report, hint_for: Callable[[int], tuple[int, float] | None] | None = 
     for m in pages:
         if m.error or blank_why[m.page] or m.text_chars >= PICTURE_ONLY_MAX_CHARS or not m.has_images:
             continue
-        reasons = []
-        textlike = (m.lines_up + m.lines_down) >= 6
-        if textlike and DESKEW_MIN <= abs(m.skew_deg) <= DESKEW_MAX and m.gain_h >= 1.05:
-            reasons.append(f"tilted {abs(m.skew_deg):.1f} deg")
-        elif textlike and abs(m.skew_deg) > TOO_TILTED and m.gain_h >= 1.3 and (m.lines_up + m.lines_down) >= 10:
+        reasons = scan_dirt(m)
+        if abs(m.skew_deg) > TOO_TILTED and m.gain_h >= 1.3 and (m.lines_up + m.lines_down) >= 10 \
+                and not any(r.startswith("tilted") for r in reasons):
             needs.append(NeedsYou(m.page, f"Page is tilted about {abs(m.skew_deg):.0f} degrees - too much to straighten safely."))
-        if m.border >= BORDER_MIN:
-            reasons.append("black scanner edge")
-        if m.paper < GREY_PAPER and m.ink >= 0.0005:
-            reasons.append("grey background")
         if reasons:
             fixes.append(PageFix(m.page, FixKind.CLEAN, reason="Cleaned: " + ", ".join(reasons)))
 

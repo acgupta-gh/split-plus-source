@@ -30,7 +30,6 @@ from splitplus.subsections.pagelines import PageLines, read_page
 log = get_logger("splitplus.ui.turnedparts")
 
 SAME = 0.004        # a line this close to another on the same page is that line (partsvm.SAME)
-_OBJECTIVE_LIKE = (SubKind.OBJECTIVE, SubKind.CASE_STUDY)
 
 
 def turns_of(plan: BookPlan) -> dict[int, int]:
@@ -109,12 +108,9 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> 
         if any(x.start_page == h.start_page and abs(x.start_y - h.start_y) < SAME for x in merged):
             continue                    # a line is there already (his wins, as in _keep_hand_parts)
         before = [x for x in merged if (x.start_page, x.start_y) < (h.start_page, h.start_y)]
-        prev = before[-1] if before else None
-        # the finder's rules across pages (finder._parts_of): the same heading again is a
-        # running head or "contd."; a bare "Answers" after objective questions is their key
-        if prev is not None and prev.title == h.title:
-            continue
-        if h.title == "Answers" and prev is not None and prev.kind in _OBJECTIVE_LIKE:
+        # the finder's rules across pages: the same heading again ("contd."), answers after
+        # objective questions, a question type inside "Objective Type Questions"...
+        if finder.inside_part(before, h):
             continue
         merged.append(h)
         merged.sort(key=lambda x: (x.start_page, x.start_y))
@@ -122,7 +118,7 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> 
     # ... and a bare "Answers" in the middle of a chapter is the answer key of the questions
     # above it: only the chapter's closing answers are a part (applied to new guesses only)
     merged = [x for i, x in enumerate(merged)
-              if not (any(x is a for a in added) and x.title == "Answers" and i != len(merged) - 1)]
+              if not (any(x is a for a in added) and finder.stray_answers(merged, i))]
     added = [a for a in added if any(a is x for x in merged)]
     if added and not any(_at_top(s, x) for x in merged):
         # the chapter had no guesses before: its opening part goes with them, as the finder does

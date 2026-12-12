@@ -73,7 +73,6 @@ ApplicationWindow {
         view = v
         if (v === 5) app.byChapter.refresh()
         if (v === 1 && app.needsCount > 0 && app.selectedNeed < 0) app.selectNeed(0)
-        if (v === 2 && app.fixCount > 0 && app.selectedFix < 0) app.selectFix(0)
     }
     function nextToCheck() {
         if (app.needsCount === 0) {
@@ -84,7 +83,11 @@ ApplicationWindow {
         app.selectNeed(app.selectedNeed < 0 ? 0 : (app.selectedNeed + 1) % app.needsCount)
     }
     // Turn from the ribbon or the keys: in All pages the picked pages, elsewhere the page in view
-    function turn(deg) { if (view === 6) app.turnPicked(deg); else app.turnPage(deg) }
+    function turn(deg) { 
+        if (view === 6) app.turnPicked(deg)
+        else if ((app.reviewing || view === 1) && app.needKind === "page") app.reviewTurn(deg)   // from the turn shown
+        else app.turnPage(deg)
+    }
     function askSplit() {
         splitSpin.value = Math.min(app.lastPage, app.firstPage + Math.max(1, Math.floor(app.sectionPages / 2)))
         splitDialog.open()
@@ -117,7 +120,7 @@ ApplicationWindow {
     function showToast(text) { toast.text = text; toast.open(); toastTimer.restart() }
     // for screenshots and tests
     function showTab(i) { ribbon.current = i }
-    function openSettings() { ribbon.current = 3 }
+    function openSettings() { ribbon.selectTab(3) }      // the Output tab (dropped down when the ribbon is folded)
     function openShortcuts() { openShortcutsDialog() }
 
     onClosing: function(close) {
@@ -251,6 +254,7 @@ ApplicationWindow {
                     id: planView
                     onGo: function(v) { win.go(v) }
                     onSplitAsk: win.askSplit()
+                    onOutputSettings: win.openSettings()
                     onAddBooks: win.addBooks()
                     onAddFolder: win.addFolder()
                 }
@@ -696,7 +700,7 @@ ApplicationWindow {
         id: toast
         objectName: "toast"
         x: (parent.width - width) / 2 + (sidebar.width / 2)
-        y: parent.height - height - 28
+        y: app.reviewing ? 62 : parent.height - height - 28      // Review's answers are at the bottom
         width: Math.min(implicitWidth, parent.width - 80)
         padding: 14
         // NOT CloseOnEscape: Qt blocks every window shortcut while a popup that

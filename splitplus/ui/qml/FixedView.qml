@@ -17,16 +17,28 @@ Item {
             title: "Fixed for you"
             subtitle: !app.hasPlan ? (app.hasBook ? app.bookShort + ": fixes show up here once its pages are checked."
                                                   : "Pick a book on the left.")
-                    : app.bookShort + "  ·  " + app.fixedCount + (app.fixedCount === 1 ? " fix" : " fixes") + " in place"
+                    : app.bookShort + (app.checkedText !== "" ? "  ·  " + app.checkedText : "") + "  ·  " + app.fixedCount + (app.fixedCount === 1 ? " fix" : " fixes") + " in place"
                       + (app.fixCount > app.fixedCount ? ", " + (app.fixCount - app.fixedCount) + " undone" : "")
-                      + "  ·  view or undo"
+                      + (app.fixCount > 0 ? ". Click one to see it before and after." : "")
+            ActionButton {
+                objectName: "showChecked"
+                visible: app.selectedFix >= 0 && app.checkedLines.length > 0
+                text: "What was checked"
+                onClicked: app.closeFix()
+            }
         }
 
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: app.fixCount === 0
+            Panel {
+                anchors.fill: parent
+                visible: app.checkedLines.length > 0
+                CheckedPanel { anchors.fill: parent; anchors.margins: 20 }
+            }
             EmptyState {
+                visible: app.checkedLines.length === 0
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 48, 460)
                 glyph: ""
@@ -68,13 +80,10 @@ Item {
             Panel {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                EmptyState {
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 48, 340)
+                CheckedPanel {
+                    anchors.fill: parent
+                    anchors.margins: 20
                     visible: app.selectedFix < 0
-                    glyph: ""
-                    title: "Click a fix to see the page"
-                    body: "Before and after, side by side. The Pages tab can also turn or leave out any page."
                 }
                 ColumnLayout {
                     anchors.fill: parent

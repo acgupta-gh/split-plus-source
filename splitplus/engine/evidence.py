@@ -75,6 +75,7 @@ class Book:
     folios: list[tuple[str, int, int]] = field(default_factory=list)      # (series, printed, pdf)
     dotted: dict[int, int] = field(default_factory=dict)                   # chapter c -> pdf page of c.1
     dotted_pages: dict[int, tuple[int, int]] = field(default_factory=dict)  # pdf page -> its printed (c, k) of "c.k"
+    chapter_runs: dict[int, tuple[int, int]] = field(default_factory=dict)  # chapter c -> (pdf page of c.1, last page read as c.k)
     running: dict[int, set[int]] = field(default_factory=dict)             # page -> running-key ids
     bookwide: set[int] = field(default_factory=set)
     entries: list[dict] = field(default_factory=list)                      # contents entries
@@ -114,6 +115,15 @@ class Book:
 
     def page(self, no: int) -> Page:
         return self.pages[no - 1]
+
+    def chapter_of(self, no: int) -> tuple[int, int] | None:
+        """(c, k) when the book's own page numbers place the page in chapter c
+        as its page k ('5.39'), read on this page or from the run of c.k
+        numbers on both sides of it."""
+        for c, (first, last) in self.chapter_runs.items():
+            if first <= no <= last:
+                return c, no - first + 1
+        return None
 
     def rel(self, p: Page, r: Row) -> float:
         body = self.body_text if p.src == "text" else self.body_ocr
@@ -205,6 +215,47 @@ def folio_pass(book: Book) -> None:
         best.append((max(prev, key=len) if prev else []) + [item])
     for start, c in (max(best, key=len) if best else []):
         book.dotted[c] = start
+    _chapter_runs(book)
+
+
+TITLE_PRINTED = "contents title printed here"     # note of the clue on the page that prints the listed title
+RUN_PAGES = 5         # pages of a chapter that must carry its c.k numbers, in step, for the run to count
+
+
+RE_CHAPTER_ALONE = re.compile(r"^\W{0,2}chapter\W{0,3}(\d{1,2}|[ivxl]{1,5})\W{0,2}$", re.I)
+
+
+def _openers_in(book: Book, first: int, last: int) -> set[str]:
+    """The numbers of the chapters that open on these pages: 'CHAPTER 2' alone on
+    its line near the top, in large type or over a large title (a running header
+    is small, and names the chapter on the same line)."""
+    out = set()
+    for no in range(first, last + 1):
+        p = book.page(no)
+        rows = [r for r in p.rows if r.y < 0.4 and len(letters(r.text)) >= 3]
+        for i, r in enumerate(rows[:4]):
+            m = RE_CHAPTER_ALONE.match(r.readable.strip())
+            if m and (book.rel(p, r) >= 1.5 or (i + 1 < len(rows) and rows[i + 1].y - r.y < 0.12
+                                                and book.rel(p, rows[i + 1]) >= 1.5)):
+                out.add(m.group(1).lower())
+    return out
+
+
+def _chapter_runs(book: Book) -> None:
+    """The stretch of pages the book numbers c.1, c.2, ... c.n for each
+    chapter: from c.1 to the last page that carries a c.k number in step with
+    it. Only a well-read run (RUN_PAGES numbers in step, on a third of its
+    pages or more) that ends before the next chapter's c.1."""
+    starts = sorted(book.dotted.values())
+    for c, first in book.dotted.items():
+        inside = [no for no, (c2, k) in book.dotted_pages.items() if c2 == c and no - (k - 1) == first]
+        nxt = next((s for s in starts if s > first), book.n + 1)
+        inside = [no for no in inside if no < nxt]
+        if len(inside) < RUN_PAGES or 3 * len(inside) < max(inside) - first + 1:
+            continue
+        if len(_openers_in(book, first, max(inside))) > 1:
+            continue            # numbered by Unit ('2.1 ... 2.24' holds chapters 3 and 4): c is not a chapter
+        book.chapter_runs[c] = (first, max(inside))
 
 
 def map_printed(book: Book, series: str, num: int) -> tuple[int | None, int]:
@@ -492,6 +543,24 @@ def _running_line(r: Row, rel: float) -> bool:
     return False
 
 
+RE_CHAPTER_LINE = re.compile(r"^\W{0,2}ch(?:apter|ap|\b)", re.I)
+
+
+def _chapter_header(book: Book, p: Page, r: Row) -> bool:
+    """The chapter's running header on a page the book numbers c.k, k >= 2
+    ('Chapter 2 > Consumer Choice   2.17'): a line in the header band, the
+    page's first, that names the chapter or carries that page number, whatever
+    its type size and however the scan read the number."""
+    if r.y >= 0.14:
+        return False
+    ck = book.chapter_of(p.no)
+    if ck is None or ck[1] < 2 or any(t.y < r.y - 0.005 and len(letters(t.text)) >= 3 for t in p.rows):
+        return False
+    if any((m := RE_F_DOT.match(x)) and (int(m.group(1)), int(m.group(2))) == ck for x in r.pieces):
+        return True
+    return bool(RE_CHAPTER_LINE.match(r.readable.strip()))
+
+
 RE_EDGE_NUM = re.compile(r"^\W{0,2}(\d{1,3})(?!\d)(?=\W*[A-Za-z])|(?<=[A-Za-z])\W*(?<!\d)(\d{1,3})\W{0,2}$")
 
 
@@ -581,7 +650,7 @@ def heading_pass(book: Book, mode_hint: str | None) -> None:
         for idx, r in enumerate(top[:9]):
             rel = book.rel(p, r)
             d = lead_strip(r.dense)
-            if _running_line(r, rel) or _numbered_header(book, p, r):
+            if _running_line(r, rel) or _numbered_header(book, p, r) or _chapter_header(book, p, r):
                 continue            # 'CBSE Question Paper 2018  QP.13': a running header with its page number
             hit = classify(r.dense, r.readable, rel)
             if hit:
@@ -842,6 +911,21 @@ def _entry_line(text: str) -> str:
     m = re.search(r"\b(\d{1,3})(\s*[" + DASH + r"]\s*)(\d)\s(\d{1,2})\s*$", line)
     if m and int(m.group(3)) < int(m.group(1)) <= int(m.group(3) + m.group(4)):
         line = line[:m.start()] + m.group(1) + m.group(2) + m.group(3) + m.group(4)
+    # 'PROJECT WORK  P.1 - P.12  I  I': specks at the page edge after a page range
+    line = re.sub(r"(\d\s*[" + DASH + r"]\s*(?:[A-Z]{1,3}\s?\.\s?)?\d{1,3}(?:\.\d{1,3})?)(?:\s+[I|l.,'])+\s*$", r"\1", line)
+    # "4.1 - 4'54", "2'1 - 2.66", "5.1 '5.42": the dot or the dash of a range of
+    # chapter pages read as a stray mark; both ends name the same chapter
+    m = re.search(r"(?<![\d.])(\d{1,2})\s?[.,'\u2019;:]\s?(\d{1,3})\s*[" + DASH + r"'\u2019~]+\s*(\d{1,2})\s?"
+                  r"[.,'\u2019;:]\s?(\d{1,3})\s*$", line)
+    if m and m.group(1) == m.group(3) and int(m.group(2)) < int(m.group(4)):
+        line = f"{line[:m.start()]}{m.group(1)}.{m.group(2)} - {m.group(3)}.{m.group(4)}"
+    # 'R;l3 - R.16': the same in a lettered range, a 1 read as l
+    m = re.search(r"(?<![A-Za-z])([A-Z]{1,3})\s?[.;:,]\s?([lI|\d]\d{0,2})\s*[" + DASH + r"'\u2019~]+\s*\1\s?[.;:,]\s?"
+                  r"([lI|\d]\d{0,2})\s*$", line)
+    if m:
+        a, b = (re.sub(r"[lI|]", "1", m.group(g)) for g in (2, 3))
+        if int(a) <= int(b):
+            line = f"{line[:m.start()]}{m.group(1)}.{a} - {m.group(1)}.{b}"
     # 'P.l-P.25', 'PP.I - PP.2': a 1 read as l / I in a lettered page number
     line = re.sub(r"\b([A-Z]{1,3})\s?\.\s?[lI|](?=\s*[" + DASH + r"]|\s*$)", r"\1.1", line)
     # '-P-II' at the end of the line: lettered page 11 read as letters
@@ -849,6 +933,19 @@ def _entry_line(text: str) -> str:
                   lambda m: f"{m.group(1)}-{'1' * len(m.group(2))}", line)
     line = re.sub(r"(?<!\d)(\d{1,2})\s?,\s?(\d{1,3})(?=\s*[" + DASH + r"])", _dot, line)
     return re.sub(r"(\b\d{1,2}\.\d{1,3}\s*[" + DASH + r"]\s*)(\d{1,2})\s(\d{1,3})\s*$", r"\1\2.\3", line)
+
+
+RE_BARE_RANGE = re.compile(r"^\W{0,2}(\d{1,2})\.1\s*[" + DASH + r"]\s*(\d{1,2})\.(\d{1,3})\s*$")
+
+
+def _range_last(line: str) -> int | None:
+    """The last page of a range of chapter pages ('5.1 - 5.42' -> 42) or of
+    lettered pages ('R.53 - R.58' -> 58); None for any other entry."""
+    m = re.search(r"(?<![\w.])(\d{1,2}|[A-Z]{1,3})\s?\.\s?(\d{1,3})\s*[" + DASH + r"]\s*(\d{1,2}|[A-Z]{1,3})\s?\.\s?"
+                  r"(\d{1,3})\s*$", line)
+    if m and m.group(1) == m.group(3) and int(m.group(2)) < int(m.group(4)):
+        return int(m.group(4))
+    return None
 
 
 def find_contents_candidates(book: Book, front_span: int) -> list[int]:
@@ -886,6 +983,14 @@ def contents_pass(book: Book, front_span: int) -> None:
                 breaks.add(len(found))
             line = _entry_line(r.readable)
             m = RE_ENTRY.match(line)
+            bare = None if m else RE_BARE_RANGE.match(line)
+            if bare and bare.group(1) == bare.group(2) and found and "." in found[-1]["num"]:
+                # '6.1 - 6.64' alone, between entries printed the same way: the
+                # line's name was not read, its chapter and pages were
+                found.append({"title": f"Chapter {bare.group(1)}", "series": "", "num": f"{bare.group(1)}.1",
+                              "page": p.no, "y": r.y, "dash": True, "end": None, "last": int(bare.group(3)), "nameless": True})
+                pending = ""
+                continue
             if not m:
                 rd = r.readable.strip()
                 pending = rd if re.match(r"^\W{0,3}\d{1,2}\s*\.", rd) and len(rd) < 90 else ""
@@ -909,7 +1014,8 @@ def contents_pass(book: Book, front_span: int) -> None:
             found.append({"title": title, "series": (m.group(2) or "").lower(), "num": num, "page": p.no,
                           "y": r.y, "dash": bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)),
                           "end": int(rng_end.group(1)) if (rng_end := re.search(r"\d\s*[" + DASH + r"]\s*(\d{1,3})\s*$",
-                                                                                  line)) else None})
+                                                                                  line)) else None,
+                          "last": _range_last(line)})
         # "Topper's Sheet ... 25 44": a page range whose dash the scan lost; the
         # entry starts on the first number (only where the list gives ranges)
         if sum(1 for f in found if f["dash"]) >= 2:
@@ -1055,10 +1161,10 @@ def map_contents(book: Book) -> None:
         pending.append((e, target, Clue("contents", w, kind, title, cnum, f"contents: '{title[:40]}'")))
         # the title itself printed on the mapped page (or one near it)
         tk = letters(re.sub(r"^\W*\d{1,2}\s*[.)]?\s*", "", title))[:40]
-        if len(tk) >= 6:
+        if len(tk) >= 6 and not e.get("nameless"):     # "Chapter 6" stands in for a name never read
             for q in (target, target - 1, target + 1, target - 2, target + 2):
                 if 1 <= q <= book.n and q not in book.contents_pages and _title_on_page(book, book.page(q), tk):
-                    pending.append((e, q, Clue("contents", 0.35, kind, title, cnum, "contents title printed here")))
+                    pending.append((e, q, Clue("contents", 0.35, kind, title, cnum, TITLE_PRINTED)))
                     break
         e["cnum"] = cnum
     dropped = _out_of_order(book) | _dips(book)
@@ -1164,13 +1270,21 @@ def _dips(book: Book) -> set[int]:
     other ('Sample Paper 3 ... 54', 'Sample Paper 4' with its range lost and
     the paper's own number read as the page, 'Sample Paper 5 ... 69'): a
     misread page number. A contents list runs in page order. Only an entry
-    that lost the page range its neighbours print: its lone number is then
-    more likely the item's own number than its page."""
+    that lost the page range its neighbours print (its lone number is then
+    more likely the item's own number than its page), or one that points
+    before the three entries above it."""
     items = [e for e in book.entries if e.get("pdf")]
     out = set()
     for a, e, b in zip(items, items[1:], items[2:]):
         if a["page"] == e["page"] == b["page"] and a["pdf"] < b["pdf"] and not a["pdf"] <= e["pdf"] <= b["pdf"] \
                 and a.get("end") and b.get("end") and not e.get("end"):
+            out.add(id(e))
+    # '12. Balance of Payments ... ~9' (249 half read) after '11. ... 231': it falls before
+    # the three entries listed above it, which agree with each other and with the next one
+    for i in range(3, len(items) - 1):
+        e, b, above = items[i], items[i + 1], items[i - 3:i]
+        if all(x["page"] == e["page"] for x in (*above, b)) and e["pdf"] < above[0]["pdf"] \
+                and above[0]["pdf"] < above[1]["pdf"] < above[2]["pdf"] <= b["pdf"]:
             out.add(id(e))
     for e in items:
         if id(e) in out:
@@ -1305,6 +1419,23 @@ def _fill_gaps(book: Book) -> int:
                     lo = q + 2
                     break
     return filled
+
+
+def listed_spans(book: Book) -> list[tuple[int, int, dict]]:
+    """(first, last, entry) for the sections whose page range the contents
+    list prints in chapter or lettered pages ('5.1 - 5.42', 'R.53 - R.58'):
+    the PDF pages they cover."""
+    out = []
+    for e in book.entries:
+        first, last = e.get("pdf"), e.get("last")
+        if first and last and not e.get("inside"):
+            k = int(e["num"].split(".")[-1])
+            end = min(book.n, first + last - k)
+            # a range read too long never runs into the next listed section
+            nxt = min((x["pdf"] for x in book.entries if x.get("pdf") and not x.get("inside") and x["pdf"] > first),
+                      default=book.n + 1)
+            out.append((first, min(end, nxt - 1), e))
+    return out
 
 
 def _num_of(e: dict) -> int | None:

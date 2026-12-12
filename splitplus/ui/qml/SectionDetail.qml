@@ -179,7 +179,11 @@ Panel {
                 Label {
                     id: why
                     Layout.fillWidth: true
-                    text: app.sectionWhy
+                    text: app.sectionShort
+                    HoverHandler { id: whyOver }
+                    ToolTip.visible: whyOver.hovered && app.sectionWhy !== app.sectionShort
+                    ToolTip.delay: 500
+                    ToolTip.text: app.sectionWhy
                     wrapMode: Text.WordWrap
                     font.pixelSize: 13
                     color: Theme.check

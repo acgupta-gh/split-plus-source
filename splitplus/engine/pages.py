@@ -123,8 +123,13 @@ def _cluster(pieces, tol: float) -> list[Row]:
 
 
 def text_rows(page: pymupdf.Page) -> list[Row]:
+    """The text layer's rows, placed as the page is SHOWN. PyMuPDF gives text
+    positions on the page before its own /Rotate: in a book scanned sideways
+    and shown turned by that flag, every line would otherwise read as a
+    column (its contents page and headings lost)."""
     W = page.rect.width or 1
     H = page.rect.height or 1
+    turn = page.rotation_matrix if page.rotation else None
     pieces = []
     for b in page.get_text("dict", flags=0)["blocks"]:
         for ln in b.get("lines", []):
@@ -133,7 +138,7 @@ def text_rows(page: pymupdf.Page) -> list[Row]:
                 continue
             sizes = [(s["size"], len(s["text"].strip())) for s in ln["spans"] if s["text"].strip()]
             size = max(sizes, key=lambda x: x[1])[0]
-            x0, y0, x1, y1 = ln["bbox"]
+            x0, y0, x1, y1 = ln["bbox"] if turn is None else pymupdf.Rect(ln["bbox"]) * turn
             pieces.append((t, size, y0 / H, x0 / W, x1 / W, (y0 + y1) / 2 / H))
     return _cluster(pieces, tol=0.008)
 

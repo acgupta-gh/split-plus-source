@@ -239,9 +239,9 @@ def test_menus_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         b._refresh_plan()
         QTest.keyClick(win, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
         QTest.qWait(200)
-        needs = _rows(win.findChild(QObject, "needsList"), "needRow_")
-        assert list(needs) == ["needRow_0"], list(needs)
-        _click(win, needs["needRow_0"])
+        area = win.findChild(QObject, "needsPanel")
+        assert _find(area, "needCard_1") is None
+        _click(win, _find(_find(area, "needCard_0"), "needCardPicture"))
         other = win.findChild(QObject, "otherNeedMenu")
         assert _opened(other)
         _press(win.findChild(QObject, "needMenuTake"))
