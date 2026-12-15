@@ -61,7 +61,7 @@ Item {
         MenuEntry { text: "Start a page later"; keys: "Ctrl+Right"; onTriggered: app.nudgeStart(1) }
         MenuLine {}
         MenuEntry { objectName: "needMenuInChapters"; text: "Show in Chapters"; keys: "Ctrl+1"; onTriggered: app.goToPlace(0) }
-        MenuEntry { text: "Review one at a time"; keys: "F9"; onTriggered: app.startReview() }
+        MenuEntry { text: words.review; keys: "F9"; onTriggered: app.startReview() }
         MenuEntry {
             text: app.undoText !== "" ? app.undoText : "Undo"
             keys: "Ctrl+Z"
@@ -106,7 +106,7 @@ Item {
             enabled: app.needPage > 0
             onTriggered: app.showInAllPages(app.needPage)
         }
-        MenuEntry { text: "Review one at a time"; keys: "F9"; onTriggered: app.startReview() }
+        MenuEntry { text: words.review; keys: "F9"; onTriggered: app.startReview() }
         MenuEntry {
             text: app.undoText !== "" ? app.undoText : "Undo"
             keys: "Ctrl+Z"
@@ -121,12 +121,11 @@ Item {
 
         ViewHeader {
             Layout.fillWidth: true
-            title: "Needs you"
+            title: words.needs
             subtitle: !app.hasBook ? "Pick a book on the left."
                     : !app.hasPlan ? app.bookShort + ": doubts show up here once its chapters are found."
                     : app.bookShort + "  ·  " + (app.needsCount === 0 ? "nothing to decide"
-                    : app.needsCount + (app.needsCount === 1 ? " question" : " questions")
-                      + ". Click a page to see it large.")
+                    : app.needsCount + " to decide. Click a page to see it large.")
             ActionButton {
                 objectName: "needsBack"
                 visible: app.hasPlan && app.needsCount > 0
@@ -147,7 +146,7 @@ Item {
             ActionButton {
                 objectName: "needReview"
                 visible: app.needsCount > 0
-                text: "One at a time"
+                text: words.review
                 ToolTip.visible: hovered
                 ToolTip.text: "Each page large, answered with the keys (F9)"
                 onClicked: app.startReview()

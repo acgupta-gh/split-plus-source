@@ -769,6 +769,99 @@ class ChapterMaps:
         log.info("chapter maps saved", extra={"subjects": len(self.maps)})
 
 
+# =============================================================== files Split+ made
+
+
+MADE_FILE = "chapter_files_made.json"
+
+
+@dataclass
+class MadeFiles:
+    """The chapter-folder copies and "All books" PDFs Split+ itself wrote:
+    %LOCALAPPDATA%\\SplitPlus\\chapter_files_made.json, path -> size + sha256.
+
+    Such a file may be replaced by a newer one of the same name (temp then rename), but
+    only while its bytes are still exactly the ones Split+ wrote. A file it did not make,
+    or one changed since, is never touched (the new one gets ' (2)'). A damaged record is
+    set aside and the record starts empty, which only means nothing is replaced."""
+    path: Path
+    files: dict[str, dict] = field(default_factory=dict)
+    _fresh: set = field(default_factory=set, repr=False)     # written in this run
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @classmethod
+    def open(cls, path: str | Path | None = None) -> "MadeFiles":
+        store = cls(Path(path) if path else appinfo.data_dir() / MADE_FILE)
+        store.files = store._load()
+        return store
+
+    @staticmethod
+    def _key(p: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(p)))
+
+    def _load(self) -> dict[str, dict]:
+        if not self.path.exists():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            files = data.get("files") if isinstance(data, dict) else None
+            if not isinstance(files, dict):
+                raise ValueError("not a Split+ record")
+            return {str(k): {"size": int(v["size"]), "sha256": str(v["sha256"])}
+                    for k, v in files.items()}
+        except OSError as e:
+            log.warning("record of made chapter files could not be read; nothing will be replaced",
+                        extra={"path": str(self.path), "error": repr(e)})
+            return {}
+        except Exception as e:  # noqa: BLE001  damaged: keep it aside, start empty
+            kept = self.path.with_name(f"{self.path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+            try:
+                if kept.exists():
+                    raise OSError("name taken")
+                os.rename(self.path, kept)
+            except OSError:
+                kept = None
+            log.warning("record of made chapter files was damaged; kept aside and started empty",
+                        extra={"path": str(self.path), "kept_as": str(kept or ""), "error": repr(e)})
+            return {}
+
+    def may_replace(self, p: Path) -> bool:
+        """True when p is a file Split+ wrote in an EARLIER run and it still holds exactly
+        those bytes. A file written in this run is never replaced (two chapters given one
+        name keep both, as ' (2)')."""
+        key = self._key(p)
+        rec = self.files.get(key)
+        if rec is None or key in self._fresh or not Path(p).is_file():
+            return False
+        try:
+            if Path(p).stat().st_size != rec["size"]:
+                return False
+            return _hash(Path(p))[1] == rec["sha256"]
+        except OSError:
+            return False
+
+    def add(self, p: Path, size: int, sha: str) -> None:
+        with self._lock:
+            key = self._key(p)
+            self.files[key] = {"size": int(size), "sha256": str(sha)}
+            self._fresh.add(key)
+
+    def save(self) -> None:
+        """Atomic (temp then rename). A failure is logged, never fatal: a file left out
+        of the record only means it is not replaced next time."""
+        with self._lock:
+            # files no longer there are forgotten, so the record does not grow for ever
+            self.files = {k: v for k, v in self.files.items() if os.path.isfile(k)}
+            raw = json.dumps({"schema": 1, "files": self.files}, ensure_ascii=False,
+                             indent=1).encode("utf-8")
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                safewrite.atomic_write_bytes(self.path, raw, overwrite=True)
+            except OSError:
+                log.warning("record of made chapter files not saved", exc_info=True,
+                            extra={"path": str(self.path)})
+
+
 # =============================================================== chapter folders
 
 
@@ -833,13 +926,31 @@ def _same_copy_there(final: Path, size: int, sha: str) -> Path | None:
     return None
 
 
-def _copy(src: Path, final: Path, cancel: Cancel | None) -> tuple[Path | None, int, str]:
+def _replaceable(final: Path, made: "MadeFiles | None") -> Path | None:
+    """The file to write over: 'final' or the first 'final (n)' that Split+ made in an
+    earlier run and that is unchanged since, looking only up to the first free name. None
+    = write to a new name as before (a file he made or changed is never touched)."""
+    if made is None:
+        return None
+    for n in range(1, 1000):
+        cand = final if n == 1 else final.with_name(f"{final.stem} ({n}){final.suffix}")
+        if not os.path.lexists(cand):
+            return None
+        if made.may_replace(cand):
+            return cand
+    return None
+
+
+def _copy(src: Path, final: Path, cancel: Cancel | None,
+          made: "MadeFiles | None" = None) -> tuple[Path | None, int, str]:
     """Copy src to final via a temp file. (path written or None if an identical
-    copy is already there, size, sha256). Never replaces an existing file."""
+    copy is already there, size, sha256). Never replaces an existing file, except
+    one that `made` says Split+ wrote and that is unchanged since (audit F6)."""
     size, sha = _hash(src)
     same = _same_copy_there(final, size, sha)
     if same is not None:
         return None, size, sha
+    old = _replaceable(final, made)
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = safewrite.temp_path_in(final.parent)
     try:
@@ -851,7 +962,13 @@ def _copy(src: Path, final: Path, cancel: Cancel | None) -> tuple[Path | None, i
             got = safewrite.flush_and_hash(fout)
         if got != (size, sha):
             raise OSError(errno.EIO, "the source file changed while it was being copied")
-        return safewrite.finalize(tmp, final, overwrite=False, protect=(src,)), size, sha
+        if old is not None:
+            written = safewrite.finalize(tmp, old, overwrite=True, protect=(src,))
+        else:
+            written = safewrite.finalize(tmp, final, overwrite=False, protect=(src,))
+        if made is not None:
+            made.add(written, size, sha)
+        return written, size, sha
     finally:
         if tmp.exists():
             safewrite.remove_quietly(tmp)
@@ -865,14 +982,27 @@ def chapter_folder_name(cmap: ChapterMap, cid: str) -> str:
 
 def collect_chapter_folders(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Path,
                             progress: Progress | None = None,
-                            cancel: Cancel | None = None) -> CollectResult:
+                            cancel: Cancel | None = None,
+                            made: MadeFiles | None = None) -> CollectResult:
     """Copy every placed chapter of these books into
     <root>\\<Subject>\\<NN Chapter>\\<Book> - Ch N - Title.pdf.
 
     Only chapters he has placed (confirmed) are copied. His files are never
     deleted or replaced: an identical copy already there is skipped, a
-    different file of that name makes this one ' (2)'. A missing source or a
-    name too long for Windows is reported and the rest carry on."""
+    different file of that name makes this one ' (2)'. With `made`, a copy Split+
+    wrote earlier and unchanged since is replaced by the new one (the record is
+    saved at the end). A missing source or a name too long for Windows is
+    reported and the rest carry on."""
+    try:
+        return _collect(chapter_map, books, root, progress, cancel, made)
+    finally:
+        if made is not None:
+            made.save()
+
+
+def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Path,
+             progress: Progress | None, cancel: Cancel | None,
+             made: MadeFiles | None) -> CollectResult:
     root = Path(root)
     res = CollectResult(root=root)
     subject_dir = root / naming.safe_name(chapter_map.subject, "Subject")
@@ -911,7 +1041,7 @@ def collect_chapter_folders(chapter_map: ChapterMap, books: Sequence[SplitBook],
                     continue
                 final = folder / (stem + ".pdf")
                 try:
-                    written, _, _ = _copy(src, final, cancel)
+                    written, _, _ = _copy(src, final, cancel, made)
                 except OSError as e:
                     log.warning("chapter copy failed", exc_info=True,
                                 extra={"source": str(src), "target": str(final)})
@@ -966,14 +1096,16 @@ def _level_safe(toc: list[list], offset: int, first_page: int, last_page: int) -
 
 def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: str = "",
                   overwrite: bool = False, progress: Progress | None = None,
-                  cancel: Cancel | None = None) -> MergeResult:
+                  cancel: Cancel | None = None, made: MadeFiles | None = None) -> MergeResult:
     """Join one chapter from several books into one PDF.
 
     Books go in the order given (chapters_in() gives book order). Each book
     gets a top-level bookmark, with that file's own bookmarks nested under it.
     Every source is checked first: if one is missing, encrypted or unreadable,
     nothing is written. The file is written to a temp name and then renamed;
-    an existing file is kept and this one gets ' (2)' unless overwrite."""
+    an existing file is kept and this one gets ' (2)' unless overwrite, or unless
+    `made` says Split+ wrote it in an earlier run and it is unchanged since (audit F6).
+    The caller saves `made`."""
     out_path = Path(out_path)
     if not chapters:
         return MergeResult(False, "No chapters to join.")
@@ -1030,8 +1162,16 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
         pages = merged.page_count
         merged.close()
         merged = None
-        final = safewrite.finalize(tmp, out_path, overwrite, protect=tuple(sources))
+        old = None if overwrite else _replaceable(out_path, made)
+        if made is not None:
+            size, sha = _hash(tmp)
+        if old is not None:      # the file Split+ made here before, unchanged: replaced
+            final = safewrite.finalize(tmp, old, True, protect=tuple(sources))
+        else:
+            final = safewrite.finalize(tmp, out_path, overwrite, protect=tuple(sources))
         tmp = None
+        if made is not None:
+            made.add(final, size, sha)
     except OSError as e:
         log.warning("chapter join failed", exc_info=True, extra={"target": str(out_path)})
         return MergeResult(False, f"Could not write '{out_path.name}': {_why(e)}. Nothing half-written was "

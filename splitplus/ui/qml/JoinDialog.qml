@@ -161,7 +161,7 @@ Dialog {
             columnSpacing: 8
             rowSpacing: 6
             Label { text: "Save as"; font.pixelSize: 13; color: Theme.subtext }
-            TextField {
+            TextBox {
                 id: nameField
                 objectName: "joinNameField"
                 Layout.fillWidth: true

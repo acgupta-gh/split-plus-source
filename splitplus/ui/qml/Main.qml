@@ -530,8 +530,8 @@ ApplicationWindow {
         objectName: "unexportedDialog"
         title: "Changes not exported"
         text: app.unexportedText
-        acceptText: "Close"
-        rejectText: "Cancel"
+        acceptText: "Close and lose them"
+        rejectText: "Keep working"
         onAccepted: { win.closeConfirmed = true; win.close() }
     }
     // Remove a book with edits not exported yet: asked first (2.5 A1). Esc = Keep it.
@@ -606,6 +606,12 @@ ApplicationWindow {
         SpinBox {
             id: splitSpin
             objectName: "splitSpin"
+            background: Rectangle {   // a visible outline (audit 2.9 T1)
+                radius: 5
+                color: Theme.field
+                border.width: 1
+                border.color: splitSpin.activeFocus ? Theme.accent : Theme.fieldEdge
+            }
             from: app.firstPage + 1
             to: Math.max(app.firstPage + 1, app.lastPage)
             editable: true
@@ -637,7 +643,7 @@ ApplicationWindow {
     Lazy { id: shortcutsLoader; sourceComponent: Component { AskDialog {
         objectName: "shortcutsDialog"
         title: "Keyboard shortcuts"
-        width: Math.min(640, win.width - 80)
+        width: Math.min(900, win.width - 80)
         acceptText: "OK"
         rejectText: ""
         GridLayout {
@@ -660,6 +666,7 @@ ApplicationWindow {
                     ["Ctrl+R", "Turn the page (or the picked pages) right"], ["Ctrl+Shift+R", "Turn left"],
                     ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
+                    ["Ctrl+Shift+L", "Light or dark look"],
                     ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"],
                     ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
                     ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc)"],
@@ -668,7 +675,7 @@ ApplicationWindow {
                 ]
                 delegate: RowLayout {
                     required property var modelData
-                    Layout.columnSpan: modelData[0] === "Alt" || modelData[0].indexOf("…") >= 0 ? 4 : 2
+                    Layout.columnSpan: modelData[0] === "Alt" || modelData[0].indexOf("…") >= 0 || modelData[1].length > 60 ? 4 : 2
                     Layout.fillWidth: true
                     spacing: 10
                     Rectangle {
@@ -689,7 +696,8 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: modelData[1]
-                        elide: Text.ElideRight
+                        objectName: "shortcutText"
+                        wrapMode: Text.WordWrap      // a long line wraps; nothing is cut off
                         font.pixelSize: 13
                         color: Theme.subtext
                     }

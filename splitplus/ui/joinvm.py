@@ -344,7 +344,13 @@ class JoinParts(QObject):
                 # reads the parts (a few MB each): off the screen's thread, and a part
                 # renamed or locked since the check is reported, never a dead button
                 out = joinparts.cache_path_for(paths, drop, base=base)
-                jb = joinparts.join_parts(paths, out, drop=drop, progress=progress, cancel=cancel.is_set)
+                if joinparts.in_use(out, keep):
+                    # the same files are joined already for a book in the list, and its pages
+                    # are open, so Windows would refuse a new copy: same bytes, reuse it
+                    jb = joinparts.joined_already(paths, out, drop)
+                else:
+                    jb = joinparts.join_parts(paths, out, drop=drop, progress=progress,
+                                              cancel=cancel.is_set)
                 if cancel.is_set():          # stopped just as it finished: the copy is not wanted
                     joinparts.clear_cache(base=base, keep=keep)
                     raise joinparts.JoinError("Stopped")

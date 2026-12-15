@@ -162,7 +162,9 @@ Rectangle {
                 visible: app.exporting
                 spacing: 8
                 Label {
-                    text: "Exporting " + app.exportBookName + " · " + Math.round(app.exportProgress * 100) + "%"
+                    objectName: "ribbonExportText"
+                    text: app.exportStage === "Stopping…" ? "Stopping…"
+                          : "Exporting " + app.exportBookName + " · " + Math.round(app.exportProgress * 100) + "%"
                     font.pixelSize: 13
                     color: Theme.subtext
                     elide: Text.ElideRight
@@ -516,7 +518,7 @@ Rectangle {
                     label: "Check"
                     RibbonButton {
                         objectName: "ribbonReview"
-                        large: true; glyph: "\uE8A7"; text: "Review"
+                        large: true; glyph: "\uE8A7"; text: words.review
                         keyTip: "V"; shortcut: "F9"
                         hint: "Go through every chapter, its pages large: answer its questions (Enter = yes, Delete = no), put its start (← →) or name right, click where its parts begin. Esc = done."
                         enabled: app.hasPlan
@@ -524,7 +526,7 @@ Rectangle {
                     }
                     RibbonButton {
                         objectName: "ribbonNextDoubt"
-                        large: true; glyph: ""; text: "Next to check"
+                        large: true; glyph: ""; text: words.next
                         keyTip: "N"; shortcut: "F8"
                         enabled: app.needsCount > 0
                         onClicked: ribbon.showView(-1)
@@ -578,14 +580,16 @@ Rectangle {
                         spacing: 1
                         RibbonButton {
                             objectName: "ribbonStartEarlier"
-                            glyph: ""; text: "Start a page earlier"; compact: ribbon.compact
+                            glyph: ""; text: "Start earlier"; compact: ribbon.compact
+                            hint: "The first page of this chapter moves one page earlier."
                             keyTip: "1"; shortcut: "Ctrl+Left"
                             enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeStart(-1)
                         }
                         RibbonButton {
                             objectName: "ribbonStartLater"
-                            glyph: ""; text: "Start a page later"; compact: ribbon.compact
+                            glyph: ""; text: "Start later"; compact: ribbon.compact
+                            hint: "The first page of this chapter moves one page later."
                             keyTip: "2"; shortcut: "Ctrl+Right"
                             enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeStart(1)
@@ -598,14 +602,16 @@ Rectangle {
                         spacing: 1
                         RibbonButton {
                             objectName: "ribbonEndEarlier"
-                            glyph: ""; text: "End a page earlier"; compact: ribbon.compact
+                            glyph: ""; text: "End earlier"; compact: ribbon.compact
+                            hint: "The last page of this chapter moves one page earlier."
                             keyTip: "3"; shortcut: "Ctrl+Shift+Left"
                             enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeEnd(-1)
                         }
                         RibbonButton {
                             objectName: "ribbonEndLater"
-                            glyph: ""; text: "End a page later"; compact: ribbon.compact
+                            glyph: ""; text: "End later"; compact: ribbon.compact
+                            hint: "The last page of this chapter moves one page later."
                             keyTip: "4"; shortcut: "Ctrl+Shift+Right"
                             enabled: app.selectedSection >= 0 && !app.isChapterFile
                             onClicked: app.nudgeEnd(1)

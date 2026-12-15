@@ -143,7 +143,7 @@ Dialog {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            TextField {
+                            TextBox {
                                 objectName: "joinSetName" + row.index
                                 Layout.fillWidth: true
                                 text: row.name

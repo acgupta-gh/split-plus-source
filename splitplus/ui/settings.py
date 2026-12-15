@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from ..export import ExportOptions, PaperLayout, Preset
 from ..export.options import COMPRESSIONS, Compression, MidPage
@@ -62,6 +64,32 @@ COMPRESSION_CHOICES: list[tuple[str, Compression]] = [(COMPRESSIONS[c][0], c) fo
 SETTINGS_VERSION = 2
 
 
+def set_aside(path: Path) -> Path | None:
+    """Move a damaged settings file to <name>.corrupt-<time> (a free name: an earlier copy is
+    never written over), or copy it there when it cannot be moved. None if neither worked."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    kept = path.with_name(f"{path.name}.corrupt-{stamp}")
+    n = 2
+    while kept.exists():
+        kept = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+        n += 1
+    try:
+        os.rename(path, kept)          # never replaces: fails if the name was taken meanwhile
+        return kept
+    except OSError:
+        pass
+    try:
+        with open(path, "rb") as src, open(kept, "xb") as dst:
+            shutil.copyfileobj(src, dst)
+        return kept
+    except OSError:
+        log.warning("damaged settings file could not be kept aside", extra={"path": str(path)})
+        return None
+
+
 @dataclass
 class Settings:
     output_dir: str = ""                 # "" = beside each book: <book folder>\<book name>\
@@ -93,6 +121,9 @@ class Settings:
     chapter_root: str = ""               # "By chapter": <root>\<Subject>\<NN Chapter>\; "" = ask first
     part_names: str = "\n".join(DEFAULT_PART_NAMES)   # his part names, one a line: keys 1-9 in the parts editor
     part_pattern: str = PART_NAMING_CHOICES[0][1]       # part file names (2.4)
+    # Not saved (a ClassVar is not a field): set by load() when the file was damaged and set
+    # aside, so the screen can tell him ONCE that his settings went back to the defaults.
+    reset_reason: ClassVar[str] = ""
 
     # ---- file -----------------------------------------------------------
     @classmethod
@@ -104,11 +135,13 @@ class Settings:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return s
-        except (OSError, ValueError):
+        except ValueError:            # cut short or garbled (e.g. the PC switched off mid-save)
+            return cls._damaged(Path(path))
+        except OSError:               # locked or no access: not damaged, leave it alone
             log.warning("settings unreadable; using defaults", extra={"path": str(path)})
             return s
         if not isinstance(data, dict):
-            return s
+            return cls._damaged(Path(path))
         if data and "welcome_seen" not in data:
             s.welcome_seen = True     # settings from before 2.6: someone who already uses Split+
         for f in fields(cls):
@@ -138,6 +171,21 @@ class Settings:
         s._repair()
         return s
 
+    @classmethod
+    def _damaged(cls, path: Path) -> "Settings":
+        """A damaged file: set it aside (never deleted, never written over), start from the
+        defaults and say so once. Someone with a settings file is not new: no welcome card."""
+        s = cls()
+        s.welcome_seen = True
+        kept = set_aside(path)
+        s.reset_reason = ("Your settings file was damaged, so Split+ went back to the usual "
+                          "settings. Please check the Output tab.")
+        if kept is not None:
+            s.reset_reason += f" The damaged file was kept as {kept.name}."
+        log.warning("settings file was damaged; kept aside and using defaults",
+                    extra={"path": str(path), "kept_as": str(kept) if kept else ""})
+        return s
+
     def save(self, path: Path | None) -> None:
         """Atomic write; keeps keys written by other parts (and newer versions)."""
         if path is None:
@@ -146,8 +194,13 @@ class Settings:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
-                data = {}
-        except (OSError, ValueError):
+                raise ValueError("not a settings object")
+        except FileNotFoundError:
+            data = {}
+        except ValueError:            # damaged: keep a copy before it is written over
+            set_aside(path)
+            data = {}
+        except OSError:
             data = {}
         mine = asdict(self)
         feed = mine.pop("update_feed_url")

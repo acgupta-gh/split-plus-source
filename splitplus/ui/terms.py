@@ -23,6 +23,13 @@ TERMS: dict[str, str] = {
                  "Your changes to its plan are dropped.",
 }
 
+WORDS: dict[str, str] = {
+    # ONE name for each job, used by the ribbon, the bar, the menus and the Needs you screen (audit 2.9, T5)
+    "review": "Review",               # the screen that goes through every chapter or paper, page by page
+    "needs": "Needs you",             # the list of what Split+ is not sure about
+    "next": "Next in Needs you",      # jump to the next thing in that list
+}
+
 WELCOME_STEPS: list[str] = [
     "Add a book: drop a PDF on the window, or Home > Add books. Split+ finds the chapters itself.",
     "Look at Needs you: only what Split+ is unsure of. Review (F9) goes through every chapter, its pages large.",

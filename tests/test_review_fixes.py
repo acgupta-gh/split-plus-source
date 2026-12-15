@@ -173,7 +173,7 @@ def test_closing_the_window_asks_while_edits_are_not_exported(qapp, make_backend
     try:
         _sure_book(b, tmp_path / "a.pdf")
         b.selectSection(0)
-        b.markLooksRight()
+        b.renameSection("Another name", "")     # an edit (Looks right on a sure chapter is none: 2.9 B11)
         assert b.unexportedCount == 1
         win.close()
         QTest.qWait(200)

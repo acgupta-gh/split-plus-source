@@ -105,7 +105,11 @@ Panel {
                     Keys.onEscapePressed: { root.resetName(); focus = false }
                     onActiveFocusChanged: if (!activeFocus) root.saveName()
                 }
-                RowLayout {
+                Flow {   // wraps on the smallest window (audit 2.9, T3): nothing is cut off
+                    objectName: "sectionInfoRow"
+                    Layout.fillWidth: true
+                    spacing: 12
+                    RowLayout {
                     spacing: 6
                     Label {
                         leftPadding: 4
@@ -143,7 +147,9 @@ Panel {
                         font.pixelSize: 13
                         color: app.sectionIncluded ? Theme.subtext : Theme.check
                     }
-                    Item { Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                    spacing: 6
                     ActionButton {
                         objectName: "joinBeforeButton"
                         flat: true
@@ -160,6 +166,7 @@ Panel {
                         glyph: app.sectionIncluded ? "" : ""
                         text: app.sectionIncluded ? "Leave out" : "Export it"
                         onClicked: app.toggleIncluded()
+                    }
                     }
                 }
             }

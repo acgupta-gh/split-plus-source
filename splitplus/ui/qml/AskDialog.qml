@@ -39,7 +39,7 @@ Dialog {
             visible: root.text !== ""
             Layout.fillWidth: true
             text: root.text
-            wrapMode: Text.WordWrap
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere     // a long folder path wraps inside the box
             font.pixelSize: 14
             lineHeight: 1.15
             color: Theme.text

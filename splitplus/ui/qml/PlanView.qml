@@ -290,6 +290,13 @@ Item {
                 spacing: 10
                 AccentButton { objectName: "addAnywayButton"; text: "Add anyway"; onClicked: app.addAnyway() }
                 ActionButton { objectName: "skipButton"; text: "Skip it"; onClicked: app.skipHeld() }
+                ActionButton {
+                    objectName: "heldOpenFolder"
+                    // the folder of the earlier split, when there is one (the History screen's own opener)
+                    visible: app.bookHeld && (app.bookDuplicate, heldBook.folder()) !== ""
+                    text: "Open the earlier folder"
+                    onClicked: heldBook.openFolder()
+                }
             }
         }
     }

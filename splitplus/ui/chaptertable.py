@@ -45,7 +45,8 @@ def rows_of(plan: BookPlan) -> list[Row]:
     """The table as it opens: what is known is filled in."""
     parts = [s for s in plan.sections if s.kind != SectionKind.FRONT_MATTER]
     if len(plan.listed) < 3:
-        return [Row(s.number, s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK) for s in parts]
+        return [Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK)
+                for s in parts]
     at = {s.start_page: s for s in parts}
     out: list[Row] = []
     for c in plan.listed:
@@ -67,6 +68,18 @@ def rows_of(plan: BookPlan) -> list[Row]:
         if r.page is not None and r.page <= last:
             r.text, r.guess = "", False
         last = r.page or last
+    # sections of the plan the list does not name (Appendix, Project Work, Answers, papers, a
+    # back section after the last listed chapter) get a row of their own: never folded into
+    # the chapter before without his seeing it. A plain chapter cut between two listed ones
+    # is the kind of stray cut the table is for: it joins the chapter it is in, as it says.
+    taken = {r.page for r in out if r.page}
+    for s in parts:
+        if s.start_page in taken or not (s.kind != SectionKind.CHAPTER or (last and s.start_page > last)):
+            continue
+        row = Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK)
+        at = next((i for i, r in enumerate(out) if r.page and r.page > s.start_page), len(out))
+        out.insert(at, row)
+        taken.add(s.start_page)
     return out
 
 
@@ -74,9 +87,17 @@ def problems(rows: list[Row], n: int) -> list[tuple[str, bool]]:
     """(what is wrong with the row, must it be put right?) for each row."""
     out: list[tuple[str, bool]] = []
     last = 0
+    later = [any(x.page for x in rows[i + 1:]) for i in range(len(rows))]
     for i, r in enumerate(rows):
         if not r.text.strip():
-            out.append(("No page: its pages stay with the row above." if last else "No page yet.", False))
+            if last:
+                out.append(("No page: its pages stay with the row above.", False))
+            elif later[i]:
+                # no row above to join: its pages would become front pages, which are not
+                # exported, so a chapter would quietly go missing
+                out.append(("Type its page, or remove the row: there is no row above to join.", True))
+            else:
+                out.append(("No page yet.", False))
             continue
         p = r.page
         if p is None:
@@ -211,8 +232,11 @@ class ChapterTable(QObject):
     @Slot()
     def open(self) -> None:
         e = self._b._entry()
-        if not e or not e.has_plan:
+        if not e:
             self._b.message.emit("Add a book first.")
+            return
+        if not e.has_plan:      # still being read (audit 2.9 T8)
+            self._b.message.emit("The chapters of this book are still being found. Open the table when they are.")
             return
         if e.uid == self._b._export_uid:
             self._b.message.emit("This book is being exported; change its chapters when that is done.")

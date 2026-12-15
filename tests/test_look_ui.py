@@ -107,7 +107,7 @@ def test_window_state_saved_and_read_back(make_backend, tmp_path):
         b.settings.window_place = bad
         assert b.windowPlace == []
     b.saveWindowState(0, 0, 1200, 700, False, 99)                  # a place that does not exist
-    assert b.lastView == 5
+    assert b.lastView == 6                                        # All pages is the last place (2.9 F7)
 
 
 def test_window_opens_where_it_closed_on_the_same_place(make_backend, tmp_path):

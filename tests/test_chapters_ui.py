@@ -143,11 +143,12 @@ def test_save_is_remembered_and_files_never_replace_his(setup):
         assert d.page_count == 4
     assert tops == [f"{PQR} - Ch 1 - Accounting for Partnership Firms",     # his COC order: QB before TB
                     f"{ABC} - Ch 1 - Accounting for Partnership Firms"]
-    first = joined.stat().st_mtime_ns
+    # a second join replaces the file Split+ made (2.9 audit F6: no growing "(2)", "(3)");
+    # a file he made or changed is never replaced (tests/test_audit29_low.py)
     vm.joinOne(next(r["index"] for r in vm._groups_model.rows if r["name"].startswith("Accounting")))
     assert idle(vm)
-    assert joined.stat().st_mtime_ns == first
-    assert (acc_dir / "01 Accounting for Partnership Firms - All books (2).pdf").is_file()
+    assert joined.is_file()
+    assert not (acc_dir / "01 Accounting for Partnership Firms - All books (2).pdf").exists()
 
 
 def test_move_untick_and_rename_are_saved_only_on_his_yes(setup):

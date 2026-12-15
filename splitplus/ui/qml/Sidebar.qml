@@ -119,7 +119,7 @@ Rectangle {
             Layout.fillWidth: true
             folded: root.folded
             glyph: ""
-            name: "Needs you"
+            name: words.needs
             tip: app.terms.needs
             count: app.needsCount
             strongBadge: true

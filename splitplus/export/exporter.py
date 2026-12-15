@@ -89,6 +89,7 @@ class ExportResult:
     warnings: list[str] = field(default_factory=list)
     seconds: float = 0.0
     index_paths: list[Path] = field(default_factory=list)
+    removed: list[Path] = field(default_factory=list)   # old files a Replace took away
 
     @property
     def ok(self) -> bool:
@@ -582,6 +583,7 @@ class _Run:
         self.ocr: _OcrPool | None = None
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
+        self.removed: list[Path] = []      # old files a Replace took away (not written again)
 
     def protect(self) -> tuple[Path, ...]:
         return (self.source, *self.written)
@@ -780,15 +782,59 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
                                "Move it to a white gap in Split into parts… (Ctrl+P). Nothing was written.")
 
 
-def _old_record(book_dir: Path) -> list[dict]:
-    """The files the last export into book_dir listed (its split_manifest.json); [] when there
-    is none or it cannot be read (then nothing is ever removed)."""
+def _old_manifest(book_dir: Path) -> dict:
+    """The last export's split_manifest.json in book_dir; {} when there is none or it cannot be read."""
     try:
         data = json.loads((book_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    files = data.get("files") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _old_record(book_dir: Path) -> list[dict]:
+    """The files the last export into book_dir listed (its split_manifest.json); [] when there
+    is none or it cannot be read (then nothing is ever removed)."""
+    files = _old_manifest(book_dir).get("files")
     return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+
+
+def other_book_in(book_dir: Path, fingerprint: str) -> bool:
+    """True when book_dir holds the export of ANOTHER PDF (its record names a different file):
+    a Replace there would write over, and clear away, that book's files (audit 2.9 F3)."""
+    src = _old_manifest(book_dir).get("source")
+    fp = src.get("fingerprint") if isinstance(src, dict) else None
+    return isinstance(fp, str) and bool(fp) and fp != fingerprint
+
+
+def _is_same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _can_replace(path: Path) -> bool:
+    """False when another program holds the file so that it cannot be written over (a PDF viewer
+    showing it). Asks Windows for delete access, which is what replacing it needs, and lets go at
+    once: the file is not changed. Elsewhere, or when it cannot be asked, True."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        delete, share_all, open_existing = 0x00010000, 0x7, 3
+        h = k32.CreateFileW(str(path), delete, share_all, None, open_existing, 0x80, None)
+        if h in (None, wintypes.HANDLE(-1).value):
+            return ctypes.get_last_error() not in (32, 33)      # in use by another program, locked
+        k32.CloseHandle(h)
+        return True
+    except Exception:  # noqa: BLE001  the check is a courtesy: the write itself still reports
+        return True
 
 
 def _sha256(path: Path) -> str:
@@ -799,34 +845,55 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _prune_old_parts(run: _Run, old: list[dict], whole: bool) -> list[Path]:
-    """Replace: the part files the PREVIOUS export listed that this one did not write again (a
-    part renamed, or its line removed) go, after the new files and record are in place. Only
-    files of kind "subsection" that the old record lists, inside a part folder under the book
-    folder (for a chapter file's parts: the book folder itself), still byte-identical to what
-    that export wrote (its sha256): never the source, never a file this export wrote, never
-    anything the old record does not list. A part folder left empty goes too. Never fails
-    the export: a file that cannot be removed is left where it is."""
+# the kinds of file an export writes (and so a later Replace may take away again)
+_OWN_KINDS = {"chapter", "sample_paper", "marking_scheme", "paper_with_scheme", "appendix", "front_matter",
+              "subsection"}
+
+
+def old_files_to_remove(book_dir: Path, old: list[dict], keep: set[str], parts: bool, whole: bool,
+                        check_hash: bool = True) -> list[Path]:
+    """The files the PREVIOUS export listed that a Replace export takes away because it does not
+    write them again (a chapter renamed, joined or split; a part line moved or removed; a size
+    limit changed), so the folder holds this export only (audit 2.9 F2). Only a file that:
+    the old record lists, of a kind an export writes, inside the book folder, not in keep
+    (normcased paths: what this export writes, the source), still the size (and, with
+    check_hash, the sha256) that export wrote: never the source, never anything else, never a
+    file he changed since. Part files only when this export writes parts itself: "Export
+    chapters" keeps the parts an earlier export made (audit 2.9 F1)."""
+    out: list[Path] = []
+    base = book_dir.resolve()
+    for f in old:
+        name, kind = f.get("name"), f.get("kind")
+        if kind not in _OWN_KINDS or not isinstance(name, str) or not name.strip():
+            continue
+        if kind == "subsection" and not parts:
+            continue
+        rel = Path(name)
+        if rel.is_absolute() or rel.drive or ".." in rel.parts or \
+                (kind == "subsection" and len(rel.parts) < 2 and not whole):
+            continue
+        path = (base / rel).resolve()
+        if base not in path.parents or os.path.normcase(str(path)) in keep or not path.is_file():
+            continue
+        if path.stat().st_size != f.get("size_bytes") or (check_hash and _sha256(path) != f.get("sha256")):
+            continue        # changed since that export (his own notes on it?): not Split+'s any more
+        out.append(path)
+    return out
+
+
+def _prune_old_files(run: _Run, old: list[dict], whole: bool, parts: bool) -> list[Path]:
+    """Replace: after the new files and record are in place, the old export's files this one did
+    not write again go (old_files_to_remove). A folder left empty goes too. Never fails the
+    export: a file that cannot be removed is left where it is."""
     removed: list[Path] = []
     try:
         base = run.book_dir.resolve()
         keep = {os.path.normcase(str(p.resolve())) for p in (*run.written, run.source)}
-        for f in old:
-            name = f.get("name")
-            if f.get("kind") != "subsection" or not isinstance(name, str) or not name.strip():
-                continue
-            rel = Path(name)
-            if rel.is_absolute() or rel.drive or ".." in rel.parts or (len(rel.parts) < 2 and not whole):
-                continue
-            path = (base / rel).resolve()
-            if base not in path.parents or os.path.normcase(str(path)) in keep or not path.is_file():
-                continue
-            if path.stat().st_size != f.get("size_bytes") or _sha256(path) != f.get("sha256"):
-                continue        # changed since that export (his own notes on it?): not Split+'s any more
+        for path in old_files_to_remove(run.book_dir, old, keep, parts, whole):
             try:
                 os.remove(path)
             except OSError:
-                log.warning("old part file not removed", exc_info=True, extra={"file": name})
+                log.warning("old file not removed", exc_info=True, extra={"file": path.name})
                 continue
             removed.append(path)
         for d in sorted({p.parent for p in removed}, key=lambda p: len(p.parts), reverse=True):
@@ -836,9 +903,10 @@ def _prune_old_parts(run: _Run, old: list[dict], whole: bool) -> list[Path]:
                 except OSError:
                     pass
     except Exception:  # noqa: BLE001  the export itself is done and recorded
-        log.exception("old part files not checked")
+        log.exception("old files not checked")
     if removed:
-        log.info("old part files removed", extra={"count": len(removed)})
+        log.info("old files removed", extra={"count": len(removed)})
+    run.removed = removed
     return removed
 
 
@@ -861,7 +929,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
     def finish(status: ExportStatus, message: str, manifest: Path | None = None) -> ExportResult:
         return ExportResult(status, message, run.book_dir if run else None, run.files if run else [],
                             manifest, run.warnings if run else [], round(time.perf_counter() - t0, 3),
-                            list(run.index_paths) if run else [])
+                            list(run.index_paths) if run else [], list(run.removed) if run else [])
 
     try:
         # ---- every check happens before anything is written
@@ -900,7 +968,24 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 raise _Refused("Nothing to export: no sections are ticked for export.")
             if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)
+            if o.overwrite and other_book_in(book_dir, fp):
+                raise _Refused(f"{book_dir} holds the files of another PDF. Nothing was written: "
+                               "export with Keep both, or choose another folder.")
             old_files = _old_record(book_dir) if o.overwrite else []
+            if o.overwrite:
+                # a file it would write over that another program holds open: refused before
+                # anything is written, never a folder half new and half old (audit 2.9 F9)
+                targets = [Path(j.folder) / f"{j.stem}.pdf" for j in jobs]
+                if o.index_file and not o.whole_file:
+                    stem = naming.safe_name(f"{book} - {INDEX_SUFFIX}")
+                    targets += [book_dir / (stem + ".pdf"), book_dir / (stem + ".csv")]
+                # the book itself is never a target: the exporter gives that name " (2)" instead
+                held = [t for t in targets if t.is_file() and not _is_same_file(t, source)
+                        and not _can_replace(t)]
+                if held:
+                    raise _Refused(f"'{held[0].name}'" + (f" and {len(held) - 1} more" if len(held) > 1 else "")
+                                   + " cannot be replaced: it is open in another program. Close it and "
+                                   "export again. Nothing was written.")
             exported = sorted({p for j in jobs for p, *_ in j.pages()})
             total_pages = sum(1 for j in jobs for _ in j.pages())
             to_clean = [p for p in exported if p in fixes and fixes[p].clean and not fixes[p].drop]
@@ -934,7 +1019,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             run.current = MANIFEST_NAME
             manifest = _write_manifest(run, ExportStatus.DONE, fp, o)
             if old_files:
-                _prune_old_parts(run, old_files, o.whole_file)
+                _prune_old_files(run, old_files, o.whole_file, any(j.kind == "subsection" for j in jobs))
         except _Cancelled:
             run.cleanup()
             manifest = None
@@ -969,6 +1054,8 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
         log.info("export done", extra={"book": source.name, "files": len(run.files),
                                        "seconds": round(time.perf_counter() - t0, 2)})
         msg = f"{len(run.files)} file(s) written."
+        if run.removed:
+            msg += f" {len(run.removed)} old file(s) from the last export removed."
         return finish(ExportStatus.DONE, msg, manifest)
     except _Refused as e:
         log.warning("export refused", extra={"book": source.name, "why": str(e)})

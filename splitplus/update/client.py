@@ -210,6 +210,13 @@ def download(found: CheckResult, dest_dir: Path | None = None, cancel=None,
     dest_dir = Path(dest_dir) if dest_dir is not None else downloads_dir()
     dest_dir.mkdir(parents=True, exist_ok=True)
     final = dest_dir / f"{INSTALLER_PREFIX}{man.version}.exe"     # our name, not the server's
+    if final.is_file() and not verify_file(final, man.sha256, man.size):
+        # downloaded and verified before (e.g. the install was refused as busy): reuse it
+        log.info("update already downloaded and verified", extra={"version": man.version,
+                                                                   "path": str(final)})
+        if progress:
+            progress(man.size, man.size)
+        return DownloadResult(DownloadStatus.OK, final)
     part = final.with_name(final.name + ".part")
     h = hashlib.sha256()
     done = 0
@@ -295,7 +302,8 @@ def install(installer: Path, manifest: Manifest, is_busy: Callable[[], bool],
 
     `is_busy` is the app's own "is a job running?" (analysis, export...). It is
     asked twice: now, and again immediately before the installer starts. Busy
-    (or a busy check that fails) means "Not now" and the download is removed.
+    (or a busy check that fails) means "Not now"; the verified download is KEPT, so
+    the next Update does not fetch it again (audit F8; old ones are pruned at launch).
     """
     installer = Path(installer)
 
@@ -308,7 +316,6 @@ def install(installer: Path, manifest: Manifest, is_busy: Callable[[], bool],
 
     not_now = "Not now: a job is running. Update when it has finished."
     if busy():
-        _remove(installer)
         return InstallResult(InstallStatus.BUSY, not_now)
     problem = verify_file(installer, manifest.sha256, manifest.size)
     if problem:
@@ -321,7 +328,6 @@ def install(installer: Path, manifest: Manifest, is_busy: Callable[[], bool],
                                    "time": time.strftime("%Y-%m-%d %H:%M:%S")}), encoding="utf-8")
     if busy():                                     # a job may have started while we verified
         _remove(pending)
-        _remove(installer)
         return InstallResult(InstallStatus.BUSY, not_now)
     try:
         (launcher or _launch_detached)([str(installer), *installer_args()])

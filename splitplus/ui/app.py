@@ -43,7 +43,9 @@ _preloading.join()   # Split+'s own imports below run on this thread only
 
 from splitplus import appinfo  # noqa: E402
 from splitplus import log as splog  # noqa: E402
+from splitplus.ui.heldbook import HeldBook  # noqa: E402
 from splitplus.ui.keytips import KeyTips  # noqa: E402
+from splitplus.ui.terms import WORDS  # noqa: E402
 
 if TYPE_CHECKING:   # the real import is in create_engine, while Qt compiles the window
     from splitplus.ui.models import Backend
@@ -124,6 +126,9 @@ def create_engine(app: QGuiApplication, demo: bool = False, backend: Backend | N
     engine.addImageProvider("pages", backend.provider)
     engine.rootContext().setContextProperty("app", backend)
     engine.rootContext().setContextProperty("keyTips", backend.key_tips)
+    backend.held_book = HeldBook(backend)
+    engine.rootContext().setContextProperty("heldBook", backend.held_book)
+    engine.rootContext().setContextProperty("words", WORDS)   # the one name for each job (terms.py)
     engine.load(url)
     del warm
     for root in engine.rootObjects():

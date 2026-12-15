@@ -240,7 +240,8 @@ def test_busy_refuses_install_and_runs_nothing(tmp_path):
     r = update.install(exe, man, is_busy=lambda: True, request_quit=spy.quit, launcher=spy.launch,
                        state_dir=tmp_path, current="2.0.0")
     assert r.status is update.InstallStatus.BUSY and r.why.startswith("Not now")
-    assert spy.launched == [] and spy.quits == 0 and not exe.exists()
+    # the verified download is kept for the next Update (audit F8, 2.9 audit)
+    assert spy.launched == [] and spy.quits == 0 and exe.exists()
     assert not (tmp_path / client.PENDING_FILE).exists()
 
 
@@ -263,7 +264,8 @@ def test_busy_appearing_right_before_launch_refuses(tmp_path):
     r = update.install(exe, man, is_busy=lambda: next(answers), request_quit=spy.quit,
                        launcher=spy.launch, state_dir=tmp_path, current="2.0.0")
     assert r.status is update.InstallStatus.BUSY and spy.launched == [] and spy.quits == 0
-    assert not (tmp_path / client.PENDING_FILE).exists() and not exe.exists()
+    # the verified download is kept for the next Update (audit F8, 2.9 audit)
+    assert not (tmp_path / client.PENDING_FILE).exists() and exe.exists()
 
 
 def test_busy_check_that_fails_counts_as_busy(tmp_path):

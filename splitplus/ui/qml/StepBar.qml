@@ -132,7 +132,7 @@ Rectangle {
                     focusPolicy: Qt.NoFocus
                     implicitHeight: 24
                     implicitWidth: qRow.implicitWidth + 18
-                    text: app.needsCount + (app.needsCount === 1 ? " question" : " questions")
+                    text: words.needs + ": " + app.needsCount
                     Accessible.name: text
                     background: Rectangle {
                         radius: 5
@@ -156,7 +156,7 @@ Rectangle {
                     }
                     ToolTip.visible: hovered
                     ToolTip.delay: 500
-                    ToolTip.text: app.questionsText + "\nClick to answer them (Ctrl+2). You can also export without."
+                    ToolTip.text: app.questionsText + "\nClick to open " + words.needs + " (Ctrl+2). You can also export without."
                     onClicked: root.go(1)
                 }
                 Label {
@@ -203,11 +203,11 @@ Rectangle {
             objectName: "stepReview"
             implicitHeight: 30
             Layout.alignment: Qt.AlignVCenter
-            text: "Review chapters (F9)"
+            text: words.review + " (F9)"
             focusPolicy: Qt.NoFocus
             ToolTip.visible: hovered
             ToolTip.delay: 500
-            ToolTip.text: "Go through the chapters one by one, the pages large: answer the questions,\nput a start or a name right, and click where each part begins."
+            ToolTip.text: "Go through the " + (app.modeLabel === "Chapters" ? "chapters" : "papers") + " one by one, the pages large: answer the questions,\nput a start or a name right, and click where each part begins."
             onClicked: app.partsEditor.openSelected()
             visible: !app.isChapterFile
         }
@@ -235,7 +235,7 @@ Rectangle {
                 }
                 Label {
                     visible: app.exporting
-                    text: "Exporting " + Math.round(app.exportProgress * 100) + "%"
+                    text: app.exportStage === "Stopping…" ? "Stopping…" : "Exporting " + Math.round(app.exportProgress * 100) + "%"
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
                     color: Theme.accent
@@ -290,12 +290,12 @@ Rectangle {
         objectName: "stepMenu"
         MenuEntry {
             objectName: "stepMenuAnswer"
-            text: "Answer the questions"
+            text: words.needs
             keys: "Ctrl+2"
             enabled: root.asking
             onTriggered: root.go(1)
         }
-        MenuEntry { objectName: "stepMenuReview"; text: "Review chapters"; keys: "F9"; onTriggered: app.partsEditor.openSelected() }
+        MenuEntry { objectName: "stepMenuReview"; text: words.review; keys: "F9"; onTriggered: app.partsEditor.openSelected() }
         MenuEntry { text: "What was checked and fixed"; keys: "Ctrl+3"; onTriggered: root.go(2) }
         MenuEntry { text: "Rescan list"; keys: "Ctrl+4"; enabled: app.rescanCount > 0; onTriggered: root.go(3) }
         MenuLine {}

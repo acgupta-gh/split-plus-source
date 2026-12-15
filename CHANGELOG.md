@@ -4,6 +4,30 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.9.1] - 2026-12-16
+
+Fixes from a full check of 2.9 (32 items).
+
+- **Replace is safe and tidy.** It no longer deletes the part files of an
+  earlier export when you export chapters only; it takes away the old files of
+  a renamed, joined or split chapter (only files Split+ wrote and you have not
+  changed) and lists them before you answer; it never writes over another
+  book's files that share the name; and it stops before writing anything when
+  one of the files is open in another program.
+- **Undo keeps everything.** Ctrl+Z no longer loses the parts found while you
+  were editing; "Undo learned" and Fixed for you's Undo are Ctrl+Z steps.
+- **Chapter table:** renaming a chapter with no number no longer shows an
+  error; Appendix, Project Work and Answers keep their own rows; an empty first
+  row must be filled in or removed.
+- **Parts are found again at once** after you move a start, not after the page
+  checks.
+- Clearer words and boxes on several screens; the smallest window shows every
+  button.
+- Also: a second join of the same files, a damaged settings file, By chapter's
+  growing "(2)" files, an update download kept when Split+ is busy, and a
+  chapter's missing first page now on the Rescan list.
+- Checks: full (tools.checks)
+
 ## [2.9.0] - 2026-12-12
 
 - **Better chapters in a book Split+ has not seen.** The whole contents list

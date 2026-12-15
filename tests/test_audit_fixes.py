@@ -47,12 +47,12 @@ def test_export_button_counts_what_is_written_front_matter_off(make_backend, tmp
     _with_front_matter(b, e)
     assert not b.settings.include_front_matter              # the default
     assert b.exportLabel == "Export 3 PDFs"                 # was "Export 4 PDFs"
-    assert b.planSummary.startswith("3 files from") and "front matter not written" in b.planSummary
+    assert b.planSummary.startswith("3 files from") and "front pages" in b.planSummary
     text, _ok = _export(b)
     assert len(_written(tmp_path / "out" / "Physics Part One")) == 3
     assert text.startswith("3 files written")
     b.setIncludeFrontMatter(True)
-    assert b.exportLabel == "Export 4 PDFs" and "front matter" not in b.planSummary
+    assert b.exportLabel == "Export 4 PDFs" and "front pages" not in b.planSummary
 
 
 def test_export_button_counts_paper_and_scheme_as_one_file(make_backend, tmp_path):

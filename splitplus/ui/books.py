@@ -37,6 +37,7 @@ class BookEntry:
     report: object = None          # the page checks' QualityReport (rescan list, printed page numbers)
     parts_running: bool = False    # the sub-sections are being looked for
     parts_done: bool = False
+    parts_failed: bool = False     # the last search could not run (not: no parts found)
     # page -> the turn (degrees, 0 left out) its parts were looked for under; a page turned
     # since (by him or the page checks) is read again and its guesses replaced (turnedparts)
     guess_turns: dict = field(default_factory=dict)

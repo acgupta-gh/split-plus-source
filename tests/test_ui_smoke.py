@@ -150,7 +150,7 @@ def test_key_tips_alt_letter_escape(ui):
     assert tips.level == 0
     QTest.keyClick(win, Qt.Key.Key_Alt)
     QTest.keyClick(win, Qt.Key.Key_H)
-    QTest.keyClick(win, Qt.Key.Key_N)              # Home, then N: "Next to check" runs
+    QTest.keyClick(win, Qt.Key.Key_N)              # Home, then N: "Next in Needs you" runs
     assert tips.level == 0 and ribbon.property("current") == 0
     assert win.property("view") == 1 and backend.selectedNeed == 0
     win.setProperty("view", 0)

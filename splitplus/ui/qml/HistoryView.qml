@@ -181,6 +181,8 @@ Item {
                     height: 56
                     hoverEnabled: true
                     background: Rectangle { radius: 8; color: row.hovered ? Theme.hover : "transparent" }
+                    // a click on the row opens the book again (the same as the button and the menu; audit 2.9, T6)
+                    onClicked: root.openAgain(row.index)
                     // right-click anywhere on the row: the same menu as "…" (2.5 C4; left clicks pass)
                     MouseArea {
                         objectName: "historyRowRight"
@@ -235,6 +237,15 @@ Item {
                             elide: Text.ElideMiddle
                             font.pixelSize: 13
                             color: row.exists ? Theme.subtext : Theme.faint
+                        }
+                        ActionButton {
+                            objectName: "historyOpenBook"
+                            flat: true
+                            glyph: "\uE8A7"
+                            text: "Open book"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Open this book in Split+ again"
+                            onClicked: root.openAgain(row.index)
                         }
                         ActionButton {
                             flat: true

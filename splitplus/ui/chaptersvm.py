@@ -24,9 +24,10 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from splitplus.export import MANIFEST_NAME, naming
-from splitplus.library.chapters import (BookReadError, ChapterGroup, ChapterMaps, GroupMember, SplitBook,
-                                        book_subject, chapter_folder_name, collect_chapter_folders,
-                                        merge_chapter, read_split_book, suggest_groups)
+from splitplus.library.chapters import (MADE_FILE, BookReadError, ChapterGroup, ChapterMaps, GroupMember,
+                                        MadeFiles, SplitBook, book_subject, chapter_folder_name,
+                                        collect_chapter_folders, merge_chapter, read_split_book,
+                                        suggest_groups)
 from splitplus.log import get_logger
 from splitplus.ui.libraryvm import book_group, book_short
 from splitplus.ui.listmodel import DictListModel
@@ -572,7 +573,7 @@ class ChapterFolders(QObject):
         def job():
             try:
                 res = collect_chapter_folders(cmap, books, root, progress=self._progress_cb(gen),
-                                              cancel=cancel.is_set)
+                                              cancel=cancel.is_set, made=self._made_files())
             except Exception as e:  # noqa: BLE001
                 log.exception("chapter folders failed")
                 self._b._post(lambda: self._job_failed(gen, f"The chapter folders could not be made: {e}"))
@@ -628,13 +629,14 @@ class ChapterFolders(QObject):
 
         def job():
             made, problems, last = [], [], ""
+            record = self._made_files()      # an "All books" PDF made here before is replaced
             for k, (title, chapters, out) in enumerate(jobs):
                 if cancel.is_set():
                     break
                 cb = self._progress_cb(gen, k, len(jobs), title)
                 try:
                     res = merge_chapter(chapters, out, title=title, overwrite=False, progress=cb,
-                                        cancel=cancel.is_set)
+                                        cancel=cancel.is_set, made=record)
                 except Exception as e:  # noqa: BLE001  merge_chapter reports its own; this is a last guard
                     log.exception("chapter join failed", extra={"target": str(out)})
                     problems.append(f"'{title}': {e}")
@@ -644,6 +646,7 @@ class ChapterFolders(QObject):
                     last = str(res.path.parent)
                 elif not res.cancelled:
                     problems.append(f"'{title}': {res.message}")
+            record.save()
             n = len(made)
             text = f"{n} chapter PDF" + ("" if n == 1 else "s") + " made"
             text += (" (each book is a bookmark)." if n else ".")
@@ -655,6 +658,11 @@ class ChapterFolders(QObject):
             self._b._post(lambda: self._files_done(gen, text, folder))
 
         self._lane.submit(job)
+
+    def _made_files(self) -> MadeFiles:
+        """The record of files Split+ wrote here (beside chapter_maps.json); read off the
+        screen's thread, inside the job."""
+        return MadeFiles.open(Path(self._maps_path).with_name(MADE_FILE) if self._maps_path else None)
 
     def _start_files(self, job: str, text: str) -> tuple[threading.Event, int]:
         self._gen += 1

@@ -246,9 +246,47 @@ def findings(num: Numbering, similar) -> list[Finding]:
                                        f"PDF page {pb[0]} looks like a second copy of PDF page {pa[0]} "
                                        f"(printed page {label(a.kind, v)}).", (pa[0], pb[0])))
 
+    out += _chapter_starts(num)
+
     for s in segs:
         if len(s.matched) >= MIN_SEG_READS:
             out += _inside(s, similar)
+    return out
+
+
+def _chapter_starts(num: Numbering) -> list[Finding]:
+    """Chapter-page numbers (4.1, 4.2...) start again at 1 in each chapter, so the step
+    from one chapter's numbers to the next is never a gap above, and a chapter whose
+    FIRST page(s) are missing went unseen (audit L2, 2.9). The pages N.1 to N.(v-1)
+    belong just before the first page read as N.v: when fewer pages are there, after
+    the last page of the numbers before, some are missing. Unread pages there (an
+    unnumbered opener) count as present, so only a sure shortfall is reported."""
+    out: list[Finding] = []
+    seen: set[str] = set()
+    prev_last = 0
+    for s in num.segments:
+        first_of_kind = s.kind not in seen
+        seen.add(s.kind)
+        before, prev_last = prev_last, s.last
+        if not (first_of_kind and s.kind.startswith("c") and len(s.matched) >= MIN_SEG_READS):
+            continue
+        v0 = s.printed(s.first)
+        want = v0 - 1                      # pages N.1 .. N.(v0-1) come just before
+        room = s.first - before - 1        # pages there, read or not
+        k = want - room
+        if not (0 < k and want <= MAX_GAP):
+            continue
+        if any((s.kind, v) in r for r in num.reads.values() for v in range(1, v0)):
+            continue                       # read somewhere else: not sure enough to say
+        pr = span_label(s.kind, 1, want)
+        if room == 0:
+            txt = (f"Printed page{'s' if k > 1 else ''} {pr} {'are' if k > 1 else 'is'} missing: the "
+                   f"chapter starts at {label(s.kind, v0)} on PDF page {s.first}.")
+        else:
+            txt = (f"{k} printed page{'s' if k > 1 else ''} seem{'' if k > 1 else 's'} to be missing before "
+                   f"PDF page {s.first} (the chapter starts at {label(s.kind, v0)}; not found: {pr}).")
+        out.append(Finding("missing", s.first, pr, txt,
+                           tuple(range(before, s.first + 1)) if before else (s.first,)))
     return out
 
 

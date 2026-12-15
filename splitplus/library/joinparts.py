@@ -452,6 +452,31 @@ def join_parts(paths, out_path, drop=(), progress: Progress = None,
                 log.warning("could not remove a temp file", extra={"file": str(tmp)})
 
 
+def joined_already(paths, out_path, drop=()) -> JoinedBook:
+    """The JoinedBook for a working copy made earlier from the same parts and drops (its
+    name is keyed on them, so its bytes are the same): nothing is written. Used when that
+    copy is open for a book in the list, where Windows refuses to replace it (audit F4)."""
+    paths = [str(p) for p in paths]
+    counts = []
+    for p in paths:
+        d = _open_part(p)
+        try:
+            counts.append(d.page_count)
+        finally:
+            d.close()
+    dropped = sorted((int(a), int(b)) for a, b in drop)
+    return JoinedBook(path=Path(out_path), parts=paths, page_counts=counts, dropped=dropped)
+
+
+def in_use(out_path, keep) -> bool:
+    """True when out_path exists and is one of the working copies in keep."""
+    out = Path(out_path)
+    if not out.is_file():
+        return False
+    mine = os.path.normcase(os.path.abspath(str(out)))
+    return any(os.path.normcase(os.path.abspath(str(k))) == mine for k in keep)
+
+
 # ---------------------------------------------------------------- cache
 
 def cache_dir(base=None) -> Path:

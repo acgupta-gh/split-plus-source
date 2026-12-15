@@ -11,6 +11,9 @@ Item {
     objectName: "chaptersView"
     readonly property var vm: app.byChapter
     readonly property bool busy: vm.busyNow
+    // "Match chapters" needs a subject: say so instead of doing nothing (audit 2.9, T2)
+    readonly property bool subjectTyped: subjectField.text.trim() !== ""
+    readonly property bool needSubject: vm.chosenCount > 0 && !subjectTyped
     signal chooseRoot()
     signal addSplitFolder()
 
@@ -164,7 +167,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Label { text: "Subject"; font.pixelSize: 13; color: Theme.subtext }
-                        TextField {
+                        TextBox {
                             id: subjectField
                             objectName: "chaptersSubject"
                             Layout.preferredWidth: 150
@@ -178,17 +181,19 @@ Item {
                             objectName: "chaptersMatch"
                             glyph: ""
                             text: root.vm.groupCount > 0 ? "Match again" : "Match chapters"
-                            enabled: !root.busy && root.vm.chosenCount > 0
+                            enabled: !root.busy && root.vm.chosenCount > 0 && root.subjectTyped
                             onClicked: { root.vm.setSubject(subjectField.text); root.vm.match() }
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: root.vm.subjectNote !== "" ? root.vm.subjectNote
+                            objectName: "chaptersHint"
+                            text: root.needSubject ? "Type a subject first (for example 11A): chapters are matched within one subject."
+                                  : root.vm.subjectNote !== "" ? root.vm.subjectNote
                                   : root.vm.stale ? "The books or subject changed: press Match again."
                                   : root.vm.status
                             elide: Text.ElideRight
                             font.pixelSize: 13
-                            color: root.vm.subjectNote !== "" || root.vm.stale ? Theme.check : Theme.subtext
+                            color: root.needSubject || root.vm.subjectNote !== "" || root.vm.stale ? Theme.check : Theme.subtext
                             ToolTip.visible: statusHover.hovered && truncated
                             ToolTip.text: text
                             HoverHandler { id: statusHover }
@@ -289,7 +294,7 @@ Item {
                                         font.pixelSize: 13
                                         color: Theme.faint
                                     }
-                                    TextField {
+                                    TextBox {
                                         id: nameField
                                         Layout.fillWidth: true
                                         text: grow.name

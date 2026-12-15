@@ -261,7 +261,7 @@ def _tab(win, i):
 
 def test_every_step_is_a_door(window):
     win, b, e = window
-    assert _bar(win, "stepQuestions").property("text") == "1 question"
+    assert _bar(win, "stepQuestions").property("text") == "Needs you: 1"
     _click(win, _bar(win, "stepQuestions"), LEFT)
     assert win.property("view") == 1 and b.selectedNeed == 0
     back = _find(win.contentItem(), "needsBack")           # a way out of step 1 with questions still open
@@ -319,7 +319,7 @@ def test_the_blue_button_follows_parts_as_files(window):
     assert parts.property("on") and not chapters.property("on") and tick.property("checked")
     assert Settings.load(b._settings_path).subsection_files is True
     assert "1 part inside a chapter still needs you" in asked[0] and not b.exporting
-    assert _bar(win, "stepQuestions").property("text") == "2 questions"     # the bar says step 1 grew
+    assert _bar(win, "stepQuestions").property("text") == "Needs you: 2"     # the bar says step 1 grew
     win.findChild(QObject, "confirmExportDialog").setProperty("visible", False)
     QTest.qWait(300)
     _tab(win, 3)
