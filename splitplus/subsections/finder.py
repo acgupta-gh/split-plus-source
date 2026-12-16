@@ -257,43 +257,55 @@ def _title_above(pl: PageLines, s: Section, ln: Line) -> Line | None:
 def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
     order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
     for prev, s in zip(order, order[1:]):
-        if not _adjacent(prev, s):
+        if _adjacent(prev, s):
+            pl = pages.get(s.start_page)
+            if pl is not None:
+                refine_start(prev, s, pl)
+
+
+PART_WAY = "starts part-way down page"
+
+
+def refine_start(prev: Section, s: Section, pl: PageLines) -> bool:
+    """Where `s` (a whole-page start right after `prev`) really begins on its first page,
+    read as `pl`: part-way down when its heading sits below the end of `prev`. Moves the
+    boundary and returns True then. Also used when that page is turned later
+    (ui.turnedparts.remeasure_starts)."""
+    if pl.method == "empty":
+        return False
+    best: tuple[float, Line] | None = None
+    for ln in pl.lines:
+        if ln.y0 < HEADER_ZONE or not (ln.featured or ln.big):
             continue
-        pl = pages.get(s.start_page)
-        if pl is None or pl.method == "empty":
-            continue
-        best: tuple[float, Line] | None = None
-        for ln in pl.lines:
-            if ln.y0 < HEADER_ZONE or not (ln.featured or ln.big):
-                continue
-            sc = _top_heading_score(s, ln)
-            if sc >= 0.85:
-                best = (sc, ln)
-                break   # the first heading-like line that names the section
-        if best is None:
-            continue
-        sc, ln = best
-        top = _opener_top(pl, _title_above(pl, s, ln) or ln)
-        body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
-        if len(body_above) < 2:
-            continue   # nothing of the previous section on this page
-        cut = _cut_above(pl, top)
-        if not 0.05 < cut < 0.95:
-            continue
-        doubt = sc < 0.95 or len(body_above) < 3
-        if doubt and cut < TOP_CUT:
-            # two or three lines at the very top above a heading that may be the
-            # chapter's (a header, print showing through from the back): the
-            # chapter starts with the page and nothing is asked (DEF p141, 8 Dec 2026)
-            continue
-        s.start_y = cut
-        prev.end_page, prev.end_y = s.start_page, cut
-        what = f"starts part-way down page {s.start_page} (cut at {round(cut * 100)}% of the page)"
-        if doubt:
-            s.certainty = Certainty.CHECK
-            s.why = (s.why + "; " if s.why else "") + what + ": check the cut"
-        elif not s.why:
-            s.why = what
+        sc = _top_heading_score(s, ln)
+        if sc >= 0.85:
+            best = (sc, ln)
+            break   # the first heading-like line that names the section
+    if best is None:
+        return False
+    sc, ln = best
+    top = _opener_top(pl, _title_above(pl, s, ln) or ln)
+    body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
+    if len(body_above) < 2:
+        return False   # nothing of the previous section on this page
+    cut = _cut_above(pl, top)
+    if not 0.05 < cut < 0.95:
+        return False
+    doubt = sc < 0.95 or len(body_above) < 3
+    if doubt and cut < TOP_CUT:
+        # two or three lines at the very top above a heading that may be the
+        # chapter's (a header, print showing through from the back): the
+        # chapter starts with the page and nothing is asked (DEF p141, 8 Dec 2026)
+        return False
+    s.start_y = cut
+    prev.end_page, prev.end_y = s.start_page, cut
+    what = f"{PART_WAY} {s.start_page} (cut at {round(cut * 100)}% of the page)"
+    if doubt:
+        s.certainty = Certainty.CHECK
+        s.why = (s.why + "; " if s.why else "") + what + ": check the cut"
+    elif not s.why:
+        s.why = what
+    return True
 
 
 # ------------------------------------------------------------ chapter parts

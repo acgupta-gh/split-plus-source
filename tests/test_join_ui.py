@@ -79,6 +79,9 @@ def test_join_and_split_exports_beside_the_parts_without_p1(make_backend, tmp_pa
     assert not (folder / f"{BASE}.pdf").exists(), "nothing written beside his files unasked"
     assert wait_until(lambda: ready(b, e)) and e.has_plan
     assert e.plan.page_count == e.join.total_pages
+    # the part search runs on after the page checks; Export asks while it runs (16 Dec 2026:
+    # this test raced it and failed 1 run in 3 without waiting)
+    assert wait_until(lambda: e.parts_done and not e.parts_running and not e.turns_checking, 60)
     for s in e.plan.sections:
         s.certainty = Certainty.SURE
     e.page_doubts = []

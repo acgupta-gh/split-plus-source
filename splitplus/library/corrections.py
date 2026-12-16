@@ -125,12 +125,14 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
            left_out: Iterable[int] = (), suggestions_taken: Iterable[int] = (),
            suggestions_dismissed: Iterable[int] = (), base: Path | None = None,
            when: str | None = None, hand_parts: Iterable[dict] = (),
-           turns: dict | None = None) -> Diff:
+           turns: dict | None = None, turned_by_you: Iterable[int] = ()) -> Diff:
     """Save this export's corrections for the book (newest last, KEEP_SESSIONS kept) and
     return the difference. The engine's starts are stored once per engine version.
 
     hand_parts: the part lines he drew (page, y, kind, title, short); turns: page ->
-    clockwise degrees in force (2.4): both are put back when he opens the book again."""
+    clockwise degrees in force (2.4), Split+'s own turns included: both are put back when
+    he opens the book again. turned_by_you: the pages HE turned (16 Dec 2026: the report
+    took the page checks' own turns for his work)."""
     d = diff_starts(engine, final, left_out)
     data = load(fp, base)
     data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
@@ -142,7 +144,8 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
                "suggestions_dismissed": sorted(set(suggestions_dismissed)),
                "final_starts": [asdict(s) for s in final],
                "hand_parts": [dict(h) for h in hand_parts],
-               "turns": {str(int(k)): int(v) % 360 for k, v in (turns or {}).items() if int(v) % 360}}
+               "turns": {str(int(k)): int(v) % 360 for k, v in (turns or {}).items() if int(v) % 360},
+               "turned_by_you": sorted({int(p) for p in turned_by_you})}
     data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
     p = _path(fp, base)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -173,14 +176,17 @@ def all_records(base: Path | None = None) -> list[dict]:
 def summary(records: list[dict]) -> dict:
     """Totals across books, for tools/corrections_report.py: how often each kind of fix was needed."""
     t = {"books": len(records), "books_corrected": 0, "added": 0, "removed": 0, "moved": 0,
-         "retitled": 0, "rekinded": 0, "left_out": 0, "suggestions_taken": 0, "suggestions_dismissed": 0}
+         "retitled": 0, "rekinded": 0, "left_out": 0, "suggestions_taken": 0, "suggestions_dismissed": 0,
+         "turned_by_you": 0, "turns_unknown": 0}
     for r in records:
         last = (r.get("sessions") or [{}])[-1]
-        if last.get("changes"):
+        if last.get("changes") or last.get("turned_by_you"):
             t["books_corrected"] += 1
         for k in ("added", "removed", "moved", "retitled", "rekinded", "left_out",
-                  "suggestions_taken", "suggestions_dismissed"):
+                  "suggestions_taken", "suggestions_dismissed", "turned_by_you"):
             t[k] += len(last.get(k) or [])
+        if "turned_by_you" not in last and last.get("turns"):
+            t["turns_unknown"] += 1          # recorded before 2.9.2: whose turns is not known
     return t
 
 

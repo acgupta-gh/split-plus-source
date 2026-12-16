@@ -1342,6 +1342,57 @@ def test_a_cancelled_export_is_not_recorded_as_his_choice(make_backend, tmp_path
     assert corrections.load(e.plan.fingerprint, b._corrections_dir) == {}
 
 
+def test_the_record_says_which_turns_were_his(make_backend, tmp_path, capsys):
+    """16 Dec 2026: the record listed every page turned, the page checks' own turns too, and
+    they were read as his work (9 'hand' turns in a book where Split+ had turned them all)."""
+    from splitplus.library import corrections
+    from splitplus.models import FixKind, PageFix
+    from tools import corrections_report
+    b = make_backend()
+    b.setOpenAfterExport(False)
+    e = _sure_book(b, tmp_path / "book.pdf")
+    e.plan.fixes.append(PageFix(2, FixKind.ROTATE, 90, "Page was scanned sideways."))      # Split+'s
+    e.plan.fixes.append(PageFix(4, FixKind.ROTATE, 90, "Page was scanned sideways."))      # Split+'s, then his
+    b.selectSection(1)
+    b._turn_pages([3, 4], 90)
+    assert wait_until(lambda: e.parts_done and not e.turns_checking, 90)   # else Export asks first
+    finished = []
+    b.exportFinished.connect(lambda text, ok: finished.append(ok))
+    b.requestExport()
+    assert wait_until(lambda: finished) and finished == [True]
+    rec = corrections.load(e.plan.fingerprint, b._corrections_dir)
+    last = rec["sessions"][-1]
+    assert last["turns"] == {"2": 90, "3": 90, "4": 180}         # all in force: put back next time
+    assert last["turned_by_you"] == [3, 4]
+    t = corrections.summary([rec])
+    assert t["turned_by_you"] == 2 and t["turns_unknown"] == 0 and t["books_corrected"] == 1
+    del last["turned_by_you"]                                   # a record from before 2.9.2
+    assert corrections.summary([rec])["turns_unknown"] == 1
+    assert corrections_report.main(["--dir", str(corrections.folder(b._corrections_dir))]) == 0
+    out = capsys.readouterr().out
+    assert "pages you turned 2" in out and "turned by you p3, p4" in out
+    assert "whether Split+ or you" not in out
+
+
+def test_the_report_shows_renamed_chapters_and_unknown_turns(tmp_path, capsys):
+    import json
+    from splitplus.library import corrections
+    from tools import corrections_report
+    eng = [corrections.Start(3, "chapter", "Cost")]
+    his = [corrections.Start(3, "chapter", "Chapter 6")]
+    corrections.record("fp", "Book", 30, eng, his, base=tmp_path, turned_by_you=[7])
+    corrections.record("old", "Old book", 30, eng, eng, base=tmp_path, turns={5: 90})
+    p = tmp_path / "old.json"
+    rec = json.loads(p.read_text(encoding="utf-8"))
+    del rec["sessions"][-1]["turned_by_you"]                    # as 2.4 - 2.9.1 wrote it
+    p.write_text(json.dumps(rec), encoding="utf-8")
+    assert corrections_report.main(["--dir", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "renamed p3 'Cost' -> 'Chapter 6'" in out and "turned by you p7" in out
+    assert "pages you turned 1" in out and "1 book(s) recorded before 2.9.2" in out
+    assert "Old book" not in out                                # no fix of his to list
+
+
 def test_export_all_ready_with_one_book_still_shows_the_summary(make_backend, tmp_path):
     """Review finding 6: with one ready book the skipped list was never shown, and each
     book of a batch opened its own Explorer window."""

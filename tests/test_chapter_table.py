@@ -42,6 +42,26 @@ def test_the_table_opens_with_what_is_known():
     assert [(r.number, r.text) for r in rows_of(plan)] == [("1", "3"), ("3", "23")]
 
 
+def test_the_table_keeps_the_names_the_screen_shows():
+    """2.9 on a real book: the contents page read 'PriceDeterminationandSimpleApplications',
+    "Multi'disciplinary" and 'Chapter 6' (for 'Cost'); the table took those over the plan's
+    names and "Use these pages" wrote them into the files' names."""
+    plan = BookPlan("x.pdf", "fp", 40)
+    plan.listed = [ListedChapter("1", "Chapter 6", "", 3, 10),
+                   ListedChapter("2", "PriceDeterminationandSimpleApplications", "", 13, 10),
+                   ListedChapter("3", "Multi'disciplinary Questions", "", 23, 8),
+                   ListedChapter("4", "Not in the plan", "", 33, 8)]
+    plan.sections = [_sec(1, 2, kind=SectionKind.FRONT_MATTER), _sec(3, 12, "1", "Cost"),
+                     _sec(13, 22, "2", "Price Determination and Simple Applications"),
+                     _sec(23, 32, "3", "Multi-disciplinary Questions"), _sec(33, 40, "4", "")]
+    rows = rows_of(plan)
+    assert [r.title for r in rows] == ["Cost", "Price Determination and Simple Applications",
+                                       "Multi-disciplinary Questions", "Not in the plan"]
+    out = sections_from(rows, plan.sections, 40)
+    assert [s.title for s in out[1:]] == ["Cost", "Price Determination and Simple Applications",
+                                          "Multi-disciplinary Questions", "Not in the plan"]
+
+
 def test_each_row_says_what_does_not_add_up():
     rows = [Row("1", "a", "", 10, "3"), Row("2", "b", "", 10, "3"), Row("3", "c", "", 8, "x"), Row("4", "d", "", 8, "99"),
             Row("5", "e", "", 8, "")]

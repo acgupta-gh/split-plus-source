@@ -57,8 +57,12 @@ def rows_of(plan: BookPlan) -> list[Row]:
         row = Row(c.number, c.title, c.printed, c.pages)
         if s is not None:
             row.text, row.guess = str(s.start_page), s.certainty == Certainty.CHECK
-            if s.title and letters(s.title) != letters(c.title) and similar(letters(s.title), letters(c.title), 0.8):
-                row.title = s.title        # the plan's name had its misread letters repaired
+            if s.title:
+                # the name the screen shows wins: his own, or the engine's repaired one. The
+                # contents page's text can run words together or misread a dash ('Price
+                # DeterminationandSimple...', 'Multi'disciplinary', 'Chapter 6' for 'Cost'),
+                # and "Use these pages" writes every row's name into the plan
+                row.title = s.title
         elif c.page:
             row.text, row.guess = str(c.page), True
         out.append(row)

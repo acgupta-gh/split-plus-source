@@ -1944,6 +1944,13 @@ class Backend(QObject):
         same = {p for p, d in turns.items() if now.get(p, 0) == d}
         if _plan_shape(e.plan) != shape or e.parts_running:
             same = set()
+        # where a chapter begins part-way down a turned page is measured again first: the
+        # parts are then looked for between its new start and end (16 Dec 2026)
+        moves = turnedparts.remeasure_starts(e.plan, {p: pl for p, pl in got.items() if p in same}, failed & same)
+        if moves:
+            for step in self._undo.get(e.uid, []):
+                if step[0]:
+                    turnedparts.apply_moves(step[0], moves)
         changed = turnedparts.merge(e.plan, {p: pl for p, pl in got.items() if p in same}, failed & same)
         for p in same:
             if turns[p]:
@@ -1952,23 +1959,38 @@ class Backend(QObject):
                 e.guess_turns.pop(p, None)
         if same:
             self._guesses_into_undo(e, same)
+        notes = [self._moves_text(moves)] if moves else []   # one notice: a second hides the first
         if changed:
             self.partsVm.guesses_found(e)
             self.partsVm.guesses_changed(e.uid)
-            if self._entry() is e:
-                gone = sorted(failed & same)
-                pp = ", ".join(map(str, changed))
-                text = (f"Page {pp} was turned, so its part headings were looked for again: "
-                        if len(changed) == 1 else
-                        f"Pages {pp} were turned, so their part headings were looked for again: ")
-                text += "the guessed part lines there now fit the page as it is."
-                if gone:
-                    text += (f" Page {', '.join(map(str, gone))} could not be read again; "
-                             "its guessed part lines were taken off.")
-                self.message.emit(text)
+            gone = sorted(failed & same)
+            pp = ", ".join(map(str, changed))
+            text = (f"Page {pp} was turned, so its part headings were looked for again: "
+                    if len(changed) == 1 else
+                    f"Pages {pp} were turned, so their part headings were looked for again: ")
+            text += "the guessed part lines there now fit the page as it is."
+            if gone:
+                text += (f" Page {', '.join(map(str, gone))} could not be read again; "
+                         "its guessed part lines were taken off.")
+            notes.append(text)
+        if notes and self._entry() is e:
+            self.message.emit(" ".join(notes))
         self._refresh_plan()               # (also starts the next look, if pages are still waiting)
-        if changed:
+        if changed or moves:
             self.selectedSectionChanged.emit()
+
+    @staticmethod
+    def _moves_text(moves: list) -> str:
+        """What a turn did to where a chapter begins (turnedparts.remeasure_starts)."""
+        out = []
+        for m in moves:
+            if m.lost:
+                out.append(f"Page {m.page} was turned: '{m.title}' was found part-way down it before "
+                           "and is not found on it now, so it starts with the page. Check it in Needs you.")
+            else:
+                out.append(f"Page {m.page} was turned, so where '{m.title}' begins on it was measured "
+                           f"again (now {round(m.new * 100)}% down the page).")
+        return " ".join(out)
 
     def _guesses_into_undo(self, e: BookEntry, pages: set[int] | None = None) -> None:
         """The part search (pages None) or a turned page's read (those pages) answered: the
@@ -3249,6 +3271,8 @@ class Backend(QObject):
         for f in plan.fixes:
             if f.kind == FixKind.ROTATE and f.applied:
                 turned[f.page] = (turned.get(f.page, 0) + f.rotate_degrees) % 360
+        by_you = sorted({f.page for f in plan.fixes
+                         if f.kind == FixKind.ROTATE and f.applied and f.reason == TURNED_BY_YOU})
         taken, dismissed = list(e.suggestions_taken), list(e.suggestions_dismissed)
         corrections_base = self._corrections_dir
         # a joined book is remembered under its name beside the parts, not Split+'s working copy
@@ -3264,7 +3288,7 @@ class Backend(QObject):
                                        corrections.starts_of(plan.sections),
                                        [s.start_page for s in plan.sections if not s.included],
                                        taken, dismissed, base=corrections_base,
-                                       hand_parts=hand, turns=turned)
+                                       hand_parts=hand, turns=turned, turned_by_you=by_you)
                 except Exception:  # noqa: BLE001
                     log.exception("corrections not recorded", extra={"book": name})
             if result.status == ExportStatus.DONE and lib is not None and result.out_dir:

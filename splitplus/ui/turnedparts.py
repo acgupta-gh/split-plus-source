@@ -11,13 +11,18 @@ His own lines are measured again at once (Backend._resnap_lines). For the guesse
 turned pages are read again as they now are, the finder's own rules (finder._parts_of)
 find the part headings on them, and those replace the old guesses on THOSE pages only.
 Guesses elsewhere in the chapter, and his answers about them ("looks right", "not a
-separate part"), stay as they were. The finder itself is not changed.
+separate part"), stay as they were. The finder's rules are not changed.
+
+Before that, where a section begins part-way down a turned page is measured again
+(remeasure_starts, 16 Dec 2026; see the section at the end of this file).
 
 Pure functions (no Qt): the Backend calls read_pages on a worker thread and merge on
 the screen's thread.
 """
 from __future__ import annotations
 
+import copy
+from dataclasses import dataclass
 from pathlib import Path
 
 import pymupdf
@@ -45,13 +50,31 @@ def _chapters(plan: BookPlan) -> list[Section]:
     return [s for s in plan.sections if s.kind == SectionKind.CHAPTER and s.included]
 
 
+def _pairs(sections: list[Section]) -> list[tuple[Section, Section]]:
+    order = sorted(sections, key=lambda s: (s.start_page, s.start_y))
+    return list(zip(order, order[1:]))
+
+
+def _joined_at(prev: Section, s: Section) -> bool:
+    """`s` starts where `prev` ends: with the page (the finder may cut it part-way down)
+    or part-way down it (the finder did). Only such a start is measured on the page."""
+    p = s.start_page
+    if prev.start_page >= p:
+        return False
+    if s.start_y > 0.0:
+        return prev.end_page == p and abs(prev.end_y - s.start_y) < SAME
+    return finder._adjacent(prev, s)
+
+
 def stale_pages(plan: BookPlan, measured: dict[int, int]) -> list[int]:
-    """Pages inside a chapter whose turn is not the one their parts were looked for under.
-    Every such page counts, with a guess on it or not: turned upright, a page that was
-    sideways may show a part heading for the first time. Left-out blank pages do not."""
+    """Pages inside a chapter, or where a section begins right after the one before it,
+    whose turn is not the one they were read under by the part search. Every such page
+    counts, with a guess on it or not: turned upright, a page that was sideways may show
+    a part heading, or a chapter's heading, for the first time. Left-out blank pages do not."""
     now = turns_of(plan)
     dropped = {f.page for f in plan.fixes if f.applied and f.kind == FixKind.DROP_BLANK}
     pages = {p for s in _chapters(plan) for p in range(s.start_page, s.end_page + 1)}
+    pages |= {s.start_page for prev, s in _pairs(plan.sections) if _joined_at(prev, s)}
     changed = {p for p in set(now) | set(measured) if now.get(p, 0) != measured.get(p, 0)}
     return sorted((changed & pages) - dropped)
 
@@ -131,3 +154,104 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> 
     was = {(_sig(x)) for x in old if x.start_page in turned and not x.by_hand}
     now = {(_sig(x)) for x in merged if x.start_page in turned and not x.by_hand}
     return {sig[0] for sig in was ^ now}
+
+
+# ------------------------------------------------- a section's own start (16 Dec 2026)
+#
+# The part search also measures where a chapter that begins on the page its previous
+# chapter ends on really begins (finder.refine_start: part-way down, at its heading).
+# That cut was kept when the page was turned later, so it sat where the print was before
+# the turn: the chapter file began (and the one before ended) in the wrong place. A page
+# turned upright may also show the heading for the first time. The start is measured
+# again on the page as it now is; a cut that cannot be found again goes back to the top
+# of the page (nothing is cut through) and the start is asked about.
+
+LOST = ("page {p} was turned, and its heading was not found on the page as it now is: "
+        "it starts with the page; check where it starts")
+HIS_LINE = ("page {p} was turned and holds a part line of yours: check where it starts")
+
+
+@dataclass
+class StartMove:
+    page: int
+    old: float          # where it began on the page before the turn (0 = with the page)
+    new: float
+    certainty: Certainty
+    why: str
+    title: str = ""
+    lost: bool = False  # the cut was not found again: it starts with the page now
+
+
+def _without_part_way(why: str, p: int) -> str:
+    keep = [w for w in (why or "").split("; ") if not w.startswith(f"{finder.PART_WAY} {p} ")]
+    return "; ".join(keep)
+
+
+def _his_line_on(prev: Section, s: Section, p: int) -> bool:
+    return any(x.by_hand and x.start_page == p and not _at_top(s, x) for x in prev.subsections + s.subsections)
+
+
+def remeasure_starts(plan: BookPlan, pages: dict[int, PageLines],
+                     failed: set[int] | frozenset = frozenset()) -> list[StartMove]:
+    """Measure again where each section begins on these pages (read again after a turn).
+    Changes plan in place; returns what moved (for the message and the Undo copies)."""
+    moves: list[StartMove] = []
+    for prev, s in _pairs(plan.sections):
+        p = s.start_page
+        if (p not in pages and p not in failed) or not _joined_at(prev, s):
+            continue
+        if _his_line_on(prev, s, p):
+            # his own line was moved with the turn (Backend._resnap_lines); the start is not
+            # moved under it, it is asked about
+            why = HIS_LINE.format(p=p)
+            if s.start_y > 0.0 and why not in (s.why or ""):
+                s.certainty = Certainty.CHECK
+                s.why = (s.why + "; " if s.why else "") + why
+            continue
+        old = s.start_y
+        a, b = copy.copy(prev), copy.copy(s)      # (refine_start sets fields only, no lists)
+        a.end_page, a.end_y, b.start_y = p - 1, 1.0, 0.0
+        b.why = _without_part_way(s.why, p)
+        if p in pages:
+            finder.refine_start(a, b, pages[p])
+        new = b.start_y
+        if abs(new - old) < SAME:
+            continue
+        lost = old > 0.0 and new == 0.0
+        why, cert = b.why, b.certainty
+        if lost:
+            cert = Certainty.CHECK
+            why = (why + "; " if why else "") + LOST.format(p=p)
+        move = StartMove(p, old, new, cert, why, s.title, lost)
+        _move_start(prev, s, move)
+        moves.append(move)
+    return moves
+
+
+def apply_moves(sections: list[Section], moves: list[StartMove]) -> None:
+    """The same moves on a copy of the plan Undo keeps, where that section still begins
+    where it did before the turn (the turn stays when an edit is undone)."""
+    for m in moves:
+        for prev, s in _pairs(sections):
+            if (s.start_page == m.page and abs(s.start_y - m.old) < SAME and _joined_at(prev, s)
+                    and not _his_line_on(prev, s, m.page)):
+                _move_start(prev, s, m)
+                break
+
+
+def _move_start(prev: Section, s: Section, m: StartMove) -> None:
+    p, y = m.page, m.new
+    for x in s.subsections:
+        if x.start_page == p and abs(x.start_y - m.old) < SAME:
+            x.start_y = y               # the chapter's opening part begins with it
+    s.start_y = y
+    s.certainty, s.why = m.certainty, m.why
+    if y > 0.0:
+        prev.end_page, prev.end_y = p, y
+    else:
+        prev.end_page, prev.end_y = p - 1, 1.0
+    # guesses now outside their chapter go (his lines never: see _his_line_on); the
+    # turned page's own guesses are looked for again by merge
+    prev.subsections = [x for x in prev.subsections if x.by_hand or x.start_page < p
+                        or (x.start_page == p and y > 0.0 and x.start_y < y - 1e-6)]
+    s.subsections = [x for x in s.subsections if x.by_hand or (x.start_page, x.start_y) >= (p, y - 1e-6)]

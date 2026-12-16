@@ -4,6 +4,15 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.9.2] - 2026-12-16
+
+- **A chapter that starts part way down a page** is found again when you turn
+  that page, so the two files are cut in the right place.
+- **Chapter table:** "Use these pages" no longer replaces the chapter names on
+  screen (including ones you typed) with the contents page's own wording.
+- The record of your corrections now says which page turns were yours.
+- Checks: full (tools.checks)
+
 ## [2.9.1] - 2026-12-16
 
 Fixes from a full check of 2.9 (32 items).
