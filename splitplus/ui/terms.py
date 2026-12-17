@@ -6,12 +6,12 @@ strangers: no COC words, no "he/his" (tests/test_audit_fixes.py checks).
 from __future__ import annotations
 
 TERMS: dict[str, str] = {
-    "needs": "Needs you: the few things Split+ is not sure about. Answer each once; "
+    "needs": "Questions: the few things Split+ is not sure about. Answer each once; "
              "everything else is already done.",
-    "check": "check: Split+ is not sure a chapter starts on this page. Look at its first page once.",
-    "fixed": "Fixed for you: page fixes Split+ made by itself (a sideways page turned, a blank page "
+    "check": "?: Split+ is not sure a chapter starts on this page. Look at its first page once.",
+    "fixed": "Auto fixes: page fixes Split+ made by itself (a sideways page turned, a blank page "
              "left out), and what it checked. Each one can be undone.",
-    "rescan": "Rescan list: pages that look badly scanned (missing, blurred, cut off), "
+    "rescan": "Bad pages: pages that look badly scanned (missing, blurred, cut off), "
               "worth scanning again.",
     "front": "Front matter: the pages before the first chapter (cover, contents). They are not "
              "written unless you tick Front matter too on the Output tab.",
@@ -24,15 +24,20 @@ TERMS: dict[str, str] = {
 }
 
 WORDS: dict[str, str] = {
-    # ONE name for each job, used by the ribbon, the bar, the menus and the Needs you screen (audit 2.9, T5)
+    # ONE name for each job, used by the ribbon, the bar, the menus and the Questions screen (audit 2.9, T5;
+    # renamed in 2.10, his pick "F": plainer words)
     "review": "Review",               # the screen that goes through every chapter or paper, page by page
-    "needs": "Needs you",             # the list of what Split+ is not sure about
-    "next": "Next in Needs you",      # jump to the next thing in that list
+    "needs": "Questions",             # the list of what Split+ is not sure about
+    "next": "Next question",          # jump to the next thing in that list
+    "fixed": "Auto fixes",            # what Split+ fixed by itself (undoable)
+    "rescan": "Bad pages",            # pages worth scanning again (the saved list keeps its old file name)
+    "check": "?",                     # the small amber pill on a chapter row
+    "checkTip": "Not sure: please look",
 }
 
 WELCOME_STEPS: list[str] = [
     "Add a book: drop a PDF on the window, or Home > Add books. Split+ finds the chapters itself.",
-    "Look at Needs you: only what Split+ is unsure of. Review (F9) goes through every chapter, its pages large.",
+    "Look at Questions: only what Split+ is unsure of. Review (F9) goes through every chapter, its pages large.",
     "Export: one PDF per chapter, or the chapters and their parts, in a folder beside the book. Your book itself is never changed.",
 ]
 

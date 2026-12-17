@@ -169,20 +169,38 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         n = len(compact(ln.text))
         return n < 4 or (n <= 50 and (_caps_share(ln.text) >= 0.6 or _junk_share(ln.text) >= 0.25))
 
-    redo = [ln for ln in pl.lines if garbled(ln)]
-    if not redo:
+    def misread(ln: Line) -> bool:
+        """A heading the layer read badly in another way (only read again in place):
+        set in small capitals ("AssBnrroN-REAsoN BasBo MCQs"), or a heading word among
+        the ornaments of its banner ("-, :t EXERCISE ;i")."""
+        if not ln.text or not (_small_caps_misread(ln) or _heading_in_junk(ln.text, match_heading)):
+            return False      # (the cheap looks first: matching a line costs ~20 ms)
+        return not garbled(ln) and match_heading(ln.text) is None
+
+    # the lines most like a heading first: a page of garbled answer lines ("i. Seema's
+    # Capital A,/c ...Dr. T 20,000") must not use up the places of "EXBRCISE l:i"
+    redo = sorted((ln for ln in pl.lines if garbled(ln)), key=_heading_first)
+    badly = [ln for ln in pl.lines if misread(ln)][:MAX_CANDIDATES]
+    gaps = _gaps(pl)
+    if not redo and not badly and not gaps:
         return
-    # 1) read the garbled lines again where the text layer puts them
     t0 = time.perf_counter()
     img = render_gray(page, OCR_DPI, extra_rot)
-    old = {id(ln): ln.text for ln in redo}
-    _ocr_stacked(img, redo[:MAX_CANDIDATES])
-    for ln in redo:
-        if not ln.text or match_heading(ln.text) is None:
-            ln.text = old[id(ln)]
-    pl.ocr_seconds += time.perf_counter() - t0
+    if badly:
+        _reread_in_place(img, badly, match_heading)
+    if redo:
+        # 1) read the garbled lines again where the text layer puts them
+        old = {id(ln): ln.text for ln in redo}
+        _ocr_stacked(img, redo[:MAX_CANDIDATES])
+        for ln in redo:
+            if not ln.text or match_heading(ln.text) is None:
+                ln.text = old[id(ln)]
     if not any(garbled(ln) for ln in pl.lines):
+        if gaps:
+            _read_gaps(img, pl, gaps, match_heading)
+        pl.ocr_seconds += time.perf_counter() - t0
         return
+    pl.ocr_seconds += time.perf_counter() - t0
     # 2) still unread: find the heading-like ink lines and read those
     pic = read_picture(page, pl.page, extra_rot)
     pl.ocr_seconds += pic.ocr_seconds
@@ -196,6 +214,149 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         added = True
     if added:
         pl.lines.sort(key=lambda x: x.y0)
+    if gaps:
+        # a page of answer options set in tinted boxes fills step 2's places with them:
+        # the bands the layer left empty are read on their own as well
+        t1 = time.perf_counter()
+        _read_gaps(img, pl, gaps, match_heading)
+        pl.ocr_seconds += time.perf_counter() - t1
+
+
+def _sure(m) -> bool:
+    """A heading read again from the picture counts only when it reads clearly: a
+    chapter title "Some Basic Concepts" is not the part "Basic Concepts"."""
+    return m is not None and m.sure
+
+
+def _heading_first(ln: Line) -> tuple[bool, bool]:
+    t = ln.text or ""
+    return sum(c.isdigit() for c in t) > 2, not (ln.big or ln.alone)
+
+
+GAP = 0.035       # a band of the page this tall (of its height) where the layer has no line
+
+
+def _gaps(pl: PageLines) -> list[tuple[float, float]]:
+    """Bands of the body where the text layer holds no line: a scan's layer can leave out
+    a heading set on a coloured banner altogether ("TEST YOUR KNOWLEDGE", 17 Dec 2026)."""
+    body = sorted((ln for ln in pl.lines if ln.y1 > HEADER_ZONE), key=lambda ln: ln.y0)
+    out, top = [], HEADER_ZONE
+    for ln in body + [Line(0.97, 0.97, 0.0, 1.0)]:
+        if ln.y0 - top >= GAP:
+            out.append((top, ln.y0))
+        top = max(top, ln.y1)
+    return out
+
+
+GAP_BANDS = 3     # empty bands read again on one page, at most
+GAP_TALL = 0.16   # a band taller than this is a picture or a table, not a heading's place
+
+
+def _read_gaps(img: np.ndarray, pl: PageLines, gaps: list[tuple[float, float]], match_heading) -> None:
+    """Read again the bands the text layer left empty (a heading on a tinted banner the
+    layer has no word of), each band whole and line by line, and add the lines that
+    read clearly as a part heading."""
+    bands = [Line(a, b, 0.02, 0.98, None) for a, b in gaps if b - a <= GAP_TALL][:GAP_BANDS]
+    if not bands:
+        return
+    boxes: dict[int, list[Line]] = {}
+    _ocr_stacked(img, bands, boxes=boxes)
+    added = []
+    for i in range(len(bands)):
+        for ln in boxes.get(i, []):
+            if not _sure(match_heading(ln.text or "")):
+                continue
+            if any(t.text and abs(t.y0 - ln.y0) < 0.01 and match_heading(t.text) for t in pl.lines):
+                continue   # the text layer already has this heading
+            ln.alone = True   # the only words the layer did not have in this band
+            added.append(ln)
+    if added:
+        pl.lines.extend(added)
+        pl.lines.sort(key=lambda x: x.y0)
+
+
+def _reread_in_place(img: np.ndarray, lines: list[Line], match_heading) -> None:
+    """Read these lines again from the page picture, each across the whole run of ink
+    it sits in (the layer may hold only a piece of the heading: "RpasoN BesBn" of
+    "ASSERTION-REASON BASED MCQs"). A line takes the new reading only when a heading
+    is read on it; the lines above and below caught in its picture are not it."""
+    H, W = img.shape
+    was = [(ln.x0, ln.x1, ln.text) for ln in lines]
+    for ln in lines:
+        ln.x0, ln.x1 = _ink_run(img, ln)
+    pieces: dict[int, list[tuple[float, str]]] = {}
+    _ocr_stacked(img, lines, pieces)
+    for i, ln in enumerate(lines):
+        x0, x1, text = was[i]
+        mid = (ln.y0 + ln.y1) / 2
+        own = [t for y, t in sorted(pieces.get(i, []), key=lambda p: abs(p[0] - mid))
+               if abs(y - mid) <= max(0.012, ln.y1 - ln.y0)]
+        got = next((t for t in [ln.text or ""] + own if _sure(match_heading(t))), None)
+        if got is None:
+            ln.x0, ln.x1, ln.text = x0, x1, text
+        else:
+            ln.text = got
+
+
+INK_GAP = 0.03    # a gap in a row of ink wider than this (of the page width) ends the run
+
+
+def _ink_run(img: np.ndarray, ln: Line) -> tuple[float, float]:
+    """The left and right ends of the run of ink the line's box sits in, on its rows."""
+    H, W = img.shape
+    a, b = max(0, int(ln.y0 * H)), min(H, int(ln.y1 * H) + 1)
+    if b <= a:
+        return ln.x0, ln.x1
+    cols = (img[a:b] < 140).sum(axis=0) > 0
+    gap = max(2, int(INK_GAP * W))
+    lo, hi = max(0, int(ln.x0 * W)), min(W - 1, int(ln.x1 * W))
+    while True:
+        left = np.nonzero(cols[max(0, lo - gap):lo])[0]
+        if not left.size:
+            break
+        lo = max(0, lo - gap) + int(left[0])
+    while True:
+        right = np.nonzero(cols[hi + 1:hi + 1 + gap])[0]
+        if not right.size:
+            break
+        hi = hi + 1 + int(right[-1])
+    return min(ln.x0, lo / W), max(ln.x1, (hi + 1) / W)
+
+
+_RUN = re.compile(r"[A-Za-z]{3,}")
+_CAPS_RUN = re.compile(r"[A-Z]{4,}(?:[\s-]+[A-Z]{2,})*")
+_ODD = re.compile(r"[a-z][A-Z]")          # "REAsoN", "BasBo": a capital inside a word
+_JUMBLE = re.compile(r"[a-z][A-Z]|[A-Z]{2}[a-rt-z]")   # ... or two capitals then a small letter ("CHo")
+_OPTION = re.compile(r"^\W{0,2}\(?[a-dA-D1-9ivx]{1,3}[).]")   # "(c) ...", "4. ...": an answer or question
+
+
+def _small_caps_misread(ln: Line) -> bool:
+    """A heading set in SMALL CAPITALS that a scan's OCR layer read as a jumble of
+    capitals and small letters: "AssBnrroN-REAsoN BasBo MCQs", "CoNrpBreNCY BAsED
+    QuesrroNs", "MrsstNc Var.uB qunsrroNs" (17 Dec 2026). A short heading-like line,
+    hardly any digits, a third or more of its words with a capital inside them."""
+    t = ln.text or ""
+    if not (ln.big or ln.centred or ln.alone) or _OPTION.match(t):
+        return False
+    if sum(c.isdigit() for c in t) > 2 or not 8 <= sum(c.isalpha() for c in t) <= 50:
+        return False
+    runs = _RUN.findall(t)
+    odd = [r for r in runs if len(r) >= 4 and _ODD.search(r)]
+    # "fr,cnse Siuov BasBn Mur-np^r-B CHo.rce egesrroxs": two capitals out of place
+    jumbled = len(_JUMBLE.findall(t)) >= 2 and len(runs) >= 3
+    return bool(odd) and (len(odd) >= len(runs) / 3 or jumbled)
+
+
+def _heading_in_junk(text: str, match_heading) -> bool:
+    """A heading word in capitals among the ornaments a scan's OCR layer read on its
+    banner ("-, :t EXERCISE ;i" inside a line of dots, dashes and stray letters)."""
+    if _junk_share(text) < 0.25:
+        return False
+    for run in _CAPS_RUN.findall(text):
+        m = match_heading(run)
+        if m is not None and m.exact:
+            return True
+    return False
 
 
 def _junk_share(text: str) -> float:
@@ -318,10 +479,16 @@ def read_picture(page: pymupdf.Page, page_no: int, extra_rot: int = 0,
     return PageLines(page_no, "ocr", lines, time.perf_counter() - t0)
 
 
-def _ocr_stacked(img: np.ndarray, cands: list[Line]) -> None:
-    """OCR the candidate lines in ONE call: crops stacked with white gaps."""
+def _ocr_stacked(img: np.ndarray, cands: list[Line],
+                 pieces: dict[int, list[tuple[float, str]]] | None = None,
+                 boxes: dict[int, list[Line]] | None = None) -> None:
+    """OCR the candidate lines in ONE call: crops stacked with white gaps.
+
+    pieces, when given, gets each candidate's OCR lines one by one: (where the
+    middle of the OCR line is on the page, 0-1 of its height; its text). boxes gets
+    them as Lines, placed on the page."""
     H, W = img.shape
-    crops, spans = [], []
+    crops, spans, tops, lefts = [], [], [], []
     gap = 40
     y = 0
     for ln in cands:
@@ -337,6 +504,8 @@ def _ocr_stacked(img: np.ndarray, cands: list[Line]) -> None:
         crop = cv2.resize(crop, (crop.shape[1] * 2, crop.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
         crops.append(crop)
         spans.append((y, y + crop.shape[0]))
+        tops.append(a)
+        lefts.append(c)
         y += crop.shape[0] + gap
     width = max(c.shape[1] for c in crops)
     stack = np.full((y, width), 255, np.uint8)
@@ -349,6 +518,12 @@ def _ocr_stacked(img: np.ndarray, cands: list[Line]) -> None:
         for i, (a, b) in enumerate(spans):
             if a - 4 <= mid <= b + 4:
                 texts.setdefault(i, []).append((ol.x, ol.text))
+                if pieces is not None:
+                    pieces.setdefault(i, []).append(((tops[i] + (mid - a) / 2) / H, ol.text))
+                if boxes is not None:
+                    boxes.setdefault(i, []).append(Line(
+                        (tops[i] + (ol.y - a) / 2) / H, (tops[i] + (ol.y + ol.h - a) / 2) / H,
+                        (lefts[i] + ol.x / 2) / W, (lefts[i] + (ol.x + ol.w) / 2) / W, ol.text))
                 break
     for i, ln in enumerate(cands):
         parts = texts.get(i)

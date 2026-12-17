@@ -104,7 +104,7 @@ def test_fixed_for_you_says_what_was_checked(qapp, make_backend, tmp_path):  # n
                 e.plan.fixes.append(PageFix(2, FixKind.ROTATE, 90, "turned", True))
                 b._refresh_plan()
                 assert "1 page turned: p. 2" in [x["text"] for x in b.checkedLines]
-            QTest.keyClick(win, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(win, Qt.Key.Key_6, Qt.KeyboardModifier.ControlModifier)   # Fixed for you (2.10: Ctrl+6)
             QTest.qWait(200)
             shown = [p for p in win.findChildren(QObject, "checkedPanel") if p.property("visible")]
             assert len(shown) == 1 and shown[0].property("contentHeight") > 150

@@ -45,7 +45,7 @@ def test_loads_without_qml_warnings(ui):
 
 def test_left_panel_ribbon_and_places_exist(ui):
     win, *_ = ui
-    for name in ("sidebar", "bookList", "navPlan", "navNeeds", "navFixed", "navRescan", "navHistory",
+    for name in ("sidebar", "bookList", "navPlan", "navCheck", "navHistory", "checkTabs",
                  "ribbon", "exportButton", "planPanel", "needsPanel", "fixedPanel", "rescanView", "historyView",
                  "navByChapter", "chaptersView", "chaptersGroupList"):
         assert win.findChild(QObject, name) is not None, name
@@ -149,10 +149,11 @@ def test_key_tips_alt_letter_escape(ui):
     QTest.keyClick(win, Qt.Key.Key_Escape)
     assert tips.level == 0
     QTest.keyClick(win, Qt.Key.Key_Alt)
-    QTest.keyClick(win, Qt.Key.Key_H)
-    QTest.keyClick(win, Qt.Key.Key_N)              # Home, then N: "Next in Needs you" runs
-    assert tips.level == 0 and ribbon.property("current") == 0
-    assert win.property("view") == 1 and backend.selectedNeed == 0
+    QTest.keyClick(win, Qt.Key.Key_P)              # P: the Pages tab (2.9.3: Home's "Next in Needs you" left the
+    assert ribbon.property("current") == 2 and tips.level == 2     # ribbon; F8 does it, see test_ribbon_tidy)
+    QTest.keyClick(win, Qt.Key.Key_Escape)
+    QTest.keyClick(win, Qt.Key.Key_Escape)
+    ribbon.setProperty("current", 0)
     win.setProperty("view", 0)
     QTest.qWait(50)
     assert problems == []
@@ -175,9 +176,7 @@ def test_left_panel_counters_equal_the_model(ui):
     for i, entry in enumerate(backend._entries):
         backend.selectBook(i)
         QTest.qWait(30)
-        assert win.findChild(QObject, "navNeeds").property("count") == backend.needsCount
-        assert win.findChild(QObject, "navFixed").property("count") == backend.fixedCount
-        assert win.findChild(QObject, "navRescan").property("count") == backend.rescanCount
+        assert win.findChild(QObject, "navCheck").property("count") == backend.needsCount   # one Check place (2.10)
         assert win.findChild(QObject, "navHistory").property("count") == backend.history.property("count")
         fixed = win.findChild(QObject, "fixedList")
         assert fixed.property("count") == backend.fixCount
@@ -209,10 +208,11 @@ def test_rescan_list_shows_pages_printed_numbers_and_problems(ui, tmp_path):
     backend.selectBook(0)
     QTest.qWait(50)
     rows = backend._rescan.rows
-    assert len(rows) == 6 == backend.rescanCount
-    assert rows[2] == {"page": 143, "printed": "131-132", "why": "Printed pages 131-132 are missing",
-                       "where": ""}   # "where" is only filled for a book joined from parts
-    assert win.findChild(QObject, "rescanList").property("count") == 6
+    assert len(rows) == 7 == backend.rescanCount         # 2.10: the demo shows a wrong-order row too
+    assert rows[2] == {"row": 2, "page": 143, "printed": "131-132", "why": "Printed pages 131-132 are missing",
+                       "where": "",   # "where" is only filled for a book joined from parts
+                       "kind": "missing", "fixText": "Insert rescanned page…", "done": ""}
+    assert win.findChild(QObject, "rescanList").property("count") == 7
     out = backend.exportRescanList(QUrl.fromLocalFile(str(tmp_path / "list.csv")))
     text = (tmp_path / "list.csv").read_text(encoding="utf-8-sig")
     assert out.endswith("list.csv") and text.splitlines()[0] == "PDF page,Printed page,Problem"

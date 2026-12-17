@@ -4,6 +4,56 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.10.0] - 2026-12-17
+
+Easier to use, with more you can fix by hand. Nothing was taken away.
+
+- **Pages in the wrong order can be put right.** When the checks see two pages
+  the wrong way round, "Questions" shows both side by side with a "Put in right
+  order" button. Nothing moves unless you press it. Any page can also be moved
+  one place earlier or later from All pages (right-click, or Alt+Left and
+  Alt+Right). Only the exported files change; your book is not touched, the
+  move is one Ctrl+Z step, and it is remembered when you open the same book
+  again.
+- **Move a run of pages** that belongs somewhere else (the "belongs between
+  pages X and Y" warning), with the same tool.
+- **A page scanned twice** can be left out with one button on its warning.
+- **Replace or add a rescanned page.** Pick a PDF or a picture and it goes into
+  the exported files in place of the bad page, or beside it. Your book is not
+  changed.
+- **Straighten by hand** a page that is tilted too much for the automatic fix.
+- **One place to check:** Questions, Auto fixes and Bad pages are now three tabs
+  of one "Check" screen, so the left panel is shorter (7 places down to 5).
+- **One message bar** instead of up to five stacked ones.
+- **A tidier ribbon:** buttons that repeated one right beside them are gone
+  (every action still has at least two ways to reach it), and the Review screen
+  keeps its rare buttons in one "More" menu.
+- **Keys follow the left panel:** Ctrl+1 to Ctrl+7 go to the places in the order
+  they are listed. The size limit sits next to compression.
+- **Plainer words:** "Needs you" is now "Questions", "Fixed for you" is "Auto
+  fixes", "Rescan list" is "Bad pages".
+- **Chapter starts and part headings** are found better in books whose hidden
+  text is badly read: page numbers printed stuck to the running header are now
+  read, and headings set in small capitals are read again from the page picture
+  when their hidden text is garbled. A back section's own "Part A / Part B"
+  headings become its parts.
+- **A chapter start is "sure" only when the book agrees.** When the book's own
+  page numbers or the chapter's title page point to another page, the start is
+  marked "?" and says why, instead of being taken as sure.
+- **Fixed:** a PDF whose bookmarks pointed backwards could give chapters that
+  overlapped (one stray bookmark no longer throws away the good ones after it).
+  A page range printed after a chapter's name is no longer part of its name;
+  names like "Depreciation as per A.S. 6" keep their ending.
+- **Moving a page across a part line** works with parts as files: each part
+  starts where its own first page lands, and the bookmarks follow.
+- **Missing pages:** each run of missing printed pages has its own place to
+  insert the rescan. When the place is not sure, Split+ asks you to choose it
+  in All pages.
+- **Undo learned** takes off only the fixes it put back; page moves you made
+  since stay. Rescan files are no longer kept open while Split+ runs, so you
+  can replace or delete them, and a changed file is read again.
+- Checks: full (tools.checks)
+
 ## [2.9.2] - 2026-12-16
 
 - **A chapter that starts part way down a page** is found again when you turn

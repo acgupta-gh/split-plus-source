@@ -847,8 +847,10 @@ def test_rescan_rows_come_from_the_page_checks_and_export(make_backend, tmp_path
     (e,) = b.add_paths([make_book(tmp_path / "book.pdf")])
     assert b.rescanCount == 0
     assert wait_until(lambda: ready(b, e)) and e.has_plan
-    assert b._rescan.rows == [{"page": 3, "printed": "2", "why": "Text cut off at the left edge", "where": ""},
-                              {"page": 7, "printed": "6-7", "why": "Printed pages 6-7 are missing", "where": ""}]
+    old = ("page", "printed", "why", "where")             # 2.10 adds each row's fix (test_page_fix_ui.py)
+    assert [{k: r[k] for k in old} for r in b._rescan.rows] == [
+        {"page": 3, "printed": "2", "why": "Text cut off at the left edge", "where": ""},
+        {"page": 7, "printed": "6-7", "why": "Printed pages 6-7 are missing", "where": ""}]
     assert b.rescanFileName == "book - Rescan list.csv"
     seen = []
     b.message.connect(seen.append)
@@ -859,7 +861,7 @@ def test_rescan_rows_come_from_the_page_checks_and_export(make_backend, tmp_path
     txt = b.exportRescanList(QUrl.fromLocalFile(str(tmp_path / "lists" / "rescan.txt")))
     assert "PDF page 3 (printed 2): Text cut off at the left edge" in open(txt, encoding="utf-8").read()
     assert b.exportRescanList(QUrl.fromLocalFile(str(tmp_path / "lists" / "noext"))).endswith("noext.csv")
-    assert any(m.startswith("Rescan list saved") for m in seen)
+    assert any(m.startswith("List of bad pages saved") for m in seen)
 
 
 def test_new_output_settings_round_trip_and_reach_the_exporter(qapp, make_backend, tmp_path):

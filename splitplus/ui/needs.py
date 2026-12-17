@@ -108,7 +108,7 @@ def words(key: str, n: int, noun: str) -> dict[str, str]:
                 "yes": "", "no": "Leave it", "all": f"Leave all {n}", "allYes": ""}
     if key == "look":
         return {"question": "Is this page all right?" if one else "Are these pages all right?",
-                "help": "Nothing is changed. A bad page is on the Rescan list too.",
+                "help": "Nothing is changed. A bad page is under Bad pages too.",
                 "yes": "", "no": "OK", "all": f"OK, all {n}", "allYes": ""}
     return {"question": "Some pages are in no file" if not one else "Something stops the export",
             "help": "Move the first or last page of a chapter to take them in.",

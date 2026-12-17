@@ -218,15 +218,21 @@ def audit_report(report, used_ocr: bool = True) -> None:
 
     rescan = []
     needs = []
+    kinds = {"out_of_order": "order", "swap": "order", "duplicate": "copy", "missing": "missing"}
     for f in found:
-        rescan.append(RescanItem(f.page, f.printed, f.text))
+        kind = kinds.get(f.what, "scan")
+        if kind == "order" and not getattr(f, "order", ()):
+            kind = "scan"
+        rescan.append(RescanItem(f.page, f.printed, f.text, kind, tuple(f.pages),
+                                 tuple(getattr(f, "order", ()) or ()), int(getattr(f, "after", 0) or 0),
+                                 int(getattr(f, "before", 0) or 0)))
         needs.append(NeedsYou(f.page, f.text))
 
     flags = scan_flags(pages)
     widespread = []
     for kind, items in flags.items():
         for page, why in items:
-            rescan.append(RescanItem(page, report.label_of(page), why))
+            rescan.append(RescanItem(page, report.label_of(page), why, "scan", (page,)))
         if len(items) > max(5, WIDESPREAD * n):
             widespread.append(f"{len(items)} {_KIND_NOTE[kind]}")
         # a page cut off at an edge, blurred or faint is on the rescan list and

@@ -125,14 +125,16 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
            left_out: Iterable[int] = (), suggestions_taken: Iterable[int] = (),
            suggestions_dismissed: Iterable[int] = (), base: Path | None = None,
            when: str | None = None, hand_parts: Iterable[dict] = (),
-           turns: dict | None = None, turned_by_you: Iterable[int] = ()) -> Diff:
+           turns: dict | None = None, turned_by_you: Iterable[int] = (),
+           page_edits: dict | None = None) -> Diff:
     """Save this export's corrections for the book (newest last, KEEP_SESSIONS kept) and
     return the difference. The engine's starts are stored once per engine version.
 
     hand_parts: the part lines he drew (page, y, kind, title, short); turns: page ->
     clockwise degrees in force (2.4), Split+'s own turns included: both are put back when
     he opens the book again. turned_by_you: the pages HE turned (16 Dec 2026: the report
-    took the page checks' own turns for his work)."""
+    took the page checks' own turns for his work). page_edits: his moved, replaced and
+    inserted pages (2.10, PageEdits.to_dict), put back the same way."""
     d = diff_starts(engine, final, left_out)
     data = load(fp, base)
     data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
@@ -146,6 +148,8 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
                "hand_parts": [dict(h) for h in hand_parts],
                "turns": {str(int(k)): int(v) % 360 for k, v in (turns or {}).items() if int(v) % 360},
                "turned_by_you": sorted({int(p) for p in turned_by_you})}
+    if page_edits:
+        session["page_edits"] = page_edits
     data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
     p = _path(fp, base)
     p.parent.mkdir(parents=True, exist_ok=True)

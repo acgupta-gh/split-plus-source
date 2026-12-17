@@ -35,7 +35,7 @@ import re
 from collections import Counter
 
 from ..models import Certainty, Section, SectionKind
-from .evidence import Book
+from .evidence import RUN_PAGES, Book, _openers_in
 from .plan import Start, _alike
 from .text import RE_OPENER_MARK, RE_PART, clean_title, dense, letters, norm_heading, roman_appendix
 
@@ -358,14 +358,24 @@ def _fuller(page: str, old: str, vocab: Counter, contents_words: list[str] | Non
     return bool(garbled and covered >= 0.75 and _known_share(page, vocab) > _known_share(old, vocab))
 
 
-def better_print(listed: str, page: str) -> bool:
+def better_print(listed: str, page: str, vocab: Counter | None = None) -> bool:
     """The opener prints the listed name, a letter or a space apart ('ofa Partner',
-    'Finn' for 'Firm'): its big print was read better than the small list's."""
+    'Finn' for 'Firm'): its big print was read better than the small list's.
+    Not when the opener's own reading is the misread one: a word of its the
+    book prints ten times less often than the listed word it would replace
+    ('Firm' printed 2,000 times, the opener's 'Finn' 6)."""
     a, b = ([w.lower() for w in RE_WORD.findall(t)] for t in (listed, page))
     if not b or a == b:
         return False                      # the same words: the list's own punctuation stays
     la, lb = letters(listed), letters(page)
-    return abs(len(la) - len(lb)) <= 1 and difflib.SequenceMatcher(None, la, lb, autojunk=False).ratio() >= 0.92
+    if not (abs(len(la) - len(lb)) <= 1 and difflib.SequenceMatcher(None, la, lb, autojunk=False).ratio() >= 0.92):
+        return False
+    if vocab is not None:
+        gone = [w for w in a if len(w) >= 3 and w not in b]
+        new = [w for w in b if len(w) >= 3 and w not in a]
+        if gone and new and min(vocab[w] for w in new) * 10 < max(vocab[w] for w in gone):
+            return False
+    return True
 
 
 def _tidy(title: str) -> str:
@@ -417,7 +427,7 @@ def polish(book: Book, sections: list[Section]) -> None:
             new = on_page
         elif on_page and _known_share(on_page, vocab) >= 0.7 and _fuller(on_page, old, vocab, contents_words):
             new = on_page
-        elif s.start_page in book.confirmed and better_print(_strip_number(old), on_page):
+        elif s.start_page in book.confirmed and better_print(_strip_number(old), on_page, vocab):
             s.number = s.number or (lead_number(old)[1] or "")
             new = on_page
         else:
@@ -464,3 +474,73 @@ def polish(book: Book, sections: list[Section]) -> None:
         if _has_chapter_word(book, s.start_page) and fits and listed:
             s.certainty = Certainty.SURE
             s.why = ""
+
+    doubt_against_print(book, sections)
+
+
+# ---------------------------------------------------------------------------
+# a sure start the book's own print places elsewhere
+
+LOOK = 6          # pages from a start whose printed c.k numbers are read for it
+NEAR = 2          # pages before a start where its own opening page may sit
+
+
+def _print_runs(book: Book) -> set[tuple[int, int]]:
+    """(c, page of c.1) for each chapter the book's own c.k page numbers
+    place: RUN_PAGES or more numbers read in step. A book numbered by Unit
+    ('2.1 ... 2.24' holds two chapters) says nothing about chapters."""
+    cnt = Counter((c, no - (k - 1)) for no, (c, k) in book.dotted_pages.items())
+    out = set()
+    for (c, first), v in cnt.items():
+        if v < RUN_PAGES or not 1 <= first <= book.n:
+            continue
+        last = max(no for no, (c2, k) in book.dotted_pages.items() if c2 == c and no - (k - 1) == first)
+        if len(_openers_in(book, first, last)) <= 1:
+            out.add((c, first))
+    return out
+
+
+def _same_name(a: str, b: str) -> bool:
+    la, lb = letters(_strip_number(a or "")), letters(_strip_number(b or ""))
+    if min(len(la), len(lb)) < 6:
+        return False
+    return la in lb or lb in la or difflib.SequenceMatcher(None, la, lb, autojunk=False).ratio() >= 0.85
+
+
+def doubt_against_print(book: Book, sections: list[Section]) -> None:
+    """A start may be SURE only when the book's own print agrees with it. When
+    the c.k page numbers on the pages after it put the chapter's page 1
+    somewhere else (one or two pages before it, inside the chapter before; or
+    the start page itself is printed as page k of another chapter), or the
+    chapter's own opening page, printing its name, sits just before it, the
+    start is CHECK, saying why. Starts are not moved."""
+    runs = _print_runs(book)
+    for i, s in enumerate(sections):
+        if s.kind != SectionKind.CHAPTER or s.certainty != Certainty.SURE:
+            continue
+        prev = sections[i - 1].start_page if i else 0
+        nxt = sections[i + 1].start_page if i + 1 < len(sections) else book.n + 1
+        why = ""
+        votes: Counter = Counter()
+        for no in range(s.start_page, min(s.start_page + LOOK, max(nxt, s.start_page + 1), book.n + 1)):
+            ck = book.dotted_pages.get(no)
+            if ck and (ck[0], no - (ck[1] - 1)) in runs:
+                votes[(ck[0], no - (ck[1] - 1))] += 1
+        if votes:
+            (c, first), v = votes.most_common(1)[0]
+            own = book.dotted_pages.get(s.start_page)
+            if v >= 2 and prev < first < s.start_page:
+                why = (f"The book's own page numbers put page {c}.1 at page {first}, before this start "
+                       f"(page {s.start_page}): check where the chapter begins.")
+            elif v >= 2 and first > s.start_page and own and own[0] != c and own[1] >= 2:
+                why = (f"Page {s.start_page} is printed {own[0]}.{own[1]}, inside chapter {own[0]}; the book's own "
+                       f"page numbers put page {c}.1 at page {first}: check where the chapter begins.")
+        if not why and len(letters(s.title)) >= 6 and not page_title(book, s.start_page):
+            for q in range(s.start_page - 1, max(prev, s.start_page - NEAR - 1), -1):
+                if _same_name(page_title(book, q), s.title):
+                    why = (f"Page {q}, just before this start, looks like the chapter's own opening page "
+                           f"(it prints '{s.title}'): check where the chapter begins.")
+                    break
+        if why:
+            s.certainty = Certainty.CHECK
+            s.why = why

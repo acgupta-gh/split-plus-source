@@ -237,7 +237,7 @@ def test_menus_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         e.page_doubts = [NeedsYou(7, "Page is sideways; it probably needs a quarter turn clockwise.",
                                   suggested=PageFix(7, FixKind.ROTATE, 90, "Turned a quarter turn clockwise", False))]
         b._refresh_plan()
-        QTest.keyClick(win, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(win, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)   # Needs you (2.10: Ctrl+3)
         QTest.qWait(200)
         area = win.findChild(QObject, "needsPanel")
         assert _find(area, "needCard_1") is None

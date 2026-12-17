@@ -187,6 +187,15 @@ Rectangle {
                 onClicked: { app.undoEdit(); root.forceActiveFocus() }
             }
             ActionButton {
+                id: moreButton
+                objectName: "reviewMore"
+                text: "More \u25be"
+                focusPolicy: Qt.NoFocus
+                ToolTip.visible: hovered
+                ToolTip.text: "Turn a page, move the start, keep or remove part lines, your part names"
+                onClicked: { root.forceActiveFocus(); moreMenu.popup(moreButton, 0, moreButton.height) }
+            }
+            ActionButton {
                 objectName: "partsCancel"
                 text: "Cancel"
                 ToolTip.visible: hovered
@@ -247,9 +256,6 @@ Rectangle {
                     ToolTip.visible: whyOver.hovered && whyLabel.truncated
                     ToolTip.text: text
                 }
-                Small { objectName: "needTurnLeft"; visible: root.ed.questionKind === "page"; text: "Turn left"; onClicked: root.turn(270) }
-                Small { objectName: "needTurnRight"; visible: root.ed.questionKind === "page"; text: "Turn right"; onClicked: root.turn(90) }
-                Small { objectName: "needTurn180"; visible: root.ed.questionKind === "page"; text: "Upside down"; onClicked: root.turn(180) }
                 AccentButton {
                     objectName: "reviewAccept"
                     visible: root.ed.yesText !== ""
@@ -588,55 +594,49 @@ Rectangle {
                         placeholderText: "no name"
                         onSave: root.ed.rename(text)
                     }
-                    Repeater {
-                        model: root.ed.names.slice(0, 9)
-                        delegate: Small {
-                            required property int index
-                            required property string modelData
-                            objectName: "partName" + (index + 1)
-                            Layout.fillWidth: true
-                            implicitHeight: 24
-                            text: (index + 1) + "   " + modelData
-                            enabled: root.ed.selectedKey !== -2
-                            onClicked: { root.ed.pickName(index + 1); root.forceActiveFocus() }
+                    // his names, one click each (keys 1-9), two to a row: a third of the old height
+                    GridLayout {
+                        objectName: "partNameGrid"
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 4
+                        rowSpacing: 4
+                        Repeater {
+                            model: root.ed.names.slice(0, 9)
+                            delegate: Small {
+                                id: nameChip
+                                required property int index
+                                required property string modelData
+                                objectName: "partName" + (index + 1)
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1             // the two columns share the width evenly
+                                implicitHeight: 24
+                                implicitWidth: 40                     // the grid gives the width; a long name ends in "…"
+                                leftPadding: 6
+                                rightPadding: 6
+                                contentItem: Label {
+                                    text: nameChip.text
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font: nameChip.font
+                                    color: nameChip.enabled ? Theme.text : Theme.subtext
+                                }
+                                text: (index + 1) + "  " + modelData
+                                enabled: root.ed.selectedKey !== -2
+                                focusPolicy: Qt.NoFocus
+                                ToolTip.visible: hovered
+                                ToolTip.text: modelData + "  (key " + (index + 1) + ")"
+                                onClicked: { root.ed.pickName(index + 1); root.forceActiveFocus() }
+                            }
                         }
                     }
-                    Small {
-                        objectName: "partNamesEdit"
+                    Label {
                         Layout.fillWidth: true
-                        text: "Names and file names…"
-                        flat: true
-                        implicitHeight: 24
-                        onClicked: namesPopup.open()
-                    }
-                    Rule {}
-                    Small {
-                        objectName: "partsKeepGuess"
-                        Layout.fillWidth: true
-                        visible: root.ed.selectedIsGuess
-                        text: "Keep this guess" + (root.ed.enterText === "guess" ? " (Enter)" : "")
-                        onClicked: { root.forceActiveFocus(); root.ed.keep() }
-                    }
-                    Small {
-                        objectName: "partsRemoveLine"
-                        Layout.fillWidth: true
-                        visible: root.ed.selectedKey >= 0
-                        text: "Remove this line (Delete)"
-                        onClicked: { root.forceActiveFocus(); root.ed.remove() }
-                    }
-                    Small {
-                        objectName: "partsKeepAll"
-                        Layout.fillWidth: true
-                        visible: root.ed.guessCount > 0
-                        text: "Keep all guesses"
-                        onClicked: { root.forceActiveFocus(); root.ed.keepAll() }
-                    }
-                    Small {
-                        objectName: "partsNoParts"
-                        Layout.fillWidth: true
-                        visible: root.ed.lineCount > 0
-                        text: "No parts in this chapter"
-                        onClicked: { root.forceActiveFocus(); root.ed.noParts(false) }
+                        text: "More has the rest: keep or remove lines, turn the page, your list of names."
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 12
+                        color: Theme.subtext
                     }
                     Item { Layout.fillHeight: true }
                 }
@@ -647,6 +647,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            // used on chapter after chapter, so in sight (also Left / Right, and in More)
             ActionButton {
                 objectName: "reviewEarlier"
                 enabled: !root.ed.wholeFile && root.ed.firstPage > 1
@@ -673,13 +674,6 @@ Rectangle {
                 color: Theme.subtext
             }
             ActionButton {
-                objectName: "reviewNextQuestion"
-                visible: root.ed.elsewhere > 0 || root.ed.questionCount > 1
-                text: "Next question (F8)"
-                focusPolicy: Qt.NoFocus
-                onClicked: { root.forceActiveFocus(); root.ed.nextQuestion() }
-            }
-            ActionButton {
                 objectName: "reviewPrevious"
                 visible: root.ed.chapterCount > 1
                 enabled: root.ed.chapterIndex > 0
@@ -697,6 +691,84 @@ Rectangle {
         }
     }
 
+    // ---- More: everything he uses now and then. The keys work as before; the entries do the same
+    // as the old buttons (their names are kept: reviewEarlier, partsNoParts ...). Asking ones still ask.
+    AppMenu {
+        id: moreMenu
+        objectName: "reviewMoreMenu"
+        onClosed: root.forceActiveFocus()
+        MenuEntry { objectName: "needTurnRight"; text: "Turn page right"; keys: "Ctrl+R"; onTriggered: root.turn(90) }
+        MenuEntry { objectName: "needTurnLeft"; text: "Turn page left"; keys: "Ctrl+Shift+R"; onTriggered: root.turn(270) }
+        MenuEntry { objectName: "needTurn180"; text: "Turn page upside down"; keys: "Ctrl+U"; onTriggered: root.turn(180) }
+        MenuLine {}
+        MenuEntry {
+            objectName: "reviewMoreEarlier"
+            text: "Chapter starts a page earlier"
+            keys: "Left"
+            enabled: !root.ed.wholeFile && root.ed.firstPage > 1
+            onTriggered: root.ed.moveStart(-1)
+        }
+        MenuEntry {
+            objectName: "reviewMoreLater"
+            text: "Chapter starts a page later"
+            keys: "Right"
+            enabled: !root.ed.wholeFile
+            onTriggered: root.ed.moveStart(1)
+        }
+        MenuEntry {
+            objectName: "reviewNextQuestion"
+            text: "Next question"
+            keys: "F8"
+            visible: root.ed.elsewhere > 0 || root.ed.questionCount > 1
+            height: visible ? implicitHeight : 0
+            onTriggered: root.ed.nextQuestion()
+        }
+        MenuLine { visible: root.ed.canPart }
+        MenuEntry {
+            objectName: "partsKeepGuess"
+            text: "Keep this guess"
+            keys: "Enter"
+            visible: root.ed.canPart && root.ed.selectedIsGuess
+            height: visible ? implicitHeight : 0
+            onTriggered: root.ed.keep()
+        }
+        MenuEntry {
+            objectName: "partsRemoveLine"
+            text: "Remove this line"
+            keys: "Del"
+            visible: root.ed.canPart && root.ed.selectedKey >= 0
+            height: visible ? implicitHeight : 0
+            onTriggered: root.ed.remove()
+        }
+        MenuEntry {
+            objectName: "partsKeepAll"
+            text: "Keep all guesses"
+            visible: root.ed.canPart && root.ed.guessCount > 0
+            height: visible ? implicitHeight : 0
+            onTriggered: root.ed.keepAll()
+        }
+        MenuEntry {
+            objectName: "partsNoParts"
+            text: "No parts in this chapter"
+            visible: root.ed.canPart && root.ed.lineCount > 0
+            height: visible ? implicitHeight : 0
+            onTriggered: root.ed.noParts(false)
+        }
+        MenuEntry {
+            objectName: "partNamesEdit"
+            text: "Names and file names\u2026"
+            visible: root.ed.canPart
+            height: visible ? implicitHeight : 0
+            onTriggered: namesPopup.open()
+        }
+        MenuLine {}
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
+    }
     // ---- right-click menus (2.5 B2) ------------------------------------------------
     AppMenu {
         id: pageMenu

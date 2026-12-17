@@ -93,3 +93,23 @@ def _fits_after_turn(bbox, w: int, h: int, angle: float) -> bool:
     mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
     moved = pts @ mat[:, :2].T + mat[:, 2]
     return bool((moved[:, 0] >= 0).all() and (moved[:, 0] <= w).all() and (moved[:, 1] >= 0).all() and (moved[:, 1] <= h).all())
+
+
+def turn_by(img: np.ndarray, degrees: float) -> np.ndarray:
+    """His hand straightening ("Straighten by hand"): the picture turned `degrees`
+    COUNTER-clockwise (positive = anticlockwise, as getRotationMatrix2D and skew_deg)
+    about its middle, on a canvas of the same size; the corners it uncovers are filled
+    with the paper's own colour (the median of its light pixels, as the cleaner fills).
+    Gray (H, W) or colour (H, W, 3); same shape and type back. 0 = the picture itself."""
+    if not degrees or img.size == 0:
+        return img
+    if img.dtype != np.uint8 or img.ndim not in (2, 3):
+        raise ValueError("turn_by needs a uint8 gray or colour image")
+    gray = M.to_gray(img) if img.ndim == 3 else img
+    paper = float(np.percentile(gray[::3, ::3], 90))
+    fill = _paper_colour(img, gray, paper)
+    bv = tuple(int(v) for v in np.atleast_1d(fill)) if img.ndim == 3 else int(fill)
+    h, w = gray.shape
+    mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), float(degrees), 1.0)
+    return cv2.warpAffine(np.ascontiguousarray(img), mat, (w, h), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=bv)

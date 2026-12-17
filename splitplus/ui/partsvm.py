@@ -342,18 +342,24 @@ class PartsEditor(QObject):
     def _turn(self, page: int) -> int:
         return int(self._b._turn_map().get(str(page), 0))
 
-    def _cleaned(self, page: int) -> bool:
-        """Is the page cleaned (straightened) in the export? Then its gaps are measured
-        on the cleaned picture: straightening moves the lines."""
+    def _cleaned(self, page: int):
+        """Is the page cleaned (straightened) in the export, or straightened by his hand? Then
+        its gaps are measured on that picture: straightening moves the lines. False, True
+        (cleaned), or (cleaned, his tilt in degrees) when he straightened it by hand."""
         e = self._b._entry()
-        return bool(e and e.has_plan and any(
+        clean = bool(e and e.has_plan and any(
             f.kind == FixKind.CLEAN and f.applied and f.page == page for f in e.plan.fixes))
+        ed = getattr(e.plan, "page_edits", None) if e and e.has_plan else None
+        tilt = float(ed.tilt.get(page, 0.0) or 0.0) if ed is not None else 0.0
+        return (clean, tilt) if tilt else clean
 
-    def _page_gaps(self, doc, page: int, turn: int, clean: bool) -> cutline.Gaps:
-        if not clean:
+    def _page_gaps(self, doc, page: int, turn: int, clean) -> cutline.Gaps:
+        clean, tilt = clean if isinstance(clean, tuple) else (bool(clean), 0.0)
+        if not clean and not tilt:
             return cutline.page_gaps(doc[page - 1], turn)
+        from splitplus.export.pages import picture_step
         from splitplus.ui.models import rgb_cleaner
-        return cutline.page_gaps(doc[page - 1], turn, clean=rgb_cleaner)
+        return cutline.page_gaps(doc[page - 1], turn, clean=picture_step(tilt, rgb_cleaner if clean else None))
 
     def _pdf(self) -> str:
         e = self._b._entry()

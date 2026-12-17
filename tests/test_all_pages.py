@@ -110,7 +110,7 @@ def test_marks_show_pages_worth_a_glance(make_backend, tmp_path):  # noqa: F811
     b._refresh_plan()
     marks = {r["page"]: (r["mark"], r["markText"]) for r in b.allPages.rows if r["mark"]}
     assert marks == {2: ("maybe", "Sideways? Turn right"), 3: ("maybe", "Upside down?"), 6: ("wide", "Wide page"),
-                     7: ("doubt", "Turn right? Needs you"), 8: ("auto", "Turned 90° for you"),
+                     7: ("doubt", "Turn right? Question"), 8: ("auto", "Turned 90° for you"),
                      9: ("mine", "Turned 180° by you"), 10: ("maybe", "Sideways?")}
     assert b.markedCount == 4          # a wide page is right as it is: not picked (review, 9 Dec)
     b.pickMarkedPages()
@@ -132,7 +132,7 @@ def test_grid_place_keys_and_ribbon_turn_the_picked_pages(qapp, make_backend, tm
     win = engine.rootObjects()[0]
     try:
         _sure_book(b, tmp_path / "a.pdf")
-        QTest.keyClick(win, Qt.Key.Key_7, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(win, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)   # All pages (2.10: Ctrl+2)
         QTest.qWait(200)
         assert win.property("view") == 6
         grid = win.findChild(QObject, "pageGrid")

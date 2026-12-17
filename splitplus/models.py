@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
+from .pageedits import PageEdits
+
 
 class BookMode(str, Enum):
     TEXTBOOK = "textbook"          # chapters
@@ -151,6 +153,8 @@ class BookPlan:
     suggestions: list[Suggestion] = field(default_factory=list)   # possible starts he decides on
     listed: list[ListedChapter] = field(default_factory=list)     # the book's contents page, chapter by chapter
     mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
+    # his moves, replaced and inserted pages (2.10): applied only when files are written
+    page_edits: PageEdits = field(default_factory=PageEdits)
 
     def needs_you(self) -> list[Section]:
         return [s for s in self.sections if s.included and s.certainty == Certainty.CHECK]
@@ -230,6 +234,7 @@ class BookPlan:
             notes=list(d.get("notes", [])),
             cancelled=bool(d.get("cancelled", False)),
             suggestions=[Suggestion(**x) for x in d.get("suggestions", [])],
+            page_edits=PageEdits.from_dict(d.get("page_edits"), int(d["page_count"])),
         )
 
 

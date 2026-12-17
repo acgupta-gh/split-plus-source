@@ -322,12 +322,36 @@ _KEY = re.compile(r"(?:^|\s)[0-9lIOSsote]{1,3}\s?[.,)]\s{0,2}[(\[]\s?[a-d]\s?[)\
 KEY_LEAST = 5       # this many "4. (a)" on one page below a heading: answers, not questions
 
 
+BOOK_PART_WHY = "the book's own part heading"
+# "PART A: ACCOUNTING THEORY", "Part II - Practical Problems": a back section's own parts
+_BOOK_PART = re.compile(r"^\W{0,3}PART\s*[-–—]?\s*([A-F]|I{1,3}|IV|V|VI)\s*[:.\-–—)]?\s+([A-Za-z].{2,70})$",
+                        re.I)
+
+
+def book_part(ln: Line) -> tuple[str, str] | None:
+    """(letter, title) of a "PART A: ..." heading set large or centred, else None."""
+    m = _BOOK_PART.match((ln.text or "").strip())
+    if not m or not (ln.big or ln.centred) or not ln.featured or ln.y0 < HEADER_ZONE:
+        return None
+    if not m[1][0].isupper() or sum(c.isalpha() for c in m[2]) < 4:
+        return None
+    return m[1].upper(), m[2].strip(" .:-–—")
+
+
+def is_book_part(x: SubSection) -> bool:
+    return x.why.startswith(BOOK_PART_WHY)
+
+
 def inside_part(before: list[SubSection], h: SubSection) -> bool:
     """Is this heading inside the part before it, not a part of its own?
 
     Rules across the parts of one chapter (also used when a turned page is read again)."""
     if not before:
         return False
+    if any(is_book_part(x) for x in before):
+        # a section split into the book's own parts (Part A, Part B): every other
+        # heading (MCQs, Assertion-Reason... over and over) is inside one of them
+        return not is_book_part(h) or any(is_book_part(x) and x.short == h.short for x in before)
     prev = before[-1]
     if prev.title == h.title:
         return True         # the same heading again (running head, "contd.")
@@ -394,6 +418,11 @@ def _answer_key_below(pl: PageLines, ln: Line) -> bool:
 def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
     topics = _topics(s, pages)
     hits, inside = _headings_of(s, pages, topics)
+    if s.number or not _book_parts_in_order(hits):
+        # only a back section (no chapter number: "Past Examination Questions") is divided
+        # into the book's own parts, and only into Part A, B... or I, II... in order; a
+        # chapter's "Part I: Balance Sheet" is a topic, and one "Part A" alone is nothing
+        hits, inside = _headings_of(s, pages, topics, book_parts=False)
     if not hits and len(inside) >= 3:
         # every one of three or more different parts would go: the numbered topics after
         # them are the chapter's closing pages (a glossary), not its theory going on
@@ -401,10 +430,25 @@ def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
     return _with_lead(s, hits)
 
 
-def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int, float, int]]
-                 ) -> tuple[list[SubSection], set[str]]:
+_PART_ORDER = ("ABCDEF", ("I", "II", "III", "IV", "V", "VI"))
+
+
+def _book_parts_in_order(hits: list[SubSection]) -> bool:
+    """True when there are no book parts, or two or more that run A, B, C... (or I, II...)."""
+    got = [x.short.removeprefix("Part ") for x in hits if is_book_part(x)]
+    if not got:
+        return True
+    return len(got) >= 2 and any(list(seq[:len(got)]) == got for seq in _PART_ORDER)
+
+
+def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int, float, int]],
+                 book_parts: bool = True) -> tuple[list[SubSection], set[str]]:
     """The chapter's part headings, and the names of those held back because its
-    numbered topics go on after them (two or more: one alone is a closing page)."""
+    numbered topics go on after them (two or more: one alone is a closing page).
+
+    A section the book itself divides into parts ("PART A: ACCOUNTING THEORY", "PART B:
+    PRACTICAL PROBLEMS" in a back section of past questions) gets those as its parts;
+    the headings inside them are not parts of their own (17 Dec 2026)."""
     hits: list[SubSection] = []
     inside: set[str] = set()
     for p in range(s.start_page, s.end_page + 1):
@@ -420,6 +464,17 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
             if p == s.end_page and ln.y0 >= s.end_y - 1e-6:
                 continue
             if pl.method == "text" and not ln.featured:
+                continue
+            bp = book_part(ln) if book_parts else None
+            if bp is not None:
+                letter, name = bp
+                y = _cut_above(pl, ln) if [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004] else 0.0
+                named = hd.match_heading(name)
+                new = SubSection(p, y, named.heading.kind if named else SubKind.THEORY,
+                                 f"Part {letter}: {name.title()}", Certainty.SURE,
+                                 f"{BOOK_PART_WHY} '{ln.text.strip()}' on page {p}", f"Part {letter}")
+                if not inside_part(hits, new):
+                    hits.append(new)
                 continue
             m = hd.match_heading(ln.text)
             if m is None:

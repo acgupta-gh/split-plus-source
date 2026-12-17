@@ -27,6 +27,7 @@ from .. import appinfo
 from ..fingerprint import fingerprint
 from ..log import get_logger
 from ..models import BookPlan, FixKind, Section, SectionKind, SubSection
+from ..pageedits import PageEdits, open_source
 from . import compress, index, naming, pages, safewrite, textlayer
 from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
                       MidPage, PaperLayout, Preset)
@@ -66,8 +67,16 @@ class ExportedFile:
     book_part: str = ""           # the book's Part it belongs to ("Part B: ..."); "" when the book has none
     number: int | None = None     # the number used in the file name ("Ch-05" -> 5)
     number_text: str = ""         # the section's number as the plan had it ("5", "V"); "" when unnumbered
+    moved_pages: list[int] = field(default_factory=list)       # his moves (2.10): book pages not in book order
+    replaced_pages: list[list] = field(default_factory=list)   # [book page, "file, page"]: from his rescan
+    inserted_pages: list[list] = field(default_factory=list)   # [after book page, "file, page"]
+    straightened_pages: list[list] = field(default_factory=list)  # [book page, degrees]: his hand tilt
 
     def to_dict(self) -> dict[str, Any]:
+        # only when there are any: a book with none of his page fixes keeps the manifest it had
+        extra = {k: v for k, v in (("moved_pages", self.moved_pages), ("replaced_pages", self.replaced_pages),
+                                   ("inserted_pages", self.inserted_pages),
+                                   ("straightened_pages", self.straightened_pages)) if v}
         return {
             "name": self.name, "kind": self.kind, "title": self.title, "part": self.part,
             "book_part": self.book_part, "number": self.number, "number_text": self.number_text,
@@ -76,6 +85,7 @@ class ExportedFile:
             "rotated_pages": self.rotated_pages, "cleaned_pages": self.cleaned_pages,
             "dropped_pages": self.dropped_pages, "cut_pages": self.cut_pages,
             "bookmarks": self.bookmarks, "searchable_pages": self.searchable_pages,
+            **extra,
         }
 
 
@@ -130,12 +140,28 @@ class _Job:
     part: str = ""                # the book Part's title, "" when none
     number: int | None = None     # recorded in the manifest (chapter folders read it)
     number_text: str = ""
+    edits: PageEdits | None = None   # his moved pages (2.10): whole pages of one part, put in his order
+    rows: list | None = None         # a part file's pages when his move crosses a part line (2.10 review #5)
 
     @property
     def sections(self) -> list[Section]:
         return [g.section for g in self.segments]
 
     def pages(self) -> list[tuple[int, float, float, int]]:
+        """(page, y0, y1, segment index) for every page this file holds, in order: the
+        book's order, with his moves applied (`_check_page_edits` made sure each move's
+        pages are whole pages of one part of one file, or the export was refused)."""
+        out = self._book_pages()
+        if self.edits is None or not self.edits.orders:
+            return out
+        whole = [i for i, (p, a, b, _s) in enumerate(out) if a <= 1e-4 and b >= 1 - 1e-4]
+        seq = self.edits.arrange([out[i][0] for i in whole])
+        by_page = {out[i][0]: out[i] for i in whole}
+        for i, p in zip(whole, seq):
+            out[i] = by_page[p]
+        return out
+
+    def _book_pages(self) -> list[tuple[int, float, float, int]]:
         """(page, y0, y1, segment index) for every source page, in order.
 
         Without cutting (mid_page "overlap"), a page that ends one part and
@@ -143,6 +169,8 @@ class _Job:
         file; it is kept once, under the later part, so that part's bookmark
         still lands on the page where it begins (review LOW, 6 Dec 2026).
         """
+        if self.rows is not None:
+            return list(self.rows)
         out: list[tuple[int, float, float, int]] = []
         for si, g in enumerate(self.segments):
             for p in range(g.p0, g.p1 + 1):
@@ -179,6 +207,9 @@ def _fix_map(plan: BookPlan) -> dict[int, pages.PageFixes]:
             fx.drop = True
         elif f.kind == FixKind.CLEAN:
             fx.clean = True
+    for p, a in plan.page_edits.tilt.items():     # his hand straightening (2.10)
+        if a and 1 <= p <= plan.page_count:
+            out.setdefault(p, pages.PageFixes()).tilt = float(a)
     return out
 
 
@@ -496,7 +527,11 @@ def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> l
                 if nxt is None or (nxt.start_page, nxt.start_y) > first:
                     toc.append([level, sub.title, idx[0] + 1])
                 continue
-            hit = next((j for j in idx if items[j].page >= sub.start_page), None)
+            # where its own first page is in the file (his moves may put a later page before
+            # it: 2.10 review #9); else the first page after it, as before
+            hit = next((j for j in idx if items[j].page == sub.start_page and not items[j].inserted), None)
+            if hit is None:
+                hit = next((j for j in idx if items[j].page >= sub.start_page), None)
             if hit is None:
                 continue
             it, pg = items[hit], doc[hit]
@@ -522,16 +557,17 @@ class _OcrPool:
         self.seconds = 0.0
         self.ex = ThreadPoolExecutor(max_workers=max(1, min(threads, os.cpu_count() or 4)),
                                      thread_name_prefix="export-ocr")
-        self.futures = {p: self.ex.submit(self._work, p, rot) for p, rot in sorted(todo.items())}
+        self.futures = {p: self.ex.submit(self._work, p, *((rt, 0.0) if isinstance(rt, int) else rt))
+                        for p, rt in sorted(todo.items())}
 
-    def _work(self, p: int, rot: int) -> list[textlayer.Word]:
+    def _work(self, p: int, rot: int, tilt: float = 0.0) -> list[textlayer.Word]:
         d = getattr(self._local, "doc", None)
         if d is None:
             d = self._local.doc = pymupdf.open(self._source)
             with self._lock:
                 self._docs.append(d)
         t0 = time.perf_counter()
-        out = textlayer.ocr_words(d[p - 1], rot)
+        out = textlayer.ocr_words(d[p - 1], rot, tilt=tilt)
         with self._lock:
             self.seconds += time.perf_counter() - t0
         return out
@@ -584,6 +620,7 @@ class _Run:
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
         self.removed: list[Path] = []      # old files a Replace took away (not written again)
+        self.sources: dict[str, Any] = {}  # his rescan files (2.10), opened once, read only
 
     def protect(self) -> tuple[Path, ...]:
         return (self.source, *self.written)
@@ -643,14 +680,42 @@ class _Run:
         if self.progress and k % 10 == 0:
             self.progress(min(0.99, self.done / self.total), f"{title}: checking page {k + 1} of {n}")
 
+    def _foreign(self, src, p: int, si: int, drop: bool, dropped: list[int],
+                 inserted: bool = False, turn: int = 0) -> pages.PageItem | None:
+        """A page of his rescan file, standing for book page p (or following it)."""
+        if drop:
+            dropped.append(p)
+            return None
+        doc = self.sources[src.path]
+        # his hand straightening of the page is of the picture that stands for it: the rescan
+        # (an inserted page is a page of its own: the tilt of the page it follows is not its)
+        tilt = 0.0 if inserted else float(self.plan.page_edits.tilt.get(p, 0.0) or 0.0)
+        # his turn of the rescan in All pages is a turn of the page (review #1): the page's old
+        # turns were taken off when he replaced it, so what is left there is his turn of the rescan
+        it = pages.prepare(doc, src.page, pages.PageFixes(rotate=(src.rotate + turn) % 360, tilt=tilt),
+                           self.spec, None, self.cap > 0)
+        it.turned = (src.rotate + turn) % 360
+        it.doc, it.doc_page, it.page, it.seg, it.inserted = doc, src.page, p, si, inserted
+        it.source_name = src.name
+        return it
+
     def write_job(self, job: _Job) -> None:
         self.current = job.stem + ".pdf"
         items: list[pages.PageItem] = []
         dropped: list[int] = []
+        ed = self.plan.page_edits
         for p, y0, y1, si in job.pages():
             self._check_cancel()
             fx = self.fixes.get(p) or pages.PageFixes()
-            if fx.drop:
+            if y0 <= 1e-4:                # a chapter's own missing first page goes before its page
+                for extra in ed.before.get(p, ()):
+                    items.append(self._foreign(extra, p, si, False, dropped, inserted=True))
+            src = ed.replaced.get(p)
+            if src is not None:
+                # his rescan stands in for the page: its own turn, and the book page's
+                # leave-out (his turns and the page checks' fixes were of the old picture)
+                items.append(self._foreign(src, p, si, fx.drop, dropped, turn=int(fx.rotate or 0)))
+            elif fx.drop:
                 dropped.append(p)
             else:
                 it = pages.prepare(self.src, p, fx, self.spec, self.cleaner, self.cap > 0, y0, y1)
@@ -658,8 +723,12 @@ class _Run:
                 if self.ocr is not None:
                     it.words = self.ocr.words(p, self._check_cancel)
                 items.append(it)
+            if y1 >= 1 - 1e-4:            # a missing page goes after the page it follows, in that file
+                for extra in ed.inserted.get(p, ()):
+                    items.append(self._foreign(extra, p, si, False, dropped, inserted=True))
             self.done += 1
             self._tick(f"{job.stem}: page {p}")
+        items = [it for it in items if it is not None]
         if not items:
             self.warnings.append(f"'{job.title}' has no pages left after leaving out blank pages; not written")
             return
@@ -693,8 +762,9 @@ class _Run:
             final = safewrite.finalize(tmp, job.folder / self.current, self.o.overwrite, self.protect())
             self.temps.discard(tmp)
             self.written.append(final)
-            src_pages = [it.page for it in group]
-            lo, hi = src_pages[0], src_pages[-1]
+            src_pages = [it.page for it in group if not it.inserted] or [group[0].page]
+            lo, hi = min(src_pages), max(src_pages)
+            book_order = sorted(src_pages)
             f = ExportedFile(
                 path=final,
                 name=final.relative_to(self.book_dir).as_posix(),
@@ -705,7 +775,9 @@ class _Run:
                 page_count=len(group),
                 size_bytes=size,
                 sha256=sha,
-                rotated_pages=[it.page for it in group if self.fixes.get(it.page) and self.fixes[it.page].rotate],
+                rotated_pages=[it.page for it in group if (it.doc is None and self.fixes.get(it.page)
+                                                           and self.fixes[it.page].rotate)
+                               or (it.doc is not None and not it.inserted and getattr(it, "turned", 0))],
                 cleaned_pages=[it.page for it in group if it.cleaned],
                 dropped_pages=[p for p in dropped if lo <= p <= hi] if many else dropped,
                 cut_pages=[[it.page, round(it.y0, 4), round(it.y1, 4)] for it in group if it.cut],
@@ -714,6 +786,10 @@ class _Run:
                 book_part=job.part,
                 number=job.number,
                 number_text=job.number_text,
+                moved_pages=[p for p, q in zip(src_pages, book_order) if p != q],
+                replaced_pages=[[it.page, it.source_name] for it in group if it.doc is not None and not it.inserted],
+                inserted_pages=[[it.page, it.source_name] for it in group if it.inserted],
+                straightened_pages=[[it.page, round(it.tilt, 2)] for it in group if it.tilt],
             )
             self.files.append(f)
             log.info("file written", extra={"file": f.name, "pages": f.page_count,
@@ -722,6 +798,12 @@ class _Run:
     def cleanup(self) -> None:
         if self.ocr is not None:
             self.ocr.close()
+        for d in self.sources.values():
+            try:
+                d.close()
+            except Exception:  # noqa: BLE001  read only: nothing to lose
+                pass
+        self.sources.clear()
         for t in list(self.temps):
             safewrite.remove_quietly(t)
             self.temps.discard(t)
@@ -754,6 +836,114 @@ def _write_index(run: _Run, book: str, o: ExportOptions) -> None:
         run.index_paths.append(path)
 
 
+def _pp(pages: Any) -> str:
+    ps = sorted(pages)
+    return f"page {ps[0]}" if len(ps) == 1 else f"pages {', '.join(map(str, ps))}"
+
+
+def _parts_follow_moves(jobs: list[_Job], ed: PageEdits) -> set[tuple]:
+    """A move inside one chapter that crosses a part line (2.10 review #5: the misplaced page
+    often carries the next part's heading). Saved as part files, each part begins where its
+    own first page lands in his order: pages before it go to the part before. The parts'
+    files are made from the chapter's pages put in his order and cut at those places. A move
+    that crosses the chapter, or puts a part's first page before the part above's, is left
+    alone (the check refuses it, with the reason). Returns the moves it placed."""
+    done: set[tuple] = set()
+    groups: list[list[_Job]] = []
+    for job in jobs:
+        sec = job.segments[0].section if job.kind == "subsection" and len(job.segments) == 1 else None
+        if sec is not None and groups and groups[-1][0].segments[0].section is sec:
+            groups[-1].append(job)
+        elif sec is not None:
+            groups.append([job])
+    for group in groups:
+        if len(group) < 2:
+            continue
+        own = [j._book_pages() for j in group]
+        where = {r[0]: k for k, rows in enumerate(own) for r in rows}
+        # every move inside this chapter's parts: one that crosses a part line, or that puts a
+        # page before the page its part begins on (that page then belongs to the part above)
+        crossing = [o for o in ed.orders if all(p in where for p in o)]
+        if not crossing:
+            continue
+        rows = [(p, a, b, k) for k, rr in enumerate(own) for (p, a, b, _s) in rr]
+        whole = [i for i, (p, a, b, _k) in enumerate(rows) if a <= 1e-4 and b >= 1 - 1e-4]
+        moved = set().union(*crossing)
+        if any(i not in whole for i, r in enumerate(rows) if r[0] in moved):
+            continue                     # a cut page in the move: refused by the check
+        seq = ed.arrange([rows[i][0] for i in whole])
+        by_page = {rows[i][0]: rows[i] for i in whole}
+        for i, p in zip(whole, seq):
+            rows[i] = by_page[p]
+        starts = [0]
+        for rr in own[1:]:
+            first = rr[0]
+            starts.append(next(i for i, r in enumerate(rows) if (r[0], r[1], r[2]) == first[:3]))
+        if any(b <= a for a, b in zip(starts, starts[1:])):
+            continue                     # a part's first page went before the part above's
+        for k, job in enumerate(group):
+            end = starts[k + 1] if k + 1 < len(starts) else len(rows)
+            job.rows = [(p, a, b, 0) for (p, a, b, _k) in rows[starts[k]:end]]
+        done.update(tuple(o) for o in crossing)
+    return done
+
+
+def _check_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> dict[str, Any]:
+    """His moved, replaced and inserted pages (2.10), checked before anything is written;
+    returns his rescan files, opened read only. A move acts inside one file: every file
+    that holds any of its pages must hold all of them, as whole pages of one part (a
+    chapter start or part line moved in between since makes it refused, with the reason)."""
+    ed = plan.page_edits
+    if ed.empty:
+        return {}
+    if o.whole_file:
+        raise _Refused("Moved, replaced or inserted pages cannot be used when a chapter file is split; "
+                       "make those fixes when splitting the book.")
+    for job in jobs:
+        job.edits = ed
+    placed = _parts_follow_moves(jobs, ed)
+    for job in jobs:
+        rows = job._book_pages()
+        for order in ed.orders:
+            if tuple(order) in placed and job.rows is not None:
+                continue                 # put in its parts' files by _parts_follow_moves
+            held = [r for r in rows if r[0] in order]
+            if not held:
+                continue
+            whole = [r for r in held if r[1] <= 1e-4 and r[2] >= 1 - 1e-4]
+            if len(held) != len(order) or len(whole) != len(held) or len({r[3] for r in held}) > 1:
+                raise _Refused(f"Your move of {_pp(order)} no longer fits: those pages are not all whole "
+                               f"pages of one {'part' if job.kind == 'subsection' else 'chapter'} in "
+                               f"'{job.title}' now. Undo the move, or put the start or part line back. "
+                               "Nothing was written.")
+        for p in ed.replaced:
+            if any(r[0] == p and (r[1] > 1e-4 or r[2] < 1 - 1e-4) for r in rows):
+                raise _Refused(f"Page {p} is replaced by your rescan, but a chapter or part line cuts it "
+                               "part-way down. Take the rescan off, or move the line to the page's top. "
+                               "Nothing was written.")
+    sources: dict[str, Any] = {}
+    wanted = [(p, s) for p, s in ed.replaced.items()] + ed.added()
+    try:
+        for p, s in wanted:
+            if s.path not in sources:
+                if not Path(s.path).is_file():
+                    raise _Refused(f"The rescan for page {p}, '{Path(s.path).name}', is not there any more "
+                                   f"({Path(s.path).parent}). Nothing was written.")
+                try:
+                    sources[s.path] = open_source(s.path)
+                except Exception as e:  # noqa: BLE001  any reason: say which file
+                    raise _Refused(f"The rescan for page {p}, '{Path(s.path).name}', could not be read ({e}). "
+                                   "Nothing was written.")
+            if not 1 <= s.page <= sources[s.path].page_count:
+                raise _Refused(f"The rescan for page {p} is page {s.page} of '{Path(s.path).name}', which has "
+                               f"{sources[s.path].page_count} page(s). Nothing was written.")
+    except _Refused:
+        for d in sources.values():
+            d.close()
+        raise
+    return sources
+
+
 def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pages.PageFixes],
                      cleaner: pages.Cleaner | None = None) -> None:
     """Every part line he drew must sit in a white gap of its page AS IT WILL BE EXPORTED
@@ -772,7 +962,7 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
             fx = fixes.get(p0)
             if fx is not None and fx.drop:
                 continue
-            clean = cleaner if (fx is not None and fx.clean) else None
+            clean = pages.picture_step(fx.tilt if fx else 0.0, cleaner if (fx is not None and fx.clean) else None)
             y, _why = cutline.snap(cutline.page_gaps(src[p0 - 1], fx.rotate if fx else 0, clean=clean),
                                    y0, reach=0.0)
             if y is None:
@@ -966,6 +1156,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             jobs = _plan_jobs(plan, o, book, book_dir)
             if not jobs:
                 raise _Refused("Nothing to export: no sections are ticked for export.")
+            sources = _check_page_edits(plan, jobs, o)
             if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)
             if o.overwrite and other_book_in(book_dir, fp):
@@ -998,12 +1189,16 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
 
         run = _Run(src, source, book_dir, plan, o, fixes, cleaner, progress, cancel, total_pages)
         run.book = book
+        run.sources = sources
         log.info("export started", extra={"book": source.name, "files": len(jobs),
                                           "pages": len(exported), "preset": Preset(o.preset).value})
         try:
             if o.searchable_text:
-                todo = {p: (fixes[p].rotate if p in fixes else 0) for p in exported
-                        if not (p in fixes and fixes[p].drop) and textlayer.needs_text(src[p - 1])}
+                # a page he straightened by hand goes out as a picture: it is read again, straightened,
+                # even when it had a text layer (else it would lose its hidden text)
+                todo = {p: ((fixes[p].rotate, fixes[p].tilt) if p in fixes else (0, 0.0)) for p in exported
+                        if not (p in fixes and fixes[p].drop)
+                        and ((p in fixes and fixes[p].tilt) or textlayer.needs_text(src[p - 1]))}
                 if todo:
                     run.ocr = _OcrPool(source, todo)
             book_dir.mkdir(parents=True, exist_ok=True)

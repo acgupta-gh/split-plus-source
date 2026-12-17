@@ -53,6 +53,8 @@ from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CH
 from splitplus.ui.workers import Bridge, Lane
 from splitplus.ui import needs as needwords
 from splitplus.ui import turnedparts
+from splitplus.ui import pagefix
+from splitplus.pageedits import PageEdits, tilt_value
 from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
 
 log = get_logger(__name__)
@@ -80,6 +82,14 @@ FIX_LABEL = {FixKind.ROTATE: "Turned page {p}", FixKind.DROP_BLANK: "Left out bl
              FixKind.CLEAN: "Cleaned page {p}"}
 BY_YOU = "Done by you."
 TURNED_BY_YOU = "Turned by you."
+STRAIGHTEN_MAX = 15.0      # "Straighten by hand": the dialog's slider runs -15..15 degrees
+
+
+def _is_tilt_doubt(d) -> bool:
+    """The page checks' "tilted too much to straighten safely" question (quality/decide.py)."""
+    return str(getattr(d, "why", "")).startswith("Page is tilted")
+
+
 LEFT_OUT_BY_YOU = "Left out by you."
 SUGGEST_LABEL = {FixKind.ROTATE: "Turn it", FixKind.DROP_BLANK: "Leave it out", FixKind.CLEAN: "Clean it"}
 NOT_NOW = "Not now: a job is running. Update when it has finished."
@@ -142,6 +152,26 @@ def whole_file_plan(pdf_path: str, fp: str, pages: int, info=None) -> BookPlan:
 
 _EPS = 1e-6
 TABLE_STEP = "the chapter table"   # the Undo step "Use these pages" makes
+
+
+class EditsStep(tuple):
+    """An Undo step for his page-order and rescan fixes (2.10): the page edits as they were,
+    plus (like a page-fix step) each page's old fixes and the questions the edit answered.
+    A tuple whose first two items are those turns and doubts, so the code that walks page
+    steps (`_page_steps`) reads it like any other page step."""
+
+    def __new__(cls, turns: list, doubts: list, old: PageEdits, added: tuple = ((), ())):
+        return super().__new__(cls, (turns, doubts, old, added))
+
+    @property
+    def old(self) -> PageEdits:
+        return self[2]
+
+    @property
+    def added(self) -> tuple:
+        """(fixes, doubts) the edit put back (taking a rescan off: the page checks' own
+        fixes and questions of the book page): Undo takes them away again."""
+        return self[3] if len(self) > 3 else ((), ())
 PAGES_WOULD_BE_LOST = ("Nothing before or after this section would take those pages, so they would be in no file. "
                     "To leave pages out, split them off and untick that part.")
 
@@ -189,6 +219,7 @@ class Backend(QObject):
     reanalyseAsked = Signal(int, str)        # ... analyse it again (drops them)? (the question)
     welcomeAsked = Signal()                  # first run (or Help > Welcome guide): show the welcome card
     replaceAsked = Signal(str)               # "Already split" -> Replace: these files are overwritten, sure?
+    straightenAsked = Signal(int, float, str)  # "Straighten by hand…": page, the angle to start at, a note
 
     def __init__(self, entries: list[BookEntry] | None = None, *, demo: bool = False,
                  analyzer: Analyzer | None = None, inspector: Callable | None = None, part_finder: Callable | None = None,
@@ -288,7 +319,7 @@ class Backend(QObject):
                                          "startY", "canNo", "canYes"], self) for k in needwords.GROUPS}
         self._need_words: dict[str, dict[str, Any]] = {}
         self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
-        self._rescan = DictListModel(["page", "printed", "why", "where"], self)
+        self._rescan = DictListModel(["row", "page", "printed", "why", "where", "kind", "fixText", "done"], self)
         # "All pages" (2.4): one row per page of the book, for the grid where he turns pages
         self._grid = DictListModel(["page", "turn", "leftOut", "mark", "markText", "picked", "start"], self)
         self._picked: set[int] = set()   # pages picked in the grid (click / Shift / Ctrl)
@@ -486,10 +517,12 @@ class Backend(QObject):
     def _rescan_rows(e: BookEntry) -> list[dict[str, Any]]:
         """Pages to scan again, from the page checks' report: PDF page, printed number, problem."""
         rows = []
-        for it in getattr(e.report, "rescan", None) or []:
+        for i, it in enumerate(getattr(e.report, "rescan", None) or []):
             where = e.join.label(int(it.page)) if e.join is not None else ""   # "Part 2, page 14"
-            rows.append({"page": int(it.page), "printed": str(it.printed or ""), "why": str(it.problem),
-                         "where": where})
+            action, done = pagefix.row_state(e.plan, it) if e.has_plan else ("", "")
+            rows.append({"row": i, "page": int(it.page), "printed": str(it.printed or ""), "why": str(it.problem),
+                         "where": where, "kind": str(getattr(it, "kind", "scan") or "scan"),
+                         "fixText": action, "done": done})
         return rows
 
     def _refresh_plan(self) -> None:
@@ -622,9 +655,9 @@ class Backend(QObject):
             why = d.why.lower()
             if turn or "sideways" in why or "way up" in why:
                 deg = d.suggested.rotate_degrees % 360 if turn else 0
-                text = {90: "Turn right? Needs you", 270: "Turn left? Needs you",
-                        180: "Upside down? Needs you"}.get(deg) or \
-                    ("Sideways? Needs you" if "sideways" in why else "Which way up? Needs you")
+                text = {90: "Turn right? Question", 270: "Turn left? Question",
+                        180: "Upside down? Question"}.get(deg) or \
+                    ("Sideways? Question" if "sideways" in why else "Which way up? Question")
                 out[d.page] = ("doubt", text)
         return out
 
@@ -636,7 +669,7 @@ class Backend(QObject):
         plan = e.plan
         turns = self._turn_map()
         left = {f.page for f in plan.fixes if f.kind == FixKind.DROP_BLANK and f.applied}
-        marks = self._page_marks(e)
+        marks = {**self._page_marks(e), **pagefix.marks(plan)}
         starts: dict[int, str] = {}
         for s in plan.sections:
             starts.setdefault(s.start_page, s.title or (f"Chapter {s.number}" if s.number else s.kind.value.replace("_", " ").capitalize()))
@@ -765,6 +798,11 @@ class Backend(QObject):
     pageTurns = _p(lambda s: s._turn_map(), "QVariantMap")
     # pages the export cleans (straightens): {"<page>": true}; the parts editor shows them cleaned
     pageCleans = _p(lambda s: s._clean_map(), "QVariantMap")
+    # pages shown from his rescan (2.10): {"<page>": "<file name>"}; the picture's address
+    # changes with it, so Qt does not show the old page from its cache
+    pageSources = _p(lambda s: s._source_map(), "QVariantMap")
+    # pages he straightened by hand (2.10): {"<page>": degrees anticlockwise}; the pictures show them so
+    pageTilts = _p(lambda s: s._tilt_map(), "QVariantMap")
     bookState = _p(lambda s: s._entry().state.value if s._entry() else "", str)
     bookMessage = _p(lambda s: s._book_message(), str)
     progress = _p(lambda s: s._entry().progress if s._entry() else 0.0, float)
@@ -1834,6 +1872,13 @@ class Backend(QObject):
                 plan.fixes = [f for f in plan.fixes if not (f.page == p and f.kind == FixKind.ROTATE)]
                 plan.fixes.append(PageFix(p, FixKind.ROTATE, deg, TURNED_BY_YOU, True))
                 e.learned_turns[p] = deg
+            got = getattr(e.learned, "page_edits", None)
+            if got is not None and not got.empty:       # his page order and rescans (2.10)
+                plan.page_edits = got.copy()
+                for p in plan.page_edits.replaced:      # a rescanned page has no fixes of the old picture
+                    plan.fixes = [f for f in plan.fixes if not (
+                        f.page == p and f.reason not in (TURNED_BY_YOU, LEFT_OUT_BY_YOU)
+                        and f.kind in (FixKind.ROTATE, FixKind.CLEAN, FixKind.DROP_BLANK))]
         e.learned_seen = self._entry() is e
         e.suggestions_taken, e.suggestions_dismissed = [], []
         e.state, e.progress, e.stage = BookState.READY, 1.0, ""
@@ -1986,7 +2031,7 @@ class Backend(QObject):
         for m in moves:
             if m.lost:
                 out.append(f"Page {m.page} was turned: '{m.title}' was found part-way down it before "
-                           "and is not found on it now, so it starts with the page. Check it in Needs you.")
+                           "and is not found on it now, so it starts with the page. Check it in Questions.")
             else:
                 out.append(f"Page {m.page} was turned, so where '{m.title}' begins on it was measured "
                            f"again (now {round(m.new * 100)}% down the page).")
@@ -2055,13 +2100,20 @@ class Backend(QObject):
             # Both go into the Undo step of his turn, so Ctrl+Z returns to what the app chose
             # (its turn, its question), not to a page with no turn at all.
             have = {(f.page, f.kind) for f in e.plan.fixes}
+            # a page he replaced with a rescan (2.10): the checks measured the OLD picture, so
+            # their turn or cleaning of it, and their questions about it, are not for his rescan
+            rescanned = set(e.plan.page_edits.replaced)
             for f in report.fixes:
+                if f.page in rescanned and f.kind in (FixKind.ROTATE, FixKind.CLEAN, FixKind.DROP_BLANK):
+                    continue
                 if (f.page, f.kind) not in have:
                     e.plan.fixes.append(f)
                 elif f.kind == FixKind.ROTATE:
                     self._app_turn_under_his(e, f)
-            his = {f.page for f in e.plan.fixes if f.reason in (TURNED_BY_YOU, LEFT_OUT_BY_YOU)}
-            e.page_doubts = [d for d in report.needs_you if d.page not in his]
+            his = {f.page for f in e.plan.fixes if f.reason in (TURNED_BY_YOU, LEFT_OUT_BY_YOU)} | rescanned
+            tilted = set(e.plan.page_edits.tilt)        # straightened by hand: its tilt question is answered
+            e.page_doubts = [d for d in report.needs_you if d.page not in his
+                             and not (d.page in tilted and _is_tilt_doubt(d))]
             for d in report.needs_you:
                 if d.page in his:
                     self._answered_by_his_turn(e, d)
@@ -2177,7 +2229,17 @@ class Backend(QObject):
         e.edits += 1
         if what == TABLE_STEP:             # his table's word stands only while a table step does (B8)
             e.table_used = any(st[3] == TABLE_STEP for st in stack)
-        if pages is not None:             # page turns: only those pages go back
+        if isinstance(pages, EditsStep):  # his moves / rescans (2.10), and the fixes they cleared
+            e.plan.page_edits = pages.old
+            back_fixes, back_doubts = pages.added
+            gone = {id(f) for f in back_fixes}
+            e.plan.fixes = [f for f in e.plan.fixes if id(f) not in gone]
+            gone = {id(d) for d in back_doubts}
+            e.page_doubts = [d for d in e.page_doubts if id(d) not in gone]
+            for p, old, kind in pages[0]:  # each removed fix back as it was (a page may have had two turns)
+                e.plan.fixes.append(PageFix(p, kind, old[0], old[2], old[1]))
+            self._undo_pages(e, [], pages[1])
+        elif pages is not None:           # page turns: only those pages go back
             self._undo_pages(e, *pages)
         if secs is not None:              # (a turn that moved part lines puts them back too)
             e.plan.sections = secs
@@ -2432,6 +2494,11 @@ class Backend(QObject):
         self._remember_all("going back to the plan as Split+ found it",
                            [(f.page, (f.rotate_degrees, f.applied, f.reason), FixKind.ROTATE) for f in gone], [])
         e.plan.sections, e.plan.suggestions = copy.deepcopy(secs), list(sugg)
+        got = getattr(e.learned, "page_edits", None)
+        if got is not None and not got.empty:   # his page order and rescans it put back go too (2.10)
+            st = self._undo[e.uid][-1]
+            self._undo[e.uid][-1] = (*st[:4], EditsStep(list(st[4][0]), [], e.plan.page_edits.copy()))
+            e.plan.page_edits = e.plan.page_edits.without(got)   # his edits since then stay (review #10)
         for p, deg in learned.items():   # the turns it put back go too
             e.plan.fixes = [f for f in e.plan.fixes if not (
                 f.page == p and f.kind == FixKind.ROTATE and f.reason == TURNED_BY_YOU and f.rotate_degrees == deg)]
@@ -2700,6 +2767,342 @@ class Backend(QObject):
     def keepPage(self) -> None:
         self._leave_pages([self._page] if self._page else [], False)
 
+    # ---- his page order and rescans (2.10): applied when files are written -------------
+    def _source_map(self) -> dict[str, str]:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return {}
+        return {str(p): src.name for p, src in e.plan.page_edits.replaced.items()}
+
+    def _tilt_map(self) -> dict[str, float]:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return {}
+        return {str(p): float(a) for p, a in e.plan.page_edits.tilt.items() if a}
+
+    def _edits_ok(self) -> BookEntry | None:
+        e = self._entry()
+        if not e or not e.has_plan:
+            return None
+        if e.uid == self._export_uid:
+            self.message.emit("This book is being exported; its pages can be changed when that ends.")
+            return None
+        if e.whole_file:
+            self.message.emit("Pages are put in order or replaced when the book is split, not in a chapter file.")
+            return None
+        return e
+
+    def _edit_pages(self, e: BookEntry, what: str, change, said: str, clear: list[int] = (),
+                    answers: list[int] = (), restore: tuple = ((), ())) -> None:
+        """Make one change to his page edits as ONE Undo step. `clear`: pages whose fixes (turns,
+        cleaning) and open questions belonged to the old picture: a replaced page starts afresh.
+        `answers`: pages whose "tilted too much" question this change answers (his hand
+        straightening): only that question goes (Undo puts it back); the page's turns stay.
+        `restore`: (fixes, doubts) to put back after the clear (a rescan taken off: the page
+        checks' fixes and questions of the book page); Undo takes them away again."""
+        old = e.plan.page_edits.copy()
+        new = e.plan.page_edits.copy()
+        change(new)
+        changes, doubts = [], []
+        for p in clear:
+            # a left-out page too (2.10 review #2): the blank check, or his leave-out, was of
+            # the old picture; a rescan he puts there is meant to be in the file
+            for f in [f for f in e.plan.fixes if f.page == p and f.kind in (FixKind.ROTATE, FixKind.CLEAN,
+                                                                             FixKind.DROP_BLANK)]:
+                changes.append((p, (f.rotate_degrees, f.applied, f.reason), f.kind))
+                e.plan.fixes.remove(f)
+            doubts += [d for d in e.page_doubts if d.page == p]
+            e.page_doubts = [d for d in e.page_doubts if d.page != p]
+        for p in answers:
+            doubts += [d for d in e.page_doubts if d.page == p and _is_tilt_doubt(d)]
+            e.page_doubts = [d for d in e.page_doubts if not (d.page == p and _is_tilt_doubt(d))]
+        back_fixes, back_doubts = list(restore[0]), list(restore[1])
+        e.plan.fixes.extend(back_fixes)
+        e.page_doubts = sorted(e.page_doubts + back_doubts, key=lambda d: d.page)
+        self._fix = -1 if changes or back_fixes else self._fix
+        e.plan.page_edits = new
+        e.edits += 1
+        stack = self._undo.setdefault(e.uid, [])
+        stack.append((None, None, self._sel, what, EditsStep(changes, doubts, old, (back_fixes, back_doubts))))
+        del stack[:-self.UNDO_DEPTH]
+        self._refresh_plan()
+        self.pageSelectionChanged.emit()
+        self.message.emit(said + " Ctrl+Z undoes it.")
+
+    def _rescan_item(self, row: int):
+        e = self._entry()
+        items = list(getattr(e.report, "rescan", None) or []) if e else []
+        return items[row] if 0 <= row < len(items) else None
+
+    def _printed_of(self, e: BookEntry) -> dict[int, str]:
+        rep = e.report
+        if rep is None or not hasattr(rep, "label_of"):
+            return {}
+        return {p: str(rep.label_of(p) or "") for p in range(1, e.plan.page_count + 1)}
+
+    @Slot(int, result=str)
+    def rescanOrderText(self, row: int) -> str:
+        """The question before "Put in right order": the pages in the order they will go."""
+        e, it = self._entry(), self._rescan_item(row)
+        if not e or it is None or not getattr(it, "order", ()):
+            return ""
+        return pagefix.order_words(tuple(it.order), self._printed_of(e))
+
+    @Slot(int)
+    def rescanPutInOrder(self, row: int) -> None:
+        e, it = self._edits_ok(), self._rescan_item(row)
+        order = tuple(getattr(it, "order", ()) or ()) if it is not None else ()
+        if not e or not order:
+            return
+        why = pagefix.order_problem(e.plan, order)
+        if why:
+            self.message.emit(why)
+            return
+        if pagefix.has_order(e.plan.page_edits, order):
+            return
+        self._edit_pages(e, f"put pages {min(order)}-{max(order)} in order", lambda ed: ed.add_order(order),
+                         f"Pages {min(order)}-{max(order)} will go into the file in this order: "
+                         + ", ".join(map(str, order)) + ". The book PDF is not changed.")
+
+    @Slot(int)
+    def rescanLeaveCopyOut(self, row: int) -> None:
+        it = self._rescan_item(row)
+        pages = tuple(getattr(it, "pages", ()) or ()) if it is not None else ()
+        if len(pages) == 2 and self._edits_ok():
+            self.selectPage(pages[1])
+            self._leave_pages([pages[1]], True)
+
+    @Slot(int, "QVariant")
+    def rescanUseFile(self, row: int, url) -> None:
+        """His rescan for a row: inserted where the missing pages belong, or put in place of
+        the page (every page of the file for missing pages; its first page for a replace)."""
+        e, it = self._edits_ok(), self._rescan_item(row)
+        if not e or it is None:
+            return
+        path = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(str(url)).toLocalFile() or str(url))
+        if getattr(it, "kind", "") == "missing":
+            before, after = int(getattr(it, "before", 0) or 0), int(getattr(it, "after", 0) or 0)
+            self._insert_rescan(e, path, before=before, after=after)
+        else:
+            self._replace_page(e, int(it.page), path)
+
+    @Slot(int)
+    def rescanTakeBack(self, row: int) -> None:
+        """Undo what he did about one row, as a new Undo step (Ctrl+Z puts it back)."""
+        e, it = self._edits_ok(), self._rescan_item(row)
+        if not e or it is None:
+            return
+        kind = getattr(it, "kind", "scan")
+        if kind == "copy":
+            pages = tuple(getattr(it, "pages", ()) or ())
+            if len(pages) == 2:
+                self.selectPage(pages[1])
+                self._leave_pages([pages[1]], False)
+        elif kind == "order":
+            order = tuple(it.order)
+            self._edit_pages(e, f"take back the order of pages {min(order)}-{max(order)}",
+                             lambda ed: setattr(ed, "orders", [o for o in ed.orders if tuple(o) != order]),
+                             f"Pages {min(order)}-{max(order)} go back to the book's order.")
+        elif kind == "missing":
+            before, after = int(getattr(it, "before", 0) or 0), int(getattr(it, "after", 0) or 0)
+            at, d = (before, "before") if before else (after, "inserted")
+            self._edit_pages(e, f"take out the inserted page(s) at page {at}",
+                             lambda ed: getattr(ed, d).pop(at, None), "The inserted page(s) are taken out.")
+        else:
+            self._take_rescan_off(e, int(it.page))
+
+    def _insert_rescan(self, e: BookEntry, path: str, before: int = 0, after: int = 0) -> None:
+        try:
+            got = pagefix.read_sources(path, every_page=True)
+        except ValueError as ex:
+            self.message.emit(str(ex))
+            return
+        at = before or after
+        if not at:                       # only roughly placed (some numbers not read): his call where
+            self.message.emit("Split+ is not sure where these missing pages go: some printed page numbers "
+                              "could not be read. In All pages, right-click the page they follow and choose "
+                              "\"Insert rescanned page after it…\".")
+            return
+        if not 1 <= at <= e.plan.page_count:
+            return
+        if pagefix.section_holding(e.plan, [at]) is None and not any(
+                (s.start_page == at and s.start_y <= 1e-4) if before else (s.end_page == at and s.end_y >= 1 - 1e-4)
+                for s in e.plan.sections):
+            self.message.emit(f"A chapter line cuts page {at} part-way down, so it is not clear which chapter "
+                              "the missing page belongs to. Move the line to the page's top or foot first.")
+            return
+
+        def change(ed: PageEdits) -> None:
+            (ed.before if before else ed.inserted)[at] = got
+        n = len(got)
+        where = f"before page {at}" if before else f"after page {at}"
+        self._edit_pages(e, f"insert {n} rescanned page{'s' if n > 1 else ''} {where}", change,
+                         f"{n} page{'s' if n > 1 else ''} of '{Path(path).name}' will go in {where}. "
+                         "The book PDF is not changed.")
+
+    def _replace_page(self, e: BookEntry, page: int, path: str) -> None:
+        if e.quality_running:
+            self.message.emit("The page checks are still looking at this book. Replace the page when they "
+                              "have finished, so their fixes are not made to your rescan.")
+            return
+        try:
+            got = pagefix.read_sources(path, every_page=False)
+        except ValueError as ex:
+            self.message.emit(str(ex))
+            return
+        cut = [s for s in e.plan.sections if (s.start_page == page and s.start_y > 1e-4)
+               or (s.end_page == page and s.end_y < 1 - 1e-4)]
+        if cut:
+            self.message.emit(f"A chapter line cuts page {page} part-way down; a rescan of the whole page "
+                              "cannot be split there. Move the line to the page's top or foot first.")
+            return
+        src = got[0]
+
+        def change(ed: PageEdits) -> None:
+            ed.replaced[page] = src
+            ed.tilt.pop(page, None)      # his straightening was of the old picture (review #4)
+        self._edit_pages(e, f"replace page {page} with a rescan", change,
+                         f"Page {page} will come from '{src.name}'. Its old turns are taken off; turn the "
+                         "rescan in All pages if it needs it. The book PDF is not changed.", clear=[page])
+
+    def _take_rescan_off(self, e: BookEntry, page: int) -> None:
+        ed = e.plan.page_edits
+        if page not in ed.replaced and page not in ed.inserted and page not in ed.before:
+            self.message.emit(f"Page {page} has no rescan of yours.")
+            return
+
+        was_replaced = page in ed.replaced
+
+        def change(x: PageEdits) -> None:
+            if page in x.replaced:
+                x.tilt.pop(page, None)   # his straightening of the rescan is not the book page's
+            x.replaced.pop(page, None)
+            x.inserted.pop(page, None)
+            x.before.pop(page, None)
+        restore: tuple = ((), ())
+        if was_replaced:                 # review #3: the book page's own turn, cleaning and questions
+            rep = e.report
+            restore = ([copy.copy(f) for f in getattr(rep, "fixes", None) or []
+                        if f.page == page and f.kind in (FixKind.ROTATE, FixKind.CLEAN, FixKind.DROP_BLANK)],
+                       [d for d in getattr(rep, "needs_you", None) or [] if d.page == page])
+        self._edit_pages(e, f"take the rescan off page {page}", change,
+                         f"Page {page} comes from the book again.", clear=[page] if was_replaced else [],
+                         restore=restore)
+
+    # All pages' right-click / the Pages tab, on the current page
+    @Slot(int)
+    def movePageBy(self, delta: int) -> None:
+        e = self._edits_ok()
+        if not e or not self._page:
+            if e:
+                self.message.emit("Click a page picture first.")
+            return
+        order, why = pagefix.neighbour_move(e.plan, self._page, delta)
+        if why:
+            self.message.emit(why)
+            return
+        page = self._page
+        self._edit_pages(e, f"move page {page} {'earlier' if delta < 0 else 'later'}",
+                         lambda ed: ed.add_order(order),
+                         f"Page {page} goes one page {'earlier' if delta < 0 else 'later'} in its chapter's file.")
+
+    @Slot("QVariant")
+    def replaceCurrentPage(self, url) -> None:
+        e = self._edits_ok()
+        if e and self._page:
+            path = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(str(url)).toLocalFile() or str(url))
+            self._replace_page(e, self._page, path)
+
+    @Slot("QVariant")
+    def insertAfterCurrent(self, url) -> None:
+        e = self._edits_ok()
+        if e and self._page:
+            path = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(str(url)).toLocalFile() or str(url))
+            self._insert_rescan(e, path, after=self._page)
+
+    @Slot()
+    def takeRescanOff(self) -> None:
+        e = self._edits_ok()
+        if e and self._page:
+            self._take_rescan_off(e, self._page)
+
+    # "Straighten by hand…" (2.10): a page tilted too much for the cleaner to straighten safely.
+    # The dialog (StraightenDialog.qml) shows the page turned live; nothing changes until
+    # Straighten / No tilt, each ONE Undo step. Applied only in the exported files.
+    @Slot(int, result=float)
+    def straightenOpen(self, page: int) -> float:
+        """Ask the window to open the dialog for `page`; returns (and sends) the angle to start
+        at: his own straightening of it, else the tilt the page checks measured, else 0."""
+        e = self._edits_ok()
+        if not e:
+            return 0.0
+        if not 1 <= page <= e.plan.page_count:
+            self.message.emit("Click a page picture first.")
+            return 0.0
+        self.selectPage(page)
+        start = float(e.plan.page_edits.tilt.get(page, 0.0) or 0.0)
+        if not start and page not in e.plan.page_edits.replaced:   # a rescan was not measured
+            m = next((m for m in (getattr(e.report, "pages", None) or []) if getattr(m, "page", 0) == page), None)
+            got = tilt_value(getattr(m, "skew_deg", 0.0)) if m is not None else 0.0
+            start = max(-STRAIGHTEN_MAX, min(STRAIGHTEN_MAX, got))
+        self.straightenAsked.emit(page, round(start, 1), self._straighten_note(e, page))
+        return round(start, 1)
+
+    def _straighten_note(self, e: BookEntry, page: int) -> str:
+        """The page loses its hidden (searchable) text when it goes out as a picture, unless
+        Searchable text is on: said in the dialog before he presses anything."""
+        if page in e.plan.page_edits.replaced:
+            return ""
+        try:
+            with pymupdf.open(e.plan.pdf_path) as d:
+                has_text = bool(d[page - 1].get_text("text").strip())
+        except Exception:  # noqa: BLE001  the note is a courtesy: never a reason to fail
+            return ""
+        if not has_text:
+            return ""
+        if self.settings.searchable_text:
+            return ("This page has searchable text. Straightened, it goes out as a picture; "
+                    "Searchable text (on) reads it again.")
+        return ("This page has searchable text. Straightened, it goes out as a picture and loses that "
+                "text, unless Searchable text is turned on (Output tab).")
+
+    @Slot(int, float)
+    def straightenPage(self, page: int, degrees: float) -> None:
+        """Straighten `page` by `degrees` anticlockwise in the exported files (0 = as scanned)."""
+        e = self._edits_ok()
+        if not e or not 1 <= page <= e.plan.page_count:
+            return
+        try:
+            deg = round(float(degrees), 1)
+        except (TypeError, ValueError):
+            return
+        if deg != deg or abs(deg) > STRAIGHTEN_MAX:
+            self.message.emit(f"Straighten by at most {STRAIGHTEN_MAX:.0f}° either way.")
+            return
+        had = float(e.plan.page_edits.tilt.get(page, 0.0) or 0.0)
+        asked = any(d.page == page and _is_tilt_doubt(d) for d in e.page_doubts)
+        if deg == had and not asked:
+            self.message.emit(f"Page {page} is already straightened by {deg:g}°." if deg
+                              else f"Page {page} has no straightening of yours.")
+            return
+
+        def change(ed: PageEdits) -> None:
+            if deg:
+                ed.tilt[page] = deg
+            else:
+                ed.tilt.pop(page, None)
+        if deg:
+            self._edit_pages(e, f"straighten page {page}", change,
+                             f"Page {page} will be straightened by {deg:g}° in the exported files. "
+                             "The book PDF is not changed.", answers=[page])
+        else:
+            self._edit_pages(e, f"leave page {page} as scanned", change,
+                             f"Page {page} goes out as scanned, not straightened by you.", answers=[page])
+
+    currentHasRescan = _pg_prop(lambda s: bool(s._entry() and s._entry().has_plan and s._page and (
+        s._page in s._entry().plan.page_edits.replaced or s._page in s._entry().plan.page_edits.inserted
+        or s._page in s._entry().plan.page_edits.before)), bool)
+
 
     @Slot()
     def toggleSelectedFix(self) -> None:
@@ -2898,7 +3301,7 @@ class Backend(QObject):
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         left = len(self._needs.rows)
-        self.message.emit(f"{_plural(n, 'question')} answered" + (f", {left} left." if left else ": nothing else needs you.")
+        self.message.emit(f"{_plural(n, 'question')} answered" + (f", {left} left." if left else ": no questions left.")
                           + " Ctrl+Z undoes it.")
 
     @Slot(int)
@@ -2960,7 +3363,7 @@ class Backend(QObject):
     def startReview(self) -> None:
         """Needs you's "One at a time" (and F9 there): Review, at the question picked."""
         if not self._needs.rows:
-            self.message.emit("Nothing needs you in this book.")
+            self.message.emit("No questions in this book.")
             return
         self.reviewNeed(self._need if self._cur_need() else 0)
 
@@ -3288,7 +3691,8 @@ class Backend(QObject):
                                        corrections.starts_of(plan.sections),
                                        [s.start_page for s in plan.sections if not s.included],
                                        taken, dismissed, base=corrections_base,
-                                       hand_parts=hand, turns=turned, turned_by_you=by_you)
+                                       hand_parts=hand, turns=turned, turned_by_you=by_you,
+                                       page_edits=None if plan.page_edits.empty else plan.page_edits.to_dict())
                 except Exception:  # noqa: BLE001
                     log.exception("corrections not recorded", extra={"book": name})
             if result.status == ExportStatus.DONE and lib is not None and result.out_dir:
@@ -3692,7 +4096,7 @@ class Backend(QObject):
 
     def _rescan_file_name(self) -> str:
         e = self._entry()
-        return f"{book_short(e.name)} - Rescan list.csv" if e else "Rescan list.csv"
+        return f"{book_short(e.name)} - Rescan list.csv" if e else "Rescan list.csv"  # the saved file keeps its old name
 
     def _rescan_folder(self) -> QUrl:
         base = self.settings.output_dir
@@ -3707,7 +4111,7 @@ class Backend(QObject):
         e = self._entry()
         report = e.report if e else None
         if report is None or not getattr(report, "rescan", None):
-            self.message.emit("There is no rescan list to save for this book.")
+            self.message.emit("There are no bad pages to save for this book.")
             return ""
         p = url.toLocalFile() if isinstance(url, QUrl) else (QUrl(url).toLocalFile() or str(url))
         if not p:
@@ -3719,10 +4123,10 @@ class Backend(QObject):
             where = e.join.label if e.join is not None else None   # which part file to rescan
             written = write_rescan_list(report, p, where=where)   # temp file, then rename: never half a list
         except Exception as ex:  # noqa: BLE001
-            log.exception("rescan list not saved", extra={"path": p})
-            self.message.emit(f"The rescan list could not be saved: {ex}")
+            log.exception("bad pages list not saved", extra={"path": p})
+            self.message.emit(f"The list of bad pages could not be saved: {ex}")
             return ""
-        self.message.emit(f"Rescan list saved: {written}")
+        self.message.emit(f"List of bad pages saved: {written}")
         return str(written)
 
     @Slot(bool)
@@ -4002,6 +4406,7 @@ class PageProvider(QQuickImageProvider):
         self._backend = backend
         self._paths: dict[int, str] = {}
         self._docs: dict[int, pymupdf.Document] = {}
+        self._rescans: dict[str, pymupdf.Document] = {}   # his rescan files, by path (2.10)
         self._lock = threading.Lock()  # PyMuPDF is not thread-safe; Qt calls us from its loader threads
 
     def path_for(self, uid: int) -> str | None:
@@ -4017,15 +4422,18 @@ class PageProvider(QQuickImageProvider):
 
     def requestImage(self, id, size, requestedSize):  # noqa: A002
         """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned);
-        '&clean=1': cleaned as the export cleans it (turned first, then straightened)."""
+        '&clean=1': cleaned as the export cleans it (turned first, then straightened);
+        '&tilt=<degrees>': straightened by hand, anticlockwise, as the export does it (after the
+        turn, before the cleaning), the corners filled with the paper's colour."""
         try:
             head, _, query = id.partition("?")
             uid, page = (int(x) for x in head.split("/"))
             img = self._render(uid, page, requestedSize)
             args = {k: v for k, _, v in (p.partition("=") for p in query.split("&")) if k}
             rot = int(args.get("rot", 0) or 0)
-            if args.get("clean") == "1":
-                return self._cleaned(img, rot)
+            tilt = tilt_value(args.get("tilt", 0) or 0)
+            if args.get("clean") == "1" or tilt:
+                return self._cleaned(img, rot, tilt, clean=args.get("clean") == "1")
             if rot % 360:
                 img = img.transformed(QTransform().rotate(rot % 360))
             return img
@@ -4035,21 +4443,55 @@ class PageProvider(QQuickImageProvider):
             return img
 
     @staticmethod
-    def _cleaned(img: QImage, rot: int) -> QImage:
+    def _cleaned(img: QImage, rot: int, tilt: float = 0.0, clean: bool = True) -> QImage:
         rgb = img.convertToFormat(QImage.Format.Format_RGB888)
         w, h, bpl = rgb.width(), rgb.height(), rgb.bytesPerLine()
         arr = np.frombuffer(rgb.constBits(), np.uint8, count=bpl * h).reshape(h, bpl)[:, : w * 3]
         arr = arr.reshape(h, w, 3)
         if rot % 360:
             arr = np.rot90(arr, k=-(rot % 360) // 90)
-        out = np.ascontiguousarray(rgb_cleaner(np.ascontiguousarray(arr)))
+        out = np.ascontiguousarray(arr)
+        if tilt:     # his hand straightening, as the export does it (export/pages.picture_step)
+            from splitplus.quality.clean import turn_by
+            out = np.ascontiguousarray(turn_by(out, tilt))
+        if clean:
+            out = np.ascontiguousarray(rgb_cleaner(out))
         if out.ndim == 2:
             out = np.ascontiguousarray(np.dstack([out] * 3))
         oh, ow = out.shape[:2]
         return QImage(out.data, ow, oh, ow * 3, QImage.Format.Format_RGB888).copy()
 
+    def _rescan_of(self, uid: int, page: int):
+        """His rescan standing for this page (2.10): (document, page), or None."""
+        e = self._backend.entry_by_uid(uid)
+        # a stand-in entry (tests) or one with no plan yet has no rescans
+        edits = getattr(getattr(e, "plan", None), "page_edits", None) if getattr(e, "has_plan", False) else None
+        src = edits.replaced.get(page) if edits is not None else None
+        if src is None:
+            return None
+        try:                             # a file he changed since is read again (review #11)
+            st = os.stat(src.path)
+            key = f"{src.path}|{st.st_mtime_ns}|{st.st_size}"
+        except OSError:
+            key = src.path
+        doc = self._rescans.get(key)
+        if doc is None:
+            from splitplus.pageedits import open_source
+            for k in [k for k in self._rescans if k.split("|", 1)[0] == src.path]:
+                self._rescans.pop(k).close()
+            doc = self._rescans[key] = open_source(src.path)
+        return doc, src.page
+
     def _render(self, uid, page, requestedSize):
         with self._lock:
+            got = self._rescan_of(uid, page)
+            if got is not None:
+                doc, n = got
+                pg = doc[min(max(n, 1), doc.page_count) - 1]
+                h = requestedSize.height() if requestedSize.height() > 0 else 400
+                zoom = h / max(pg.rect.height, 1)
+                pix = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+                return QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
             doc = self._docs.get(uid)
             if doc is None:
                 path = self.path_for(uid)

@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 import copy  # noqa: E402
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QMetaObject, QObject, Qt, QtMsgType, qInstallMessageHandler  # noqa: E402
+from PySide6.QtCore import QMetaObject, QPointF, QObject, Qt, QtMsgType, qInstallMessageHandler  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from splitplus.models import Certainty, FixKind, PageFix, SectionKind, SubKind, SubSection, Suggestion  # noqa: E402
@@ -383,13 +383,15 @@ def test_everything_fits_the_window(window, size):
     b.partsVm.place(e.plan.sections[1].start_page + 1, 0.4)
     QTest.qWait(250)
     for name in ("reviewPosition", "reviewTitle", "partsUndo", "partsCancel", "partsDone", "reviewAccept", "reviewReject",
-                 "reviewEarlier", "reviewLater", "reviewNextQuestion", "reviewPrevious", "reviewNext", "partName9",
-                 "partsRemoveLine", "partsNoParts"):
+                 "reviewMore", "reviewPrevious", "reviewNext"):
         it = _find(view, name)
         assert it is not None and it.isVisible(), name
         at = it.mapToItem(view, 0, 0)
         assert at.x() >= 0 and at.y() >= 0 and at.x() + it.width() <= size[0] and at.y() + it.height() <= size[1], name
-        assert it.width() >= it.property("implicitWidth") - 1 or name in ("reviewTitle", "partName9", "partsRemoveLine", "partsNoParts"), name
-    tools = win.findChild(QObject, "reviewTools")
-    last = _find(view, "partsNoParts")
-    assert last.mapToItem(tools, 0, 0).y() + last.height() <= tools.property("height")
+        assert it.width() >= it.property("implicitWidth") - 1 or name == "reviewTitle", name
+    # the More menu opens inside the window too
+    QMetaObject.invokeMethod(_find(view, "reviewMore"), "click")
+    QTest.qWait(250)
+    menu = win.findChild(QObject, "reviewMoreMenu")
+    top = _find(view, "reviewMore").mapToScene(QPointF(0, 0)).y() + menu.property("y")    # the menu sits on the button
+    assert menu.property("visible") and top >= 0 and top + menu.property("height") <= size[1]

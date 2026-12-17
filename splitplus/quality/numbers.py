@@ -69,6 +69,10 @@ class Finding:
     printed: str
     text: str                # one plain line
     pages: tuple = ()        # PDF pages involved
+    # what he can do about it in the app (2.10), when he has looked and agrees:
+    order: tuple = ()        # out of order: these PDF pages, in the order they belong (a span)
+    after: int = 0           # missing: the rescanned page(s) go right after this PDF page
+    before: int = 0          # ... or right before this one (a chapter's own first pages)
 
 
 @dataclass
@@ -222,7 +226,8 @@ def findings(num: Numbering, similar) -> list[Finding]:
                 out.append(Finding(
                     "out_of_order", where[0], span_label(a.kind, elsewhere[0], elsewhere[-1]),
                     f"PDF pages {_pp(where)} (printed {span_label(a.kind, elsewhere[0], elsewhere[-1])}) are out of order: "
-                    f"they belong between PDF pages {a.last} and {b.first}.", tuple(where)))
+                    f"they belong between PDF pages {a.last} and {b.first}.", tuple(where),
+                    order=move_between(where, a.last, b.first)))
                 continue
             if elsewhere:
                 continue        # partly found elsewhere: not sure enough to say
@@ -235,7 +240,7 @@ def findings(num: Numbering, similar) -> list[Finding]:
                 txt = (f"{k} printed page{'s' if k > 1 else ''} {'are' if k > 1 else 'is'} missing between PDF pages "
                        f"{a.last} and {b.first} (the printed numbers jump from {label(a.kind, ea)} to {label(a.kind, sb)}).")
             out.append(Finding("missing", a.last + 1 if a.last + 1 < b.first else b.first, pr, txt,
-                               tuple(range(a.last, b.first + 1))))
+                               tuple(range(a.last, b.first + 1)), after=a.last))
         elif sb <= ea:
             # numbers repeat: duplicates only if the pictures agree
             for v in range(sb, min(ea, b.printed(b.last)) + 1):
@@ -286,7 +291,7 @@ def _chapter_starts(num: Numbering) -> list[Finding]:
             txt = (f"{k} printed page{'s' if k > 1 else ''} seem{'' if k > 1 else 's'} to be missing before "
                    f"PDF page {s.first} (the chapter starts at {label(s.kind, v0)}; not found: {pr}).")
         out.append(Finding("missing", s.first, pr, txt,
-                           tuple(range(before, s.first + 1)) if before else (s.first,)))
+                           tuple(range(before, s.first + 1)) if before else (s.first,), before=s.first))
     return out
 
 
@@ -324,23 +329,48 @@ def _inside(s: Segment, similar) -> list[Finding]:
         nums = ", ".join(label(s.kind, clean[p]) for p in b)
         out.append(Finding("out_of_order", b[0], nums,
                            f"PDF pages {b[0]}-{b[-1]} are in the wrong order (their printed numbers run {nums}).",
-                           tuple(b)))
+                           tuple(b), order=tuple(sorted(b, key=lambda p: clean[p]))))
     if vals:
         lo, hi = min(vals), max(vals)
         missing = sorted(set(range(lo, hi + 1)) - set(vals))
         unread = sum(1 for p in range(s.first, s.last + 1) if p not in clean)
         k = len(missing) - unread - misread
         if 0 < k <= MAX_GAP and missing:
-            where = [p for p in range(s.first, s.last + 1) if p in clean and clean[p] > missing[0]]
-            at = where[0] if where else s.last
-            pr = ", ".join(label(s.kind, v) for v in missing) if len(missing) <= 6 else span_label(s.kind, missing[0], missing[-1])
-            if unread == 0 and misread == 0:
-                txt = (f"Printed page{'s' if k > 1 else ''} {pr} {'are' if k > 1 else 'is'} missing "
-                       f"(near PDF page {at}).")
-            else:
-                txt = f"{k} printed page{'s' if k > 1 else ''} seem{'' if k > 1 else 's'} to be missing near PDF page {at} (not found: {pr})."
-            out.append(Finding("missing", at, pr, txt, (at,)))
+            # each run of missing numbers at its own place (2.10 review #8: printed 5 and 12
+            # missing gave one finding, and "Insert rescanned page" put both before page 5's place)
+            runs: list[list[int]] = []
+            for v in missing:
+                if runs and v == runs[-1][-1] + 1:
+                    runs[-1].append(v)
+                else:
+                    runs.append([v])
+            sure = unread == 0 and misread == 0
+            if not sure:
+                runs = [missing]             # only roughly placed: one finding, as before
+            for run in runs:
+                where = [p for p in range(s.first, s.last + 1) if p in clean and clean[p] > run[0]]
+                at = where[0] if where else s.last
+                n = len(run) if sure else k
+                pr = ", ".join(label(s.kind, v) for v in run) if len(run) <= 6 else span_label(s.kind, run[0], run[-1])
+                if sure:
+                    txt = (f"Printed page{'s' if n > 1 else ''} {pr} {'are' if n > 1 else 'is'} missing "
+                           f"(near PDF page {at}).")
+                else:
+                    txt = f"{k} printed page{'s' if k > 1 else ''} seem{'' if k > 1 else 's'} to be missing near PDF page {at} (not found: {pr})."
+                # only a sure single run says where the pages go; a rough guess offers no insert place
+                together = missing == list(range(missing[0], missing[-1] + 1))
+                out.append(Finding("missing", at, pr, txt, (at,), before=at if sure or together else 0))
     return out
+
+
+def move_between(run: list[int], after: int, before: int) -> tuple:
+    """The span from the run to the gap it belongs in, in the right order: the run's
+    pages put between PDF pages `after` and `before`, every other page kept in order."""
+    run = sorted(run)
+    lo, hi = min(run[0], after + 1), max(run[-1], before - 1)
+    rest = [p for p in range(lo, hi + 1) if p not in run]
+    at = next((i for i, p in enumerate(rest) if p >= before), len(rest))
+    return tuple(rest[:at] + run + rest[at:])
 
 
 def _pp(pages: list[int]) -> str:

@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 
-// "sure" (green) or "check" (amber) pill on a chapter row.
+// "sure" (green) or "?" (amber) pill on a chapter row.
 Rectangle {
     id: root
     property string kind: "sure"
@@ -14,12 +14,12 @@ Rectangle {
     HoverHandler { id: hover }
     ToolTip.visible: hover.hovered && root.isCheck
     ToolTip.delay: 400
-    ToolTip.text: app.terms.check
+    ToolTip.text: words.checkTip
 
     Label {
         id: label
         anchors.centerIn: parent
-        text: root.isCheck ? "check" : "sure"
+        text: root.isCheck ? words.check : "sure"
         font.pixelSize: 12
         font.weight: Font.DemiBold
         color: root.isCheck ? Theme.check : Theme.sure

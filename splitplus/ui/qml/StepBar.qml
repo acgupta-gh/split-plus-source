@@ -156,7 +156,7 @@ Rectangle {
                     }
                     ToolTip.visible: hovered
                     ToolTip.delay: 500
-                    ToolTip.text: app.questionsText + "\nClick to open " + words.needs + " (Ctrl+2). You can also export without."
+                    ToolTip.text: app.questionsText + "\nClick to open " + words.needs + " (Ctrl+3). You can also export without."
                     onClicked: root.go(1)
                 }
                 Label {
@@ -180,16 +180,16 @@ Rectangle {
                     visible: !app.checkingPages && (app.fixCount > 0 || app.checkedText !== "")
                     door: true
                     text: app.checkedText !== "" ? app.checkedText + ", " + app.fixedCount + " fixed"
-                                                 : "Fixed for you: " + app.fixedCount
-                    tip: "See what was checked and fixed, and undo any of it (Ctrl+3)"
+                                                 : words.fixed + ": " + app.fixedCount
+                    tip: "See what was checked and fixed, and undo any of it (Ctrl+6)"
                     onClicked: root.go(2)
                 }
                 Note {
                     objectName: "stepRescanLink"
                     visible: app.rescanCount > 0
                     door: true
-                    text: "Rescan: " + app.rescanCount
-                    tip: "Pages worth scanning again (Ctrl+4)"
+                    text: words.rescan + ": " + app.rescanCount
+                    tip: "Pages worth scanning again (Ctrl+7)"
                     onClicked: root.go(3)
                 }
                 Note {
@@ -291,13 +291,13 @@ Rectangle {
         MenuEntry {
             objectName: "stepMenuAnswer"
             text: words.needs
-            keys: "Ctrl+2"
+            keys: "Ctrl+3"
             enabled: root.asking
             onTriggered: root.go(1)
         }
         MenuEntry { objectName: "stepMenuReview"; text: words.review; keys: "F9"; onTriggered: app.partsEditor.openSelected() }
-        MenuEntry { text: "What was checked and fixed"; keys: "Ctrl+3"; onTriggered: root.go(2) }
-        MenuEntry { text: "Rescan list"; keys: "Ctrl+4"; enabled: app.rescanCount > 0; onTriggered: root.go(3) }
+        MenuEntry { text: "What was checked and fixed"; keys: "Ctrl+6"; onTriggered: root.go(2) }
+        MenuEntry { text: words.rescan; keys: "Ctrl+7"; enabled: app.rescanCount > 0; onTriggered: root.go(3) }
         MenuLine {}
         MenuEntry {
             objectName: "stepMenuChapters"

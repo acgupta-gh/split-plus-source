@@ -167,11 +167,31 @@ RE_F_SERIES = re.compile(r"^[(\[]?([a-z]{1,2})[" + DASH + r".,:'_\s]{0,3}(\d{1,3
 RE_F_DOT = re.compile(r"^[(\[]?(\d{1,2})\s?[.·,]\s?(\d{1,3})[)\]]?$")
 RE_F_GLUED_L = re.compile(r"^[(\[]?(\d{1,3})[)\]]?(?=[a-z|])")
 RE_F_GLUED_R = re.compile(r"(?<=[a-z)\]|])[(\[]?(\d{1,3})[)\]]?$")
+# a c.k page number the text layer runs into the running header's words, with
+# no space: '4.2doubleentrybookkeeping', 'chapter4.admissionofapartner4.3'
+RE_F_DOT_GLUED_L = re.compile(r"^[(\[]?(\d{1,2})[.·,](\d{1,3})(?=[a-z]{4})")
+RE_F_DOT_GLUED_R = re.compile(r"(?<=[a-z]{4})(\d{1,2})[.·,](\d{1,3})[)\]'\"`.,]{0,2}$")
+GLUED_KEY = 8            # letters beside a glued number that make its header's key
+GLUED_SEEN = 5           # pages that must carry one header key before its glued numbers count
+
+
+def glued_dotted(piece: str) -> tuple[int, int, str] | None:
+    """(c, k, key) of a c.k page number glued to the start or the end of a
+    header's words, the key being the letters next to it (what repeats on
+    every page of a running header); None when there is none."""
+    m = RE_F_DOT_GLUED_L.match(piece)
+    if m:
+        return int(m.group(1)), int(m.group(2)), letters(piece[m.end():])[:GLUED_KEY]
+    m = RE_F_DOT_GLUED_R.search(piece)
+    if m:
+        return int(m.group(1)), int(m.group(2)), letters(piece[:m.start()])[-GLUED_KEY:]
+    return None
 
 
 def folio_pass(book: Book) -> None:
     """Collect printed page numbers from the header and footer bands."""
     votes: dict[int, Counter] = defaultdict(Counter)
+    glued: list[tuple[int, int, int, str]] = []      # (pdf page, c, k, header key)
     for p in book.pages:
         for r in edge_rows(p):
             found = False
@@ -205,6 +225,9 @@ def folio_pass(book: Book) -> None:
             if found:
                 continue
             d = r.dense
+            g = glued_dotted(d)
+            if g and 1 <= g[0] <= 40 and 1 <= g[1] <= 150 and len(g[2]) >= 4:
+                glued.append((p.no, *g))
             if len(letters(d)) >= 6:
                 for m in (RE_F_GLUED_L.match(d), RE_F_GLUED_R.search(d)):
                     if m and 0 < int(m.group(1)) <= book.n + 500:
@@ -213,6 +236,13 @@ def folio_pass(book: Book) -> None:
                 m = re.match(r"^([a-z]{1,2})[" + DASH + r".,]{1,3}(\d{1,3})(?=[a-z|])", d)
                 if m:
                     book.folios.append((m.group(1), int(m.group(2)), p.no))
+    # glued numbers count only beside a header printed on many pages: a topic
+    # heading at the top of one page ('4.2typesofpartners') is not a page number
+    seen = Counter(key for _, key in {(no, key) for no, _, _, key in glued})
+    for no, c, k, key in glued:
+        if seen[key] >= GLUED_SEEN and no not in book.dotted_pages:
+            votes[c][no - (k - 1)] += 1
+            book.dotted_pages[no] = (c, k)
     found = []
     for c, cnt in votes.items():
         start, nvotes = cnt.most_common(1)[0]
@@ -545,8 +575,13 @@ def _renumbered(book: Book, p: Page, r: Row, num: int | None, rel: float) -> boo
 def _running_line(r: Row, rel: float) -> bool:
     """A line in the header band, at body size, that ends or begins with a
     printed page number (12, 7.3, SP.5, QP-13): a running header, never a heading."""
-    if r.y >= HEAD_BAND or rel >= 1.25 or len(r.pieces) < 2:
+    if r.y >= HEAD_BAND or rel >= 1.25:
         return False
+    if len(r.pieces) < 2:
+        # one piece: the text layer ran the page number into the header's
+        # words ('chapter4.admissionofapartner4.3')
+        g = glued_dotted(r.dense) if r.pieces else None
+        return bool(g and len(g[2]) >= 4)
     ends = (r.pieces[0], r.pieces[-1])
     if RE_CH_ABBR.match(r.readable or ""):
         ends = (r.pieces[-1],)      # 'CH-2 PRINCIPLES OF ...': the chapter's number, not a page number
@@ -1558,4 +1593,28 @@ def bookmark_entries(doc: pymupdf.Document) -> tuple[list[dict], str]:
     back = sum(1 for a, b in zip(order, order[1:]) if b < a)
     if back > max(1, len(order) // 8):
         return [], "bookmarks are out of order, ignored"
-    return leaves, ""
+    # the one or two allowed backward steps are dropped, never used: an entry that points
+    # before the one above it ('Page 1' at page 1 after 'NPO' at page 8) made chapters
+    # overlap (a plan that does not tile the book)
+    # keep the LONGEST run in order (2.10 review #6): a stray early-numbered entry must not
+    # throw away the good ones after it ('Answers' p290 listed second, then 14 chapters)
+    return _longest_in_order(leaves), ""
+
+
+def _longest_in_order(leaves: list[dict]) -> list[dict]:
+    """The longest subsequence whose pages never go back (ties: the earliest)."""
+    n = len(leaves)
+    best = [1] * n
+    prev = [-1] * n
+    for i in range(n):
+        for j in range(i):
+            if leaves[j]["page"] <= leaves[i]["page"] and best[j] + 1 > best[i]:
+                best[i], prev[i] = best[j] + 1, j
+    if not n:
+        return []
+    i = max(range(n), key=lambda k: (best[k], -k))
+    out = []
+    while i >= 0:
+        out.append(leaves[i])
+        i = prev[i]
+    return out[::-1]

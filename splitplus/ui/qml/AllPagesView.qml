@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 // "All pages" (2.4): every page of the book small, as it will be exported, so a
 // sideways or upside-down page is easy to spot and to turn. Pages the app thinks
@@ -189,8 +190,15 @@ Item {
                                 objectName: "pageTileImage"
                                 anchors.fill: parent
                                 anchors.margins: 1
+                                readonly property string rescan: app.pageSources[String(tile.page)] || ""
+                                readonly property real tilt: app.pageTilts[String(tile.page)] || 0   // his hand straightening
                                 source: app.hasPlan ? "image://pages/" + app.bookKey + "/" + tile.page
-                                                      + (tile.turn ? "?rot=" + tile.turn : "") : ""
+                                                      + (tile.turn || rescan !== "" || tilt !== 0
+                                                         ? "?" + [tile.turn ? "rot=" + tile.turn : "",
+                                                                  rescan !== "" ? "src=" + encodeURIComponent(rescan) : "",
+                                                                  tilt !== 0 ? "tilt=" + tilt : ""]
+                                                                 .filter(function(x) { return x !== "" }).join("&")
+                                                         : "") : ""
                                 sourceSize.height: 240
                                 asynchronous: true
                                 fillMode: Image.PreserveAspectFit
@@ -301,6 +309,41 @@ Item {
             onTriggered: app.leaveOutPicked(false)
         }
         MenuLine {}
+        // 2.10: his page order and rescans, for the page in view (applied when files are written)
+        MenuEntry {
+            objectName: "gridMenuEarlier"
+            text: "Move page earlier"
+            keys: "Alt+Left"
+            onTriggered: app.movePageBy(-1)
+        }
+        MenuEntry {
+            objectName: "gridMenuLater"
+            text: "Move page later"
+            keys: "Alt+Right"
+            onTriggered: app.movePageBy(1)
+        }
+        MenuEntry {
+            objectName: "gridMenuReplace"
+            text: "Replace with rescan…"
+            onTriggered: { rescanPicker.insert = false; rescanPicker.open() }
+        }
+        MenuEntry {
+            objectName: "gridMenuInsert"
+            text: "Insert rescanned page after it…"
+            onTriggered: { rescanPicker.insert = true; rescanPicker.open() }
+        }
+        MenuEntry {
+            objectName: "gridMenuTakeOff"
+            text: "Take the rescan off"
+            enabled: app.currentHasRescan
+            onTriggered: app.takeRescanOff()
+        }
+        MenuEntry {
+            objectName: "gridMenuStraighten"
+            text: "Straighten by hand…"
+            onTriggered: app.straightenOpen(app.currentPage)
+        }
+        MenuLine {}
         MenuEntry { text: "Pick all pages"; keys: "Ctrl+A"; onTriggered: app.pickAllPages() }
         MenuEntry { text: "Pick the marked pages"; enabled: app.markedCount > 0; onTriggered: app.pickMarkedPages() }
         MenuLine {}
@@ -317,6 +360,16 @@ Item {
             onTriggered: app.undoEdit()
         }
     }
+    FileDialog {
+        id: rescanPicker
+        objectName: "gridRescanPicker"
+        property bool insert: false
+        title: insert ? "Pick the rescanned page(s) to insert after page " + app.currentPage
+                      : "Pick the rescan of page " + app.currentPage
+        nameFilters: ["PDF or picture (*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp)"]
+        onAccepted: insert ? app.insertAfterCurrent(selectedFile) : app.replaceCurrentPage(selectedFile)
+    }
+
     // the Menu key / Shift+F10: the menu of the page in view (picked if nothing is), under it
     function openPageMenu() {
         if (app.currentPage <= 0)

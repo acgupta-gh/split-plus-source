@@ -230,7 +230,7 @@ class Review(PartsEditor):
             self.close()
             if not whole:
                 self._b.message.emit("That was the last chapter. " + (
-                    f"{left} question{'s' if left != 1 else ''} still open in Needs you." if left
+                    f"{left} question{'s' if left != 1 else ''} still open in Questions." if left
                     else "Nothing is left to answer: you can export."))
             return
         self.stepChapter(1)
@@ -372,7 +372,7 @@ class Review(PartsEditor):
             return
         self.close()
         left = len(self._b._needs.rows)
-        self._b.message.emit(f"{left} question{'s' if left != 1 else ''} left, about no chapter: see Needs you." if left
+        self._b.message.emit(f"{left} question{'s' if left != 1 else ''} left, about no chapter: see Questions." if left
                              else "Nothing left to decide in this book.")
 
     # ---- the chapter itself: first page, name, join, leave out ---------------------

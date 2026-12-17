@@ -42,6 +42,11 @@ def clean_title(s: str, limit: int = 90) -> str:
     s = re.sub(r"\s+", " ", s)
     # a contents line's page range read into the next title ('20.1-20.32 Project Work')
     s = re.sub(r"^\W*\d{1,2}\s?[.,]\s?\d{1,3}\s*[" + DASH + r"]\s*\d{1,2}\s?[.,]\s?\d{1,3}\s+(?=[A-Za-z])", "", s)
+    # ... and one after it, lettered, as a RANGE ('Past Examination Questions P.E.1-P.E.76',
+    # 'A.1-A.12', cut short to 'P.E.1-P'): letters with dots, a page number, a dash, then the
+    # range's end. Without a dash it stays: 'Depreciation as per A.S. 6', 'N.P.O. II' are names.
+    s = re.sub(r"\s+(?:[A-Z]\.\s?){1,3}[0-9]{1,3}\s*[" + DASH + r"]\s*(?:[A-Z]\.?\s?){0,3}[0-9lI]{0,3}\s*$", "", s)
+    s = re.sub(r"\s+(?:[A-Z]\.\s?){1,3}l\s*[" + DASH + r"]\s*(?:[A-Z]\.?\s?){1,3}[0-9]{0,3}\s*$", "", s)
     s = lead_strip(s).strip(" .:-_|~")
     return s[:limit]
 

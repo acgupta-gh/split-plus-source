@@ -183,7 +183,8 @@ def test_t3_every_button_of_the_chapter_panel_is_inside_it_at_both_sizes(window)
 # ---------------------------------------------------------------- T5: one name per job
 
 def test_t5_the_names_come_from_one_place_and_the_old_ones_are_gone():
-    assert WORDS == {"review": "Review", "needs": "Needs you", "next": "Next in Needs you"}
+    assert WORDS == {"review": "Review", "needs": "Questions", "next": "Next question",
+                     "fixed": "Auto fixes", "rescan": "Bad pages", "check": "?", "checkTip": "Not sure: please look"}
     shown = "".join(_src(n) for n in ("Ribbon.qml", "StepBar.qml", "NeedsView.qml", "Sidebar.qml"))
     for old in ("Review chapters", "One at a time", "Next to check", "Answer the questions", "Review one at a time",
                 '" questions"'):
@@ -194,7 +195,6 @@ def test_t5_the_screens_use_those_words(window):
     win, b, tmp = window
     _book(b, tmp)
     assert win.findChild(QObject, "ribbonReview").property("text") == WORDS["review"]
-    assert win.findChild(QObject, "ribbonNextDoubt").property("text") == WORDS["next"]
     assert win.findChild(QObject, "stepReview").property("text") == WORDS["review"] + " (F9)"
     assert win.findChild(QObject, "stepQuestions").property("text") == WORDS["needs"] + ": 3"
     win.setProperty("view", 1)

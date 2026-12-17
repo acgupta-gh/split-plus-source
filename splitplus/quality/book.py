@@ -47,6 +47,14 @@ class RescanItem:
     page: int           # PDF page (for missing pages: the PDF page they belong after)
     printed: str        # the printed page number(s) concerned, "" if unknown
     problem: str        # plain words: "Printed pages 45-46 are missing", "Text cut off at the left edge"
+    # what he can do about it in the app (2.10): "order" (put the pages in `order`),
+    # "copy" (leave out `pages[1]`, a second copy of `pages[0]`), "missing" (insert his
+    # rescan `after` / `before` a page), "scan" (replace the page with his rescan)
+    kind: str = "scan"
+    pages: tuple = ()
+    order: tuple = ()
+    after: int = 0
+    before: int = 0
 
 
 @dataclass

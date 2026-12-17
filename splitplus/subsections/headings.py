@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from ..models import SubKind
 
@@ -63,7 +64,8 @@ HEADINGS: tuple[Heading, ...] = (
     Heading(SubKind.CASE_STUDY, "Case Based Questions", "Case-Based",
             _c("Case Based Questions", "Case Based Integrated Questions", "Case Study Based Questions",
                "Case Study Questions", "Case Studies", "Case Based", "Source Based Questions",
-               "Passage Based Questions", "Competency Based Questions")),
+               "Passage Based Questions", "Competency Based Questions",
+               "Case Study Based Multiple Choice Questions", "Case Study Based MCQs", "Case Based MCQs")),
     # --- exercises
     Heading(SubKind.EXERCISES, "Very Short Answer Questions", "Very Short Answer",
             _c("Very Short Answer Questions", "Very Short Answer Type Questions", "Very Short Answer",
@@ -76,6 +78,9 @@ HEADINGS: tuple[Heading, ...] = (
                "Essay Type Questions")),
     Heading(SubKind.EXERCISES, "Practical Problems", "Practical Problems",
             _c("Practical Problems", "Numerical Questions", "Numerical Problems", "Practical Questions")),
+    Heading(SubKind.EXERCISES, "Missing Value Questions", "Missing Value",
+            _c("Missing Value Questions", "Missing Values Questions", "Missing Figure Questions",
+               "Missing Figures Questions")),
     Heading(SubKind.EXERCISES, "Solved Problems", "Solved Problems",
             _c("Solved Problems", "Solved Examples", "Solved Questions", "Solved Numericals",
                "Solved Practicals")),
@@ -96,7 +101,7 @@ HEADINGS: tuple[Heading, ...] = (
                "HOTS Higher Order Thinking Skills", "HOTS Higher Order Thinking Skills Questions")),
     Heading(SubKind.EXERCISES, "Chapter Test", "Test",
             _c("Chapter Test", "Revision Test", "Revision Test Paper", "Revision Test Papers",
-               "Chapter Test Paper")),
+               "Chapter Test Paper", "Test Your Knowledge")),
     # --- revision / NCERT
     Heading(SubKind.REVISION, "NCERT Questions", "NCERT",
             _c("NCERT Questions", "NCERT Textbook Questions", "NCERT Textbook Questions Solved", "NCERT Exercises", "NCERT Solutions",
@@ -126,6 +131,7 @@ PAPER_WORDS = _c("Sample Question Paper", "Sample Paper", "Model Practice Paper"
                  "Practice Paper", "Question Paper", "Mock Test", "Model Test Paper")
 SCHEME_WORDS = _c("Marking Scheme", "Hints and Solutions", "Solutions", "Answers", "Answer Key")
 
+_YEAR = re.compile(r"[0-9]{3}")   # a year or a sum on the line: a sentence, when the heading is only nearly read
 _OCR_FIX = str.maketrans({"0": "O", "1": "I", "5": "S", "|": "I", "$": "S"})
 
 
@@ -214,6 +220,7 @@ _MARKS = re.compile(r"[(\[]\s*[0-9]{1,2}(?:\s*[x×X*]\s*[0-9]+\s*=?\s*[0-9]*)?\s
 _NUMBERED = re.compile(r"^\W*[0-9]{1,2}\s?[.·]\s?[0-9]{1,2}\s+|\s*[-–—]*\s*[0-9]{1,2}\s*$")  # "7.4 SOLVED...", "... PAPER - 1"
 
 
+@lru_cache(maxsize=8192)
 def match_heading(text: str) -> Match | None:
     """The sub-section heading this line is, or None. Prefers the longest
     (most specific) wording: "Very Short Answer" over "Short Answer"."""
@@ -247,6 +254,8 @@ def _match(line: str, text: str) -> Match | None:
                 continue
             if score < 0.9 and extra > POOR_EXTRA:
                 continue   # "asset in real sense" is not "Assertion Reason"
+            if score < 0.95 and extra > POOR_EXTRA and _YEAR.search(text):
+                continue   # "March, 2026 on the following terms:" is not "Match the Following"
             if not _words_read(form, line):
                 continue
             matched = score * len(form)

@@ -8,6 +8,10 @@ import QtQuick.Dialogs
 // faint, half-scanned, shadowed). Each row: PDF page, the number printed on it,
 // the problem. "Export list" saves it as a .csv (Excel) or .txt to take to the
 // scanner. Rows come from Backend._rescan_rows (the quality report).
+// 2.10: each row's button does what can be done in the app, once he has looked:
+// put pages in the right order (asked first, showing the order), leave a second copy
+// out, insert or put in his rescan. Nothing changes the book PDF; every press is one
+// Ctrl+Z step, and "Take it back" undoes one row's fix.
 Item {
     id: root
     objectName: "rescanView"
@@ -18,7 +22,7 @@ Item {
 
         ViewHeader {
             Layout.fillWidth: true
-            title: "Rescan list"
+            title: words.rescan
             subtitle: app.hasBook ? app.bookShort + "  ·  " + (app.rescanCount === 0
                                     ? (app.checkingPages ? "page checks are still running" : "no pages listed")
                                     : app.rescanCount + (app.rescanCount === 1 ? " page" : " pages") + " to scan again")
@@ -77,6 +81,11 @@ Item {
                     cacheBuffer: 0      // rows made only in view: a book switch never cancels one half-made
                     ScrollBar.vertical: ScrollBar {}
                     delegate: ItemDelegate {
+                        id: rescanRow
+                        required property int row
+                        required property string kind
+                        required property string fixText
+                        required property string done
                         required property int page
                         required property string printed
                         required property string why
@@ -94,6 +103,10 @@ Item {
                             onClicked: function(ev) {
                                 app.selectPage(page)
                                 rescanMenu.page = page
+                                rescanMenu.row = rescanRow.row
+                                rescanMenu.kind = kind
+                                rescanMenu.fixText = fixText
+                                rescanMenu.done = done
                                 rescanMenu.popup(parent, ev.x, ev.y)
                             }
                         }
@@ -125,6 +138,31 @@ Item {
                                 elide: Text.ElideRight
                                 font.pixelSize: 13
                                 color: Theme.subtext
+                                ToolTip.visible: whyHover.hovered && truncated
+                                ToolTip.text: why
+                                HoverHandler { id: whyHover }
+                            }
+                            Label {
+                                visible: done !== ""
+                                Layout.maximumWidth: 220
+                                text: "✓ " + done
+                                elide: Text.ElideRight
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: Theme.sure
+                            }
+                            ActionButton {
+                                objectName: "rescanFix"
+                                visible: done === "" && fixText !== ""
+                                text: fixText
+                                onClicked: root.fix(rescanRow.row, kind, page)
+                            }
+                            ActionButton {
+                                objectName: "rescanTakeBack"
+                                visible: done !== ""
+                                flat: true
+                                text: "Take it back"
+                                onClicked: app.rescanTakeBack(rescanRow.row)
                             }
                         }
                     }
@@ -133,9 +171,47 @@ Item {
         }
     }
 
+    // what a row's button does: asks first where a page order changes, picks a file for a rescan
+    function fix(row, kind, page) {
+        app.selectPage(page)
+        if (kind === "copy") {
+            app.rescanLeaveCopyOut(row)
+        } else if (kind === "order") {
+            orderAsk.row = row
+            orderAsk.text = "Put these pages in this order in the chapter's file?\n\n" + app.rescanOrderText(row)
+                            + "\n\nLook at the pages first (click the row, then All pages): the printed numbers "
+                            + "can be misread. Only the exported files change, never the book PDF."
+            orderAsk.open()
+        } else {
+            filePicker.row = row
+            filePicker.insert = kind === "missing"
+            filePicker.open()
+        }
+    }
+
+    AskDialog {
+        id: orderAsk
+        objectName: "rescanOrderAsk"
+        property int row: -1
+        title: "Put in right order"
+        acceptText: "Put in this order"
+        rejectText: "Cancel"
+        onAccepted: app.rescanPutInOrder(row)
+    }
+
+    FileDialog {
+        id: filePicker
+        objectName: "rescanFilePicker"
+        property int row: -1
+        property bool insert: false
+        title: insert ? "Pick the rescanned page(s) to insert" : "Pick the rescan of this page"
+        nameFilters: ["PDF or picture (*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp)"]
+        onAccepted: app.rescanUseFile(row, selectedFile)
+    }
+
     FileDialog {
         id: rescanDialog
-        title: "Save the rescan list"
+        title: "Save the list of bad pages"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "csv"
         currentFolder: app.rescanFolder
@@ -148,9 +224,32 @@ Item {
         id: rescanMenu
         objectName: "rescanMenu"
         property int page: 0
+        property int row: -1
+        property string kind: ""
+        property string fixText: ""
+        property string done: ""
         MenuEntry { text: "Page " + rescanMenu.page; enabled: false }
         MenuLine {}
         MenuEntry { objectName: "rescanMenuAllPages"; text: "Show in All pages"; onTriggered: app.showInAllPages(rescanMenu.page) }
         MenuEntry { objectName: "rescanMenuChapter"; text: "Show its chapter"; onTriggered: app.showInChapters(rescanMenu.page) }
+        MenuLine {}
+        MenuEntry {
+            objectName: "rescanMenuFix"
+            text: rescanMenu.fixText !== "" ? rescanMenu.fixText : "Fix it"
+            enabled: rescanMenu.done === "" && rescanMenu.fixText !== ""
+            onTriggered: root.fix(rescanMenu.row, rescanMenu.kind, rescanMenu.page)
+        }
+        MenuEntry {
+            objectName: "rescanMenuTakeBack"
+            text: "Take it back"
+            enabled: rescanMenu.done !== ""
+            onTriggered: app.rescanTakeBack(rescanMenu.row)
+        }
+        MenuEntry {
+            text: app.undoText !== "" ? app.undoText : "Undo"
+            keys: "Ctrl+Z"
+            enabled: app.undoText !== ""
+            onTriggered: app.undoEdit()
+        }
     }
 }

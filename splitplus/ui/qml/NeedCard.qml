@@ -158,6 +158,12 @@ Rectangle {
                 text: root.noText
                 onClicked: root.once(() => app.answerNeed(root.needIndex, false))
             }
+            ActionButton {        // a page tilted too much for the cleaner: he sets the angle himself
+                objectName: "needStraighten"
+                visible: root.why.startsWith("Page is tilted")
+                text: "Straighten by hand…"
+                onClicked: root.once(() => app.straightenOpen(root.page))
+            }
             ActionButton {
                 objectName: "needOther"
                 visible: root.other > 0

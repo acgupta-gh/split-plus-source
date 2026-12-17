@@ -40,10 +40,16 @@ Item {
             objectName: "pagePictureImage"
             anchors.fill: parent
             anchors.margins: root.chosen ? 2 : 1
+            // a page replaced by his rescan (2.10) gets its own address, so the cache never shows the old one
+            readonly property string rescan: root.asScanned ? "" : (app.pageSources[String(root.page)] || "")
+            // straightened by his hand (2.10): shown so, as it will be exported
+            readonly property real tilt: root.asScanned ? 0 : (app.pageTilts[String(root.page)] || 0)
             source: root.page > 0 ? "image://pages/" + root.bookKey + "/" + root.page
-                                    + (root.turn || root.cleaned
-                                       ? "?" + (root.turn ? "rot=" + root.turn : "") + (root.turn && root.cleaned ? "&" : "")
-                                         + (root.cleaned ? "clean=1" : "")
+                                    + (root.turn || root.cleaned || rescan !== "" || tilt !== 0
+                                       ? "?" + [root.turn ? "rot=" + root.turn : "", root.cleaned ? "clean=1" : "",
+                                                rescan !== "" ? "src=" + encodeURIComponent(rescan) : "",
+                                                tilt !== 0 ? "tilt=" + tilt : ""]
+                                               .filter(function(x) { return x !== "" }).join("&")
                                        : "") : ""
             sourceSize.height: 700
             asynchronous: true

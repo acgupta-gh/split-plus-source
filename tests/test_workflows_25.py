@@ -149,6 +149,12 @@ def _turn(b, page):
     return b._turn_map().get(str(page), 0)
 
 
+def _more(win, editor):
+    """Open the Review screen's More menu (its entries are the old buttons, same names)."""
+    QMetaObject.invokeMethod(_find(editor, "reviewMore"), "click")
+    QTest.qWait(250)
+
+
 def _guesses(b, e):
     s = e.plan.sections[0]
     s.subsections = [SubSection(2, 0.5, SubKind.OBJECTIVE, "MCQs", Certainty.CHECK, "read from a heading"),
@@ -298,10 +304,16 @@ def test_editor_cancel_menus_and_turn_key_in_the_window(qapp, make_backend, tmp_
         # "No parts" button: offered once there is a line
         ed.openFor(0)
         QTest.qWait(200)
-        assert not _find(editor, "partsNoParts").property("visible")
+        _more(win, editor)
+        assert not win.findChild(QObject, "partsNoParts").property("visible")
+        QTest.keyClick(win, Qt.Key.Key_Escape)
+        QTest.qWait(150)
         _guesses(b, e)
         QTest.qWait(100)
-        _click(_find(editor, "partsNoParts"))
+        _more(win, editor)
+        assert win.findChild(QObject, "partsNoParts").property("visible")
+        QMetaObject.invokeMethod(win.findChild(QObject, "partsNoParts"), "click")
+        QTest.qWait(150)
         assert ed.isOpen and e.plan.sections[0].subsections == []
     finally:
         engine.deleteLater()

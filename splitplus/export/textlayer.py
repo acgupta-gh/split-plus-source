@@ -41,8 +41,10 @@ def needs_text(page: pymupdf.Page) -> bool:
     return any(abs(pymupdf.Rect(i["bbox"]) & page.rect) >= 0.5 * area for i in page.get_image_info())
 
 
-def ocr_words(page: pymupdf.Page, rotate: int = 0, dpi: int = OCR_DPI) -> list[Word]:
-    """Windows OCR of the page as it will be shown (after a rotate fix)."""
+def ocr_words(page: pymupdf.Page, rotate: int = 0, dpi: int = OCR_DPI, tilt: float = 0.0) -> list[Word]:
+    """Windows OCR of the page as it will be shown (after a rotate fix, and his hand
+    straightening `tilt`, degrees anticlockwise: the words then sit where the straightened
+    picture shows them)."""
     from .. import ocr
 
     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
@@ -50,6 +52,9 @@ def ocr_words(page: pymupdf.Page, rotate: int = 0, dpi: int = OCR_DPI) -> list[W
     if rotate % 360:
         img = np.rot90(img, k=-(rotate % 360) // 90)
     img = np.ascontiguousarray(img)
+    if tilt:
+        from ..quality.clean import turn_by
+        img = turn_by(img, tilt)
     H, W = img.shape
     res = ocr.ocr_image(img)
     out = []

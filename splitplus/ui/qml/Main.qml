@@ -51,7 +51,7 @@ ApplicationWindow {
                                        || reanalyseDialog.visible || welcomeDialog.visible
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
-                                       || app.chapterTable.isOpen
+                                       || app.chapterTable.isOpen || straightenDialog.visible
     // Review has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
@@ -69,7 +69,10 @@ ApplicationWindow {
         chapterFileDialog.currentFolder = (folder && folder.toString() !== "") ? folder : app.lastAddFolder
         chapterFileDialog.open()
     }
+    // the Check place (2.10): the tab with something in it, Needs you first
+    function goCheck() { go(app.needsCount > 0 ? 1 : (app.rescanCount > 0 ? 3 : 2)) }
     function go(v) {
+        if (v === -2) { goCheck(); return }
         if (v < 0) { nextToCheck(); return }
         view = v
         if (v === 5) app.byChapter.refresh()
@@ -77,7 +80,7 @@ ApplicationWindow {
     }
     function nextToCheck() {
         if (app.needsCount === 0) {
-            showToast(app.hasPlan ? "Nothing needs you in this book." : "Nothing to check yet.")
+            showToast(app.hasPlan ? "No questions in this book." : "Nothing to check yet.")
             return
         }
         view = 1
@@ -242,6 +245,14 @@ ApplicationWindow {
                 onShowView: function(v) { win.go(v) }
             }
 
+            // the one Check place: Needs you / Fixed for you / Rescan list as tabs (2.10)
+            CheckTabs {
+                Layout.fillWidth: true
+                visible: win.view >= 1 && win.view <= 3
+                view: win.view
+                onGo: function(v) { win.go(v) }
+            }
+
             StackLayout {
                 id: pages
                 objectName: "pages"
@@ -305,13 +316,20 @@ ApplicationWindow {
     Key { sequence: "Ctrl+W"; onActivated: app.removeSelectedBook() }
     Key { sequence: "F8"; onActivated: win.nextToCheck() }
     Key { sequence: "F9"; onActivated: if (win.view === 1 && app.needsCount > 0) app.startReview(); else app.partsEditor.openSelected() }
+    // 2.10 (his pick "E"): Ctrl+1..5 follow the left panel from the top; 6 and 7 are the
+    // Check place's other two tabs; Ctrl+Tab goes round its tabs
     Key { sequence: "Ctrl+1"; onActivated: win.go(0) }
-    Key { sequence: "Ctrl+2"; onActivated: win.go(1) }
-    Key { sequence: "Ctrl+3"; onActivated: win.go(2) }
-    Key { sequence: "Ctrl+4"; onActivated: win.go(3) }
-    Key { sequence: "Ctrl+5"; onActivated: win.go(4) }
-    Key { sequence: "Ctrl+6"; onActivated: win.go(5) }
-    Key { sequence: "Ctrl+7"; onActivated: win.go(6) }
+    Key { sequence: "Ctrl+2"; onActivated: win.go(6) }
+    Key { sequence: "Ctrl+3"; onActivated: win.go(1) }
+    Key { sequence: "Ctrl+4"; onActivated: win.go(4) }
+    Key { sequence: "Ctrl+5"; onActivated: win.go(5) }
+    Key { sequence: "Ctrl+6"; onActivated: win.go(2) }
+    Key { sequence: "Ctrl+7"; onActivated: win.go(3) }
+    Key { sequence: "Ctrl+Tab"; enabled: win.keysOn && win.view >= 1 && win.view <= 3; onActivated: win.go(win.view % 3 + 1) }
+    Key { sequence: "Ctrl+Shift+Tab"; enabled: win.keysOn && win.view >= 1 && win.view <= 3; onActivated: win.go((win.view + 1) % 3 + 1) }
+    // 2.10: move the page in view one page earlier / later in its chapter's file (All pages)
+    Key { sequence: "Alt+Left"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(-1) }
+    Key { sequence: "Alt+Right"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(1) }
     Key { sequence: "Ctrl+Left"; onActivated: app.nudgeStart(-1) }
     Key { sequence: "Ctrl+Right"; onActivated: app.nudgeStart(1) }
     Key { sequence: "Ctrl+Shift+Left"; onActivated: app.nudgeEnd(-1) }
@@ -534,6 +552,8 @@ ApplicationWindow {
         rejectText: "Keep working"
         onAccepted: { win.closeConfirmed = true; win.close() }
     }
+    // "Straighten by hand…" from All pages' or Needs you's menu, or a tilted page's card (2.10)
+    StraightenDialog { id: straightenDialog }
     // Remove a book with edits not exported yet: asked first (2.5 A1). Esc = Keep it.
     AskDialog {
         id: removeDialog
@@ -624,7 +644,7 @@ ApplicationWindow {
         title: app.versionText
         text: "Splits a scanned book into one PDF per chapter, or per paper and marking scheme. "
               + "Chapters are found first; page checks finish in the background. "
-              + "Anything in doubt is listed under Needs you, and every automatic fix can be undone."
+              + "Anything in doubt is listed under " + words.needs + ", and every automatic fix can be undone."
         acceptText: "OK"
         rejectText: ""
         Label {
@@ -655,10 +675,11 @@ ApplicationWindow {
                 model: [
                     ["Alt", "Key tips: letters for tabs and commands"],
                     ["Ctrl+O", "Add books"], ["Ctrl+Shift+O", "Add a folder"],
-                    ["Ctrl+E", "Export"], ["F8", "Next thing to check"],
+                    ["Ctrl+E", "Export"], ["F8", "Next question"],
                     ["F5", "Analyse again"], ["Shift+F5", "Stop analysing"],
                     ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"],
-                    ["Ctrl+1 … 7", "Chapters, Needs you, Fixed, Rescan, History, By chapter, All pages"],
+                    ["Ctrl+1 … 5", "Chapters, All pages, Check (Questions), History, By chapter"],
+                    ["Ctrl+6, Ctrl+7", "Check: Auto fixes, Bad pages (Ctrl+Tab: next tab)"],
                     ["Ctrl+Up / Down", "Previous / next chapter"],
                     ["Ctrl+Left / Right", "Start a page earlier / later"],
                     ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
@@ -742,6 +763,7 @@ ApplicationWindow {
         }
         function onAskExisting(text) { existingDialog.text = text; existingDialog.open() }
         function onReplaceAsked(text) { replaceDialog.text = text; replaceDialog.open() }
+        function onStraightenAsked(page, start, note) { straightenDialog.openFor(page, start, note) }
         function onRemoveAsked(uid, text) { removeDialog.uid = uid; removeDialog.text = text; removeDialog.open() }
         function onReanalyseAsked(uid, text) { reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open() }
         function onWelcomeAsked() { welcomeDialog.open() }

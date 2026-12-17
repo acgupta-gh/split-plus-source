@@ -38,7 +38,7 @@ def report_rest(report, broken: list[int], asked: int, add) -> None:
     if broken:
         add("Pages that could not be read", f"{_n(len(broken))}, so not checked: {_pages(broken)}", "look")
     if asked:
-        add("Not sure", f"{_n(asked, 'question')} about pages waiting in Needs you.", "look")
+        add("Not sure", f"{_n(asked, 'question')} about pages waiting in Questions.", "look")
 
 
 def checked(report, fixes: list[PageFix], asked: int = 0) -> list[dict[str, str]]:

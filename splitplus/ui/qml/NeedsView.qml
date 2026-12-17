@@ -99,6 +99,13 @@ Item {
             keys: "Ctrl+R"
             onTriggered: app.reviewTurn(90)
         }
+        MenuEntry {
+            objectName: "needMenuStraighten"
+            visible: app.needKind === "page" && app.needWhy.startsWith("Page is tilted")
+            height: visible ? implicitHeight : 0
+            text: "Straighten by hand…"
+            onTriggered: app.straightenOpen(app.needPage)
+        }
         MenuLine {}
         MenuEntry {
             objectName: "needMenuAllPages"
@@ -163,7 +170,7 @@ Item {
                 glyph: app.hasPlan ? "" : ""
                 tint: app.hasPlan && !app.checkingPages ? Theme.sure : Theme.faint
                 title: !app.hasPlan ? "Nothing to check yet"
-                     : app.checkingPages ? "Nothing needs you so far" : "Nothing needs you"
+                     : app.checkingPages ? "No questions so far" : "No questions"
                 body: !app.hasPlan ? "" : app.checkingPages ? "Pages are still being checked in the background."
                                                             : "This book is ready to export."
                 // the way on from step 1: the bar with 2 Make and 3 Export is over the chapter list

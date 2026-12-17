@@ -57,6 +57,7 @@ class Learned:
     origin: str = ""                                    # "book" / "publisher" / ""
     rules: list[ShiftRule] = field(default_factory=list)
     turns: dict[int, int] = field(default_factory=dict)  # same book: page -> degrees he exported (2.4)
+    page_edits: object = None   # same book: his moved / replaced / inserted pages (2.10), a PageEdits
 
     @property
     def count(self) -> int:
@@ -274,6 +275,14 @@ def _put_back_parts(secs: list[Section], parts: list) -> list[str]:
     return changes
 
 
+def page_edits_of(rec: dict, page_count: int):
+    """His moved, replaced and inserted pages from his last export of this book (2.10)."""
+    from ..pageedits import PageEdits
+    last = _last_session(rec)
+    d = (last or {}).get("page_edits")
+    return PageEdits.from_dict(d, page_count) if d else None
+
+
 def turns_of(rec: dict) -> dict[int, int]:
     """The page turns he exported last time (page -> clockwise degrees), same book only."""
     last = _last_session(rec)
@@ -384,6 +393,20 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
             out.turns = {p: d for p, d in turns_of(rec).items() if p <= plan.page_count}
             way = {90: "right", 180: "upside down", 270: "left"}
             out.changes += [f"p. {p}: turned {way[d]}, as you turned it" for p, d in sorted(out.turns.items())]
+            ed = page_edits_of(rec, plan.page_count)
+            if ed is not None and not ed.empty:
+                gone = ed.missing_files()
+                out.page_edits = ed.without_missing_files()
+                if ed.orders:
+                    out.changes.append(f"{len(ed.orders)} page move(s) of yours put back")
+                n = len(out.page_edits.replaced) + len(out.page_edits.added())
+                if n:
+                    out.changes.append(f"{n} rescanned page(s) of yours put back")
+                if out.page_edits.tilt:
+                    out.changes.append(f"{len(out.page_edits.tilt)} page(s) you straightened by hand put back")
+                if gone:
+                    out.changes.append(f"{len(gone)} rescan file(s) of yours are not there any more: "
+                                       "those pages come from the book")
         else:
             key = publisher_key(book) or publisher_key(Path(plan.pdf_path).name)
             if key is not None:

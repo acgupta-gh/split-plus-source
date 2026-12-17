@@ -300,7 +300,7 @@ def test_pick_marked_leaves_wide_pages_and_marks_say_which_way(make_backend, tmp
     b._refresh_plan()
     marks = {r["page"]: (r["mark"], r["markText"]) for r in b.allPages.rows if r["mark"]}
     assert marks == {2: ("maybe", "Sideways? Turn right"), 4: ("maybe", "Sideways? Turn left"),
-                     6: ("wide", "Wide page"), 7: ("doubt", "Turn left? Needs you")}
+                     6: ("wide", "Wide page"), 7: ("doubt", "Turn left? Question")}
     assert b.markedCount == 3
     b.pickMarkedPages()
     assert list(b.pickedPages) == [2, 4, 7]

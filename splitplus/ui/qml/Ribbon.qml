@@ -485,21 +485,6 @@ Rectangle {
                             enabled: app.hasBook && !app.exporting && !app.bookHeld
                             onClicked: app.reanalyse()
                         }
-                        RibbonButton {
-                            objectName: "ribbonStop"
-                            glyph: ""; text: "Stop"; compact: ribbon.compact
-                            keyTip: "S"; shortcut: "Shift+F5"
-                            enabled: app.analysing
-                            onClicked: app.cancelAnalysis()
-                        }
-                        RibbonButton {
-                            objectName: "ribbonRemove"
-                            glyph: ""; text: "Remove"; compact: ribbon.compact
-                            keyTip: "D"; shortcut: "Ctrl+W"
-                            hint: "Takes the book off the list. The PDF itself is not touched."
-                            enabled: app.hasBook
-                            onClicked: app.removeSelectedBook()
-                        }
                     }
                 }
                 RibbonGroup {
@@ -524,13 +509,6 @@ Rectangle {
                         enabled: app.hasPlan
                         onClicked: app.partsEditor.openSelected()
                     }
-                    RibbonButton {
-                        objectName: "ribbonNextDoubt"
-                        large: true; glyph: ""; text: words.next
-                        keyTip: "N"; shortcut: "F8"
-                        enabled: app.needsCount > 0
-                        onClicked: ribbon.showView(-1)
-                    }
                 }
                 RibbonGroup {
                     label: "Export"
@@ -550,15 +528,9 @@ Rectangle {
                             objectName: "ribbonExportAll"
                             glyph: "\uE8F1"; text: "Export all ready (" + app.readyCount + ")"; compact: ribbon.compact
                             keyTip: "Y"
-                            hint: "Exports, one after another, every book with nothing left in doubt. Books that still need you are skipped and listed."
+                            hint: "Exports, one after another, every book with nothing left in doubt. Books that still have questions are skipped and listed."
                             enabled: app.readyCount > 0 && !app.exporting
                             onClicked: app.exportAllReady()
-                        }
-                        RibbonButton {
-                            objectName: "ribbonOpenOutput"
-                            glyph: ""; text: "Open output folder"; compact: ribbon.compact
-                            keyTip: "O"
-                            onClicked: app.openOutputFolder()
                         }
                         RibbonButton {
                             objectName: "ribbonCancelExport"
@@ -624,7 +596,7 @@ Rectangle {
                         objectName: "ribbonLooksRight"
                         large: true; glyph: ""; text: "Looks right"
                         keyTip: "L"; shortcut: "Ctrl+Enter"
-                        hint: "The start of this chapter is right: it leaves Needs you."
+                        hint: "The start of this chapter is right: it leaves Questions."
                         enabled: app.sectionIsCheck
                         onClicked: app.markLooksRight()
                     }
@@ -737,14 +709,6 @@ Rectangle {
                 objectName: "pane_pages"
                 RibbonGroup {
                     label: "Page"
-                    RibbonButton {
-                        objectName: "ribbonAllPages"
-                        large: true; glyph: ""; text: "All pages"
-                        keyTip: "P"; shortcut: "Ctrl+7"
-                        hint: "Every page small: spot sideways pages, pick several and turn them together"
-                        enabled: app.hasPlan
-                        onClicked: ribbon.showView(6)
-                    }
                     ColumnLayout {
                         Layout.preferredWidth: 104
                         spacing: 0
@@ -817,14 +781,14 @@ Rectangle {
                     }
                 }
                 RibbonGroup {
-                    label: "Fixed for you"
+                    label: words.fixed
                     RibbonButton {
                         objectName: "ribbonUndoFix"
                         large: true
                         glyph: app.selectedFix >= 0 && !app.fixApplied ? "" : ""
                         text: app.selectedFix >= 0 && !app.fixApplied ? "Redo fix" : "Undo fix"
                         keyTip: "Z"
-                        hint: app.selectedFix >= 0 ? app.fixLabel : "Pick a fix under Fixed for you."
+                        hint: app.selectedFix >= 0 ? app.fixLabel : "Pick a fix under " + words.fixed + "."
                         enabled: app.selectedFix >= 0
                         onClicked: app.toggleSelectedFix()
                     }
@@ -916,17 +880,6 @@ Rectangle {
                             hint: "Also export the cover and contents pages as a file."
                             onChangedByHim: function(on) { app.setIncludeFrontMatter(on) }
                         }
-                        RibbonCombo {
-                            objectName: "sizeCap"
-                            boxWidth: ribbon.compact ? 140 : 168
-                            popupWidth: 250
-                            shortModel: ["Size: no limit", "Size: 10 MB", "Size: 25 MB", "Size: 50 MB"]
-                            keyTip: "S"
-                            model: app.sizeCapOptions
-                            currentIndex: app.sizeCapIndex
-                            hint: "For WhatsApp or e-mail: bigger chapters are split into Part 1, Part 2…"
-                            onActivated: function(i) { app.setSizeCap(i) }
-                        }
                     }
                 }
                 RibbonGroup {
@@ -938,7 +891,7 @@ Rectangle {
                         Label { text: "Chapters"; font.pixelSize: 12; color: Theme.subtext }
                         RibbonCombo {
                             objectName: "naming"
-                            boxWidth: ribbon.compact ? 136 : 176
+                            boxWidth: ribbon.compact ? 108 : 176
                             popupWidth: 330
                             shortModel: ["Book - Ch-06 - Title", "06 Title", "Chapter 06 - Title"]
                             keyTip: "N"
@@ -950,7 +903,7 @@ Rectangle {
                         Label { text: "Papers"; font.pixelSize: 12; color: Theme.subtext }
                         RibbonCombo {
                             objectName: "layout"
-                            boxWidth: ribbon.compact ? 136 : 176
+                            boxWidth: ribbon.compact ? 108 : 176
                             popupWidth: 330
                             shortModel: ["Two files", "One file", "Two folders"]
                             keyTip: "P"
@@ -963,28 +916,42 @@ Rectangle {
                 }
                 RibbonGroup {
                     label: "Quality and size"
-                    ColumnLayout {
-                        spacing: 2
+                    RowLayout {             // three stacked boxes would not fit the ribbon's height
+                        spacing: 6
                         RibbonCombo {
                             objectName: "preset"
                             caption: "Quality"
-                            boxWidth: ribbon.compact ? 140 : 168
+                            boxWidth: ribbon.compact ? 90 : 120
                             keyTip: "Q"
                             model: app.presetOptions
                             currentIndex: app.presetIndex
                             hint: app.presetMeaning
                             onActivated: function(i) { app.setPreset(i) }
                         }
-                        RibbonCombo {
-                            objectName: "compression"
-                            boxWidth: ribbon.compact ? 140 : 168
-                            popupWidth: 250
-                            shortModel: ["Compression: off", "Smaller (identical)", "Much smaller"]
-                            keyTip: "Z"
-                            model: app.compressionOptions
-                            currentIndex: app.compressionIndex
-                            hint: app.compressionMeaning
-                            onActivated: function(i) { app.setCompression(i) }
+                        ColumnLayout {
+                            spacing: 2
+                            RibbonCombo {
+                                objectName: "compression"
+                                boxWidth: ribbon.compact ? 100 : 124
+                                popupWidth: 250
+                                shortModel: ["Compress: off", "Smaller", "Much smaller"]
+                                keyTip: "Z"
+                                model: app.compressionOptions
+                                currentIndex: app.compressionIndex
+                                hint: app.compressionMeaning
+                                onActivated: function(i) { app.setCompression(i) }
+                            }
+                            RibbonCombo {
+                                objectName: "sizeCap"
+                                boxWidth: ribbon.compact ? 100 : 124
+                                popupWidth: 250
+                                shortModel: ["Size: any", "Size: 10 MB", "Size: 25 MB", "Size: 50 MB"]
+                                keyTip: "S"
+                                model: app.sizeCapOptions
+                                currentIndex: app.sizeCapIndex
+                                hint: "For WhatsApp or e-mail: bigger chapters are split into Part 1, Part 2…"
+                                onActivated: function(i) { app.setSizeCap(i) }
+                            }
                         }
                     }
                 }
@@ -1033,17 +1000,6 @@ Rectangle {
                             font.pixelSize: 12
                             color: Theme.subtext
                         }
-                    }
-                }
-                RibbonGroup {
-                    label: "Look"
-                    RibbonButton {
-                        objectName: "ribbonDark"
-                        large: true
-                        glyph: app.darkLook ? "" : ""
-                        text: app.darkLook ? "Light look" : "Dark look"
-                        keyTip: "L"
-                        onClicked: app.setDarkLook(!app.darkLook)
                     }
                 }
                 RibbonGroup {

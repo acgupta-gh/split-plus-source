@@ -185,9 +185,11 @@ def build_mock_books() -> list[BookEntry]:
         "mock/accountancy_textbook.pdf", 296, page_labels=labels, rescan=[
             RescanItem(57, "45", "Text cut off at the left edge"),
             RescanItem(88, "76", "Page is blurry: the lower half cannot be read"),
-            RescanItem(143, "131-132", "Printed pages 131-132 are missing"),
+            RescanItem(143, "131-132", "Printed pages 131-132 are missing", "missing", (142, 143), after=142),
+            RescanItem(150, "138, 137", "PDF pages 150-151 are in the wrong order (their printed numbers run 138, 137).",
+                       "order", (150, 151), (151, 150)),
             RescanItem(201, "189", "Page is very faint"),
-            RescanItem(240, "228", "Page repeated: it is the same as page 239"),
+            RescanItem(240, "228", "Page repeated: it is the same as page 239", "copy", (239, 240)),
             RescanItem(268, "256", "Only half the page was scanned"),
         ])
     for e in entries:

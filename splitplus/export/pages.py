@@ -3,6 +3,7 @@
 A page is COPIED (PyMuPDF insert_pdf, no re-render, rotation set losslessly)
 unless it must be re-saved:
 - it has an applied CLEAN fix (the cleaner works on pixels), or
+- he straightened it by hand (a tilt: the picture is turned in its pixels), or
 - the preset re-saves scans (dpi > 0) AND the page is a scanned picture page
   (no selectable text, one picture covering at least half of it).
 Pages with real text or drawings are never turned into pictures by a preset.
@@ -37,6 +38,7 @@ class PageFixes:
     rotate: int = 0       # clockwise degrees, 0/90/180/270
     drop: bool = False
     clean: bool = False
+    tilt: float = 0.0     # his hand straightening: degrees anticlockwise (PageEdits.tilt)
 
 
 @dataclass
@@ -46,6 +48,7 @@ class PageItem:
     page: int                          # 1-based source page
     rotate: int = 0
     cleaned: bool = False
+    tilt: float = 0.0                  # straightened by hand by this many degrees (in the picture)
     image: bytes | None = None         # re-saved picture; None = copy the page
     width: float = 0.0                 # size of the new page when image is set
     height: float = 0.0
@@ -55,6 +58,13 @@ class PageItem:
     y1: float = 1.0
     words: list | None = None          # OCR words for searchable text (textlayer.Word)
     seg: int = 0                       # which part of the output file the page belongs to
+    # a page from his rescan file (2.10): `page` stays the book page it stands for (or follows,
+    # when inserted); the picture is page `doc_page` of `doc`
+    doc: Any = None
+    doc_page: int = 0
+    inserted: bool = False
+    turned: int = 0                    # a rescan's whole turn (his), for the record
+    source_name: str = ""              # "rescan.pdf, page 2" for the record
 
     @property
     def cut(self) -> bool:
@@ -143,6 +153,20 @@ def _check_cleaned(out: Any, page_no: int) -> np.ndarray:
     return np.ascontiguousarray(out)
 
 
+def picture_step(tilt: float, cleaner: Cleaner | None) -> Cleaner | None:
+    """What the export does to the picture of a page after its quarter turn: his hand
+    straightening, then the cleaner (None = the page is not re-made as a picture by them).
+    The part-line checks measure a page's gaps on the picture this makes."""
+    if not tilt:
+        return cleaner
+    from ..quality.clean import turn_by
+
+    def step(img: np.ndarray) -> np.ndarray:
+        img = turn_by(img, tilt)
+        return cleaner(img) if cleaner is not None else img
+    return step
+
+
 def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec,
             cleaner: Cleaner | None, want_estimate: bool, y0: float = 0.0, y1: float = 1.0) -> PageItem:
     """y0 / y1: keep only that band of the upright page (a part-page cut).
@@ -150,19 +174,21 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
     page = doc[page_no - 1]
     rot = fx.rotate % 360
     item = PageItem(page=page_no, rotate=rot, y0=y0, y1=y1)
-    resave = fx.clean or (spec.dpi > 0 and is_scanned(page))
+    resave = fx.clean or bool(fx.tilt) or (spec.dpi > 0 and is_scanned(page))
     if resave:
         src_dpi = source_dpi(page)
         if spec.dpi > 0:
             dpi = min(spec.dpi, src_dpi) if src_dpi else spec.dpi
-        else:  # lossless preset, page re-saved only because it is cleaned
+        else:  # lossless preset, page re-saved only because it is cleaned or straightened
             dpi = max(150, min(300, src_dpi)) if src_dpi else 200
+        img = render(page, dpi, rot, gray=spec.grayscale and not fx.clean)
+        if fx.tilt:      # his straightening first: the cleaner's own deskew then finds ~0 and leaves it
+            from ..quality.clean import turn_by
+            img = turn_by(img, fx.tilt)
         if fx.clean:
             assert cleaner is not None  # checked before anything is written
-            img = _check_cleaned(cleaner(render(page, dpi, rot, gray=False)), page_no)
-        else:
-            img = render(page, dpi, rot, gray=spec.grayscale)
-        if item.cut and fx.clean:
+            img = _check_cleaned(cleaner(img), page_no)
+        if item.cut and (fx.clean or fx.tilt):
             # the line was placed on the page as measured; cleaning straightened it, so the
             # cut goes to the white row of THIS picture (the same for both parts of the page)
             from ..subsections.cutline import settle_cut
@@ -177,7 +203,7 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
             img = np.ascontiguousarray(img[a:b])
         data = encode(img, spec, png=(spec.dpi == 0))
         keep = True
-        if not fx.clean:
+        if not (fx.clean or fx.tilt):     # a fixed page is kept as fixed, whatever its size
             base, shared = page_resources(doc, page)
             keep = len(data) < base - PAGE_OVERHEAD + sum(shared.values())
         if keep:
@@ -187,6 +213,7 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
             h *= (y1 - y0)
             item.image, item.width, item.height = data, w, h
             item.cleaned = fx.clean
+            item.tilt = float(fx.tilt or 0.0)
             item.rotate = 0  # turned in the picture itself
             item.base_bytes = len(data) + PAGE_OVERHEAD
             return item
@@ -228,15 +255,20 @@ def estimate(items: list[PageItem]) -> float:
 def build(doc: pymupdf.Document, items: list[PageItem]) -> pymupdf.Document:
     """A new PDF from the items: runs of copied pages in one insert_pdf call."""
     out = pymupdf.open()
+
+    def where(it: PageItem) -> tuple[Any, int]:      # the document and 1-based page the picture is
+        return (it.doc, it.doc_page) if it.doc is not None else (doc, it.page)
+
     i = 0
     while i < len(items):
         it = items[i]
         if it.image is None:
+            d, first = where(it)
             j = i
             while (j + 1 < len(items) and items[j + 1].image is None
-                   and items[j + 1].page == items[j].page + 1):
+                   and where(items[j + 1])[0] is d and where(items[j + 1])[1] == where(items[j])[1] + 1):
                 j += 1
-            out.insert_pdf(doc, from_page=it.page - 1, to_page=items[j].page - 1)
+            out.insert_pdf(d, from_page=first - 1, to_page=where(items[j])[1] - 1)
             base = len(out) - (j - i + 1)
             for k in range(i, j + 1):
                 p = out[base + (k - i)]

@@ -14,7 +14,7 @@ Item {
 
         ViewHeader {
             Layout.fillWidth: true
-            title: "Fixed for you"
+            title: words.fixed
             subtitle: !app.hasPlan ? (app.hasBook ? app.bookShort + ": fixes show up here once its pages are checked."
                                                   : "Pick a book on the left.")
                     : app.bookShort + (app.checkedText !== "" ? "  ·  " + app.checkedText : "") + "  ·  " + app.fixedCount + (app.fixedCount === 1 ? " fix" : " fixes") + " in place"

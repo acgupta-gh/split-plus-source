@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QObject, Qt, QtMsgType, qInstallMessageHandler  # noqa: E402
+from PySide6.QtCore import QMetaObject, QObject, Qt, QtMsgType, qInstallMessageHandler  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from splitplus.models import Certainty, FixKind, PageFix, SubKind, SubSection, Suggestion  # noqa: E402
@@ -350,7 +350,7 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         e = _sure_book(b, tmp_path / "a.pdf")
         _doubts(e)
         b._refresh_plan()
-        QTest.keyClick(win, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(win, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)   # Needs you (2.10: Ctrl+3)
         QTest.qWait(250)
         area = win.findChild(QObject, "needsPanel")
         starts = _find(area, "needGroup_start")
@@ -396,7 +396,11 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         _click(win, _find(turn, "needCardPicture"), Qt.MouseButton.LeftButton)
         assert b.partsVm.isOpen and b.needPage == 2 and b.partsVm.questionText == "Is this page the right way up now?"
         QTest.qWait(150)
-        _click(win, win.findChild(QObject, "needTurn180"), Qt.MouseButton.LeftButton)
+        # Turn upside down now lives in Review's More menu (same name, same one Undo step)
+        QMetaObject.invokeMethod(_find(win.findChild(QObject, "reviewView"), "reviewMore"), "click")
+        QTest.qWait(200)
+        QMetaObject.invokeMethod(win.findChild(QObject, "needTurn180"), "click")
+        QTest.qWait(200)
         assert b.pageTurns == {"2": 270} and b.needPage == 4 and b.partsVm.isOpen      # 180 from the turn shown (90)
         QTest.keyClick(win, Qt.Key.Key_Escape)
         assert not b.partsVm.isOpen and win.property("view") == 1

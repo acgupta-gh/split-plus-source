@@ -114,40 +114,26 @@ Rectangle {
             active: root.view === 6
             onClicked: root.navigate(6)
         }
+        // 2.10 (his pick "A"): Needs you, Fixed for you and the Rescan list are one place,
+        // "Check", with a tab each (CheckTabs.qml); the count is the questions for him
         SideItem {
-            objectName: "navNeeds"
+            objectName: "navCheck"
             Layout.fillWidth: true
             folded: root.folded
             glyph: ""
-            name: words.needs
-            tip: app.terms.needs
+            name: "Check"
+            tip: "What Split+ found in this book: questions, auto fixes, bad pages to scan again"
+            sub: {
+                const bits = []
+                if (app.needsCount > 0) bits.push(app.needsCount + " to answer")
+                if (app.fixedCount > 0) bits.push(app.fixedCount + " fixed")
+                if (app.rescanCount > 0) bits.push(app.rescanCount + " bad")
+                return app.hasPlan ? bits.join(" · ") : ""
+            }
             count: app.needsCount
             strongBadge: true
-            active: root.view === 1
-            onClicked: root.navigate(1)
-        }
-        SideItem {
-            objectName: "navFixed"
-            Layout.fillWidth: true
-            folded: root.folded
-            glyph: ""
-            name: "Fixed for you"
-            tip: app.terms.fixed
-            count: app.fixedCount
-            active: root.view === 2
-            onClicked: root.navigate(2)
-        }
-        SideItem {
-            objectName: "navRescan"
-            Layout.fillWidth: true
-            folded: root.folded
-            glyph: ""
-            name: "Rescan list"
-            tip: app.terms.rescan
-            count: app.rescanCount
-            strongBadge: true
-            active: root.view === 3
-            onClicked: root.navigate(3)
+            active: root.view >= 1 && root.view <= 3
+            onClicked: root.navigate(-2)
         }
 
         Heading { text: "Library" }
