@@ -4,6 +4,30 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.12.0] - 2026-12-18
+
+Fewer wrong chapter starts, more chapters found on their own title page, and
+better chapter names (from the second look at the books in the class folders).
+
+- **No false start inside a chapter** from a running header printed in big
+  type, a practice heading cut short differently on each page, the contents
+  page's "Page 5 of 116" footer, a chapter's summary page before a blank page,
+  a page number misread as a chapter's first page, or the opener's name printed
+  again on the next page.
+- **A chapter starts on its own title page** when the contents list gives its
+  page one or two pages off: a sheet whose listed title is printed under its
+  own heading, a section's cover page ("Higher Order Thinking Skills"), and a
+  block whose name heads every page no longer starts again inside itself.
+- **Names:** words run together in bookmarks are spaced ("Learn By Doing:
+  Graphing Supply and Demand"), also for appendix and back sections; a name
+  beginning "Chapterwise" keeps its first word; a chapter named only by its
+  number ("Chapter 4") takes the title its first page prints in big type.
+- **Checked against 349 books before and after:** four of these rules were
+  narrowed where they had lost a real start: chapters whose names only end
+  alike, a sub-heading part-way down a page, an "Answer" heading over a
+  question naming the chapter, and a big heading naming its own section.
+- Checks: full (tools.checks)
+
 ## [2.11.0] - 2026-12-18
 
 Chapters found on more kinds of book (from a check of the books in the class

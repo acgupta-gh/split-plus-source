@@ -127,8 +127,62 @@ def _split_run(word: str, vocab: Counter) -> str:
     return " ".join(word[a:b] for a, b in seg)
 
 
+def _small_tail_or_run(piece: str, vocab: Counter) -> str:
+    out = _split_run(piece, vocab) if len(piece) >= 10 else piece
+    return out if out != piece else _small_tail(piece, vocab)
+
+
+def drop_own_initials(title: str) -> str:
+    """'Practice Set-3 Ps': a last word that is only the initials of the
+    words before it (the book's own label, 'PS') is not part of the name."""
+    m = re.match(r"^(.*\S)\s+([A-Za-z]{2,4})$", title)
+    if not m:
+        return title
+    words = [w for w in re.findall(r"[A-Za-z]+", m.group(1)) if w.lower() not in SMALL]
+    if len(words) >= len(m.group(2)) and "".join(w[0] for w in words[:len(m.group(2))]).lower() == m.group(2).lower():
+        return m.group(1).rstrip(" -,:")
+    return title
+
+
+def _split_camel(word: str) -> str:
+    """Words run together with their capitals kept ('LearnByDoing',
+    'PuttingItTogether'): split where a small letter meets a capital, when every
+    piece keeps 2+ letters. A short word with one capital inside ('McGraw',
+    'PowerPoint') stays."""
+    pieces = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", word)
+    if "".join(pieces) != word or len(pieces) < 2 or any(len(x) < 2 for x in pieces[1:]):
+        return word
+    if len(pieces) == 2 and len(word) < 12:
+        return word
+    return " ".join(pieces)
+
+
+TAIL_SMALL = ("and", "of", "in", "to", "the", "for", "with", "on", "by", "from", "into")
+
+
+def _small_tail(piece: str, vocab: Counter) -> str:
+    """A piece of a capitals-run name with a joining word glued to its end
+    ('Supplyand', 'Changesin'): split it off where the rest is a word the book prints."""
+    lw = piece.lower()
+    for s in sorted(TAIL_SMALL, key=len, reverse=True):
+        head = lw[:-len(s)]
+        if lw.endswith(s) and len(head) >= 4 and vocab[head] >= 3 and vocab[lw] < 3:
+            return f"{piece[:-len(s)]} {piece[-len(s):]}"
+    return piece
+
+
 def split_runs(title: str, vocab: Counter) -> str:
-    return re.sub(r"[A-Za-z]{10,}", lambda m: _split_run(m.group(0), vocab), title)
+    t = re.sub(r"[A-Za-z]{10,}", lambda m: _split_run(m.group(0), vocab), title)
+
+    def camel(m: re.Match) -> str:
+        out = _split_camel(m.group(0))
+        if out == m.group(0):
+            return out
+        return " ".join(_small_tail_or_run(x, vocab) for x in out.split())
+    t = re.sub(r"(?<![A-Za-z])[A-Za-z]{8,}(?![A-Za-z])", camel, t)
+    # 'Module1:Economic' -> 'Module 1: Economic'
+    t = re.sub(r"(?i)\b(module|unit|chapter|lesson|part|section|topic)(?=\d)", r"\1 ", t)
+    return re.sub(r"(?<=\w):(?=[A-Za-z])", ": ", t)
 
 
 def _junk_row(text: str, vocab: Counter) -> bool:
@@ -243,6 +297,34 @@ def _known_share(title: str, vocab: Counter) -> float:
     return sum(1 for w in ws if vocab[w] >= 2) / len(ws)
 
 
+def trim_junk_tail(title: str, vocab: Counter) -> str:
+    """'Cash Flow Statement TDPIC-Wl iE QUE iTID i': a banner the scan
+    garbled, glued after the name. A trailing run of 3+ pieces that are broken
+    bits (1-2 letters, not a joining word) or words the book never prints
+    again is dropped when at least two of the book's words stay."""
+    toks = title.split()
+
+    def junk(tok: str) -> bool:
+        ws = re.findall(r"[A-Za-z]+", tok)
+        return not ws or all((len(w) <= 2 and w.lower() not in SMALL) or (len(w) >= 3 and vocab[w.lower()] < 2)
+                             for w in ws)
+    k = len(toks)
+    while k > 0 and junk(toks[k - 1]):
+        k -= 1
+    keep = toks[:k]
+    if len(toks) - k >= 3 and sum(1 for w in keep if len(w) >= 3 and vocab[letters(w)] >= 2) >= 2:
+        return " ".join(keep).rstrip(" -,:")
+    return title
+
+
+def _ocr_key(word: str) -> str:
+    """A word with a scan's usual look-alikes evened out."""
+    w = word.lower()
+    for a, b in (("rn", "m"), ("vv", "w"), ("nv", "m"), ("cl", "d"), ("0", "o")):
+        w = w.replace(a, b)
+    return re.sub(r"[il1j|!]", "i", w)
+
+
 def repair_words(title: str, vocab: Counter) -> str:
     """A word the scan misread is replaced by the book's own spelling of it.
     Only a same-length misreading ('Accounring' -> 'Accounting', one letter
@@ -250,6 +332,7 @@ def repair_words(title: str, vocab: Counter) -> str:
     right form is printed at least ten times as often: a real but rarer word
     ('Basics' beside 'Basis') is never touched. A word the scan split
     ('C omparative') is joined first when the joined word is the book's."""
+    title = re.sub(r"(?<=[A-Za-z])0(?=[A-Za-z])", "o", title)     # 'EcoN0Mlc': a nought inside a word
     title = re.sub(r"\b([A-Za-z]) ([a-z]{3,})\b",
                    lambda m: (m.group(1) + m.group(2)) if vocab[(m.group(1) + m.group(2)).lower()] >= 3
                    else m.group(0), title)
@@ -265,6 +348,15 @@ def repair_words(title: str, vocab: Counter) -> str:
             common = [v for v, c in vocab.items() if c >= 10 and len(v) >= 5]
         near = [v for v in common if len(v) == len(lw)]
         best = difflib.get_close_matches(lw, near, n=1, cutoff=0.8)
+        if not best:
+            # the usual misreadings of a scan, evened out ('Unenvloyrnent' ->
+            # 'unemployment', 'MathematlcaJ' -> 'mathematical'; 2.12, F5)
+            key = _ocr_key(lw)
+            best = [v for v in common if abs(len(v) - len(lw)) <= 2 and _ocr_key(v) == key][:1]
+            if not best and len(lw) >= 8:
+                like = [v for v in common if abs(len(v) - len(lw)) <= 2 and v[0] == lw[0]
+                        and v[-2:] == lw[-2:]]      # same ending: never another form ('debenture(s)')
+                best = difflib.get_close_matches(key, like, n=1, cutoff=0.86)
         if not best or vocab[best[0]] < 10 * max(1, vocab[lw]):
             return w
         v = best[0]
@@ -454,6 +546,62 @@ def _on_contents(title: str, contents_words: list[str]) -> bool:
 # ---------------------------------------------------------------------------
 # the tidy-up
 
+RE_NUMBER_ONLY = re.compile(r"^\W*(?:chapter|unit|lesson|ch)?\W*(\d{1,3})\W*$", re.I)
+
+
+def _biggest_name(book: Book, page, vocab: Counter) -> str:
+    """The name a chapter's opening page prints in its biggest type (top 60%
+    of the page), for a chapter whose name is only its number ('Chapter 4' over
+    'Presentation of Data', '2' beside 'Theory of Consumer Behaviour'). "" when
+    no line stands out from the body text or its words are not the book's."""
+    def once(s: str) -> str:
+        return re.sub(r"^(.{4,}?)\s+\1$", r"\1", s.strip())         # text drawn twice: 'X, X,'
+    body_sizes = sorted(r.size for r in page.rows if len(letters(once(r.text))) >= 20)
+    body = body_sizes[len(body_sizes) // 2] if body_sizes else 0.0
+    running = _running(book)
+    cands = []
+    for r in sorted(page.rows, key=lambda r: r.y):
+        big = bool(body) and r.size >= 1.4 * body
+        if r.y >= 0.7 or (letters(r.text) in running and not big) or RE_PART.match(norm_heading(r.dense)) \
+                or re.match(r"^\W*part\W", r.readable, re.I):
+            continue        # (the chapter's own name may run along its pages' tops in small type)
+        text, _ = _clean_row(re.sub(r"(?i)^\W*(?:unit|lesson|module)\W*\d{1,3}\W*", "", once(r.readable)))
+        if len(letters(text)) < 4 or not re.search(r"[A-Za-z]{3}", text) or _junk_row(text, vocab):
+            continue
+        cands.append((r.size, r.y, text))
+    if not cands:
+        return ""
+    top = max(sz for sz, _, _ in cands)
+    if body and top < 1.4 * body:
+        return ""
+    out, last = [], None
+    for sz, y, text in cands:
+        if sz < 0.8 * top:
+            continue
+        if last is not None and y - last > 0.18 or len(out) == 3:
+            break               # (one name in very big type sits up to a sixth of the page per line)
+        out.append(text)
+        last = y
+    name = re.sub(r"\s+", " ", " ".join(out)).strip(" -,.")
+    return name if len(letters(name)) >= 5 and _known_share(name, vocab) >= 0.6 else ""
+
+
+def _name_numbered(book: Book, chapters: list[Section], vocab: Counter) -> None:
+    """Chapters named only by their number take the name their opening page
+    prints big (2.12, F5). A scanned page read only in its top and bottom bands
+    is read whole first (few pages: only these)."""
+    bare = [s for s in chapters if RE_NUMBER_ONLY.match(s.title or "") and 1 <= s.start_page <= book.n]
+    if not bare:
+        return
+    unread = [s.start_page for s in bare if not book.page(s.start_page).full]
+    seen = book.peek(unread[:40]) if unread and book.peek is not None else {}
+    for s in bare:
+        name = _biggest_name(book, seen.get(s.start_page, book.page(s.start_page)), vocab)
+        if name:
+            s.number = s.number or RE_NUMBER_ONLY.match(s.title).group(1).lstrip("0") or "0"
+            s.title = name
+
+
 def polish(book: Book, sections: list[Section]) -> None:
     for s in sections:
         s.title = roman_appendix(s.title)
@@ -466,6 +614,8 @@ def polish(book: Book, sections: list[Section]) -> None:
     entries = [e.get("title", "") for e in book.entries]
     contents_words = sorted({w.lower() for no in book.contents_pages if 1 <= no <= book.n
                              for r in book.page(no).rows for w in RE_WORD.findall(r.readable) if len(w) >= 4})
+
+    _name_numbered(book, chapters, vocab)
 
     # names
     for s in chapters:
@@ -496,11 +646,21 @@ def polish(book: Book, sections: list[Section]) -> None:
             new = old
         new = re.sub(r"(?<=[a-z])'(?=[a-z]{4})", "-", new)     # "Multi'disciplinary": a hyphen read as a speck
         new, lead = lead_number(_misread_first(_tidy(new), vocab))
-        new = _tidy(repair_words(split_runs(new, vocab), vocab))
+        new = _tidy(trim_junk_tail(repair_words(split_runs(new, vocab), vocab), vocab))
         if len(letters(new)) >= 3:
             s.title = new
         if lead and not s.number:
             s.number = lead                 # 'C-7: Problems ...' is chapter 7
+
+    # other named sections (an appendix, a back section) are re-spaced the same
+    # way ('IntroductiontoGraphsinEconomics', 2.12, F5)
+    for s in sections:
+        if s.kind not in (SectionKind.CHAPTER, SectionKind.FRONT_MATTER) and s.title:
+            new = _tidy(split_runs(s.title, vocab))
+            if len(letters(new)) >= 3:
+                s.title = new
+        if s.kind != SectionKind.FRONT_MATTER and s.title:
+            s.title = drop_own_initials(s.title)
 
     # numbers: fill a missing or misread one where both neighbours agree
     def num(s: Section) -> int | None:

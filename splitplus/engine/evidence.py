@@ -190,6 +190,7 @@ def glued_dotted(piece: str) -> tuple[int, int, str] | None:
     return None
 
 
+RE_FOOTER_ENTRY = re.compile(r"^\W{0,2}(?:page|pg)\W{0,2}\d{1,4}\W{0,2}(?:of)?\W{0,2}$")
 RE_F_OF = re.compile(r"^\W{0,2}(?:page|pg|p)?\W{0,2}(\d{1,4})\W{0,2}of\W{0,2}(\d{1,4})\W{0,2}$")
 
 
@@ -329,9 +330,20 @@ def map_printed(book: Book, series: str, num: int) -> tuple[int | None, int]:
 def folio_restart_pass(book: Book) -> None:
     """Printed numbering that restarts: chapter-page folios (15.1) and series (A-1, QP-1)."""
     last = None
+    plain = {pdf: pr for ser, pr, pdf in book.folios if not ser}
+
+    def in_plain_run(no: int) -> bool:
+        # plain page numbers in step on both sides ('145' before, '147' after):
+        # the page is plain page 146, its '1.1' a misread (2.12, F3)
+        before = [(q, plain[q]) for q in (no - 1, no - 2) if q in plain]
+        after = [(q, plain[q]) for q in (no + 1, no + 2) if q in plain]
+        return any(qa - qb == pa - pb for qb, pb in before for qa, pa in after)
+
     for start, c in sorted((s, c) for c, s in book.dotted.items()):
         if last is not None and not (last < c <= last + 3):
             continue      # "40.1" amid chapters 21 and 22: a misread folio
+        if c not in book.chapter_runs and in_plain_run(start):
+            continue
         last = c
         book.add(start, Clue("folio", 0.45, "chapter", f"Chapter {c}", c, f"printed pages restart at {c}.1")
                  if start not in book.by_length else
@@ -679,6 +691,93 @@ def _numbered_header(book: Book, p: Page, r: Row) -> bool:
     return hits >= 2
 
 
+def _same_header(a: str, b: str) -> bool:
+    """Two letter keys are one header line read twice: fuzzily equal, or the
+    shorter one almost whole inside the longer one ('ntacuetugeconomics' + 'e'
+    against the same + 'trankbooier': a poor text layer adds junk letters)."""
+    if len(a) < 10 or len(b) < 10:
+        return False
+    if similar(a, b, 0.75):
+        return True
+    short, long_ = sorted((a, b), key=len)
+    m = difflib.SequenceMatcher(None, short, long_, autojunk=False).find_longest_match(0, len(short), 0, len(long_))
+    return m.size >= max(10, 0.8 * len(short)) and m.size >= 0.6 * len(long_)
+
+
+def _header_seen_before(book: Book, p: Page, r: Row) -> bool:
+    """A big line at the top of the page that two or more of the six pages
+    BEFORE it carry at their top (in any type size: a broken text layer gives
+    the same header 8 to 17 points): the book's running header,
+    misread here (its page number read as letters, junk letters after it, a
+    huge type size from a broken text layer), never a title (2.12, F3: question
+    banks split mid-chapter on '184 ~ NTA ... Economics'). Only pages before
+    count: a chapter's title is the running header of the pages AFTER its opener."""
+    if r.y >= 0.14 or re.match(r"^\W{0,2}\d{1,2}(?!\d)\W", r.text.strip() + " "):
+        return False        # '9  PRACTICE SET': an opener's own number, under a header 'Practice Set-8'
+    key = letters(r.text)
+    if len(key) < 14:
+        return False        # 'practiceset', 'sampletest': a kind of section, not a book's header
+    own = _roman_tail(r.text)
+    hits = 0
+    for q in range(max(1, p.no - 6), p.no):
+        if q in book.contents_pages:
+            continue
+        qp = book.page(q)
+        if any(t.y < 0.14 and _same_header(key, letters(t.text)) and not _romans_clash(own, t.text) for t in qp.rows):
+            hits += 1
+    if hits >= 2:
+        return True
+    # the chapter that opened one or two pages before, its name in big type:
+    # this page's big top line repeating that name is its running header
+    # ('Analysis of Financial Statements [IIB' under the opener 'ANALYSIS OF
+    # FINANCIAL STATEMENTS' the page before)
+    for q in (p.no - 1, p.no - 2):
+        if q < 1 or q in book.contents_pages:
+            continue
+        qp = book.page(q)
+        big = [t for t in qp.rows if 0.08 <= t.y < 0.4 and book.rel(qp, t) >= 1.5 and len(letters(t.text)) >= 3]
+        first = min((t for t in qp.rows if t.y >= 0.08 and len(letters(t.text)) >= 3), key=lambda t: t.y, default=None)
+        if not big or first not in big:
+            continue        # q does not open with its big line: a sub-heading under body text
+            # ('What Factors Affect Demand?' mid-page) names no chapter (fix after the 2.12 sweep)
+        name = letters(" ".join(t.text for t in sorted(big, key=lambda t: t.y)[:3]))
+        if len(name) >= 14 and _same_header(key, name) and not _romans_clash(own, name):
+            return True
+    return False
+
+
+def _romans_clash(own: str, other: str) -> bool:
+    """Both lines end in a roman number, and not the same one ('... - I' and
+    '... - II'); a misread header's stray 'I' against a clean one is no clash."""
+    theirs = _roman_tail(other)
+    return bool(own and theirs and own != theirs)
+
+
+def _title_is_header(book: Book, q: int, tk: str) -> bool:
+    """The listed title stands in the header band of page q and of two or more
+    other pages within six of it: their running header, not a title printed
+    once (2.12, F3: a block's name over its odd pages made a start two pages
+    after the block's own opener)."""
+    def heads(no: int) -> bool:
+        # a running header is small print; a big heading that opens a page and
+        # names the section ('Total U.S. Government Spending', 'STATE AND LOCAL
+        # GOVERNMENT SPENDING') is no header (fix after the 2.12 sweep)
+        if not 1 <= no <= book.n:
+            return False
+        page = book.page(no)
+        return any(tk in letters(r.text) for r in edge_rows(page) if r.y < 0.5 and book.rel(page, r) <= 1.2)
+    if not heads(q):
+        return False
+    return sum(1 for o in range(q - 6, q + 7) if o != q and heads(o)) >= 2
+
+
+def _roman_tail(text: str) -> str:
+    """The roman number a heading ends with, page numbers dropped ('Financial
+    Statements - II 45' -> 'ii'): chapters I and II of one name are two chapters."""
+    m = re.search(r"(?i)(?<![a-z])([ivx]{1,4})\W*$", re.sub(r"[\d\W]+$", "", text.strip()))
+    return m.group(1).lower() if m else ""
+
+
 def _sunk_title(book: Book, p: Page) -> None:
     """A chapter that opens on a fresh page with a sunk top: nothing at all is
     printed in the top fifth of the page (a banner picture at most), then the
@@ -853,7 +952,7 @@ def heading_pass(book: Book, mode_hint: str | None) -> None:
                 wordy = sum(1 for t in toks if re.fullmatch(r"[A-Z]?[a-z]+|[A-Z]+", t)) / max(1, len(toks))
                 if words and junk <= 0.15 * max(1, len(rd)) and sum(len(w) for w in words) >= 5 \
                         and wordy >= 0.75 and not RE_INNER.search(letters(rd)) and not RE_SUBNUM.match(rd) \
-                        and len(cover) < 2:
+                        and len(cover) < 2 and not _header_seen_before(book, p, r):
                     best_big = (r, rel, idx)
                 elif idx <= 1 and RE_BACK_SECTION.match(letters(rd)):
                     if prev is None:
@@ -1221,7 +1320,9 @@ def contents_pass(book: Book, front_span: int) -> None:
         if not is_contents:
             continue
         book.contents_pages.add(p.no)
-        entries.extend(found)
+        # the contents page's own footer 'Page 5 of 116' is not an entry
+        # ('Page 5 of' at page 116: a one-page chapter at the end, 2.12)
+        entries.extend(e for e in found if not RE_FOOTER_ENTRY.match(dense(e["title"])))
     dotted_share = sum(1 for e in entries if "." in e["num"]) / max(1, len(entries))
     if dotted_share >= 0.6:
         # a stray plain number is a misread; a lettered series (P.1, A.3) is not
@@ -1403,6 +1504,8 @@ def map_contents(book: Book) -> None:
             for q in (target, target - 1, target + 1, target - 2, target + 2):
                 if q != target and (book.chapter_of(q) or (0, 1))[1] > 1:
                     continue      # the page number says it is inside a chapter: the title is its running header
+                if q != target and _title_is_header(book, q, tk):
+                    continue      # a block's name ('Twenty-Twenty Chapterwise Practical Questions') heading its pages
                 if 1 <= q <= book.n and q not in book.contents_pages and (
                         _title_on_page(book, book.page(q), tk)
                         or (q == target and book.page(q).rows and prints_title(book.page(q).rows, tk, 0.5)

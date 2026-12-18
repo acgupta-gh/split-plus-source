@@ -104,7 +104,9 @@ def score_page(no: int, clues: list[Clue]) -> Start:
         # is the end of its name, and 'Chapter 1' under it is the first block of answers
         # ('Answers: Sample Paper 3' is one paper's: its number stays)
         kind, number = "scheme", None
-    title = re.sub(r"^(?i:c\W?h\W?a\W?p\W?t\W?e\W?r)\W*(?=[A-Za-z])", "", title).strip() or title
+    # 'Chapter: Cost', 'ChapterCost' lose the word; 'Chapterwise ...' keeps its name (2.12, F5)
+    title = re.sub(r"^(?:(?i:c\W?h\W?a\W?p\W?t\W?e\W?r)\W+|[Cc]hapter(?=[A-Z][a-z]))(?=[A-Za-z])", "",
+                   title).strip() or title
     return Start(no, score, families, kind, title, number, list(clues))
 
 
@@ -150,6 +152,34 @@ def snap_to_headings(book: Book) -> None:
         return any(c.source == "heading" and c.kind == "unit" and _alike(c.title, m.title)
                    for c in book.clues.get(q, []) for m in movable if m.source == "contents" and m.title)
 
+    def printed_here(q: int, movable: list[Clue]) -> bool:
+        """q prints the listed title under a heading of its own: the entry's own
+        page, a page or two from where its number lands (2.12, F2: 'CS-02
+        Theory Base ...' under 'Comprehensive Sheet-2', listed two pages early)."""
+        def own_heading(kind: str) -> bool:
+            # an answers heading ('Answer' over a worked solution that says
+            # 'Prepare a cash flow statement') is not a chapter's own heading
+            # (fix after the 2.12 sweep: a book's cash flow chapter moved there, SURE)
+            return any(c.source == "heading" and c.weight >= 0.3 and (
+                c.kind in ("chapter", "paper", "") or (c.kind == "scheme" and kind == "scheme"))
+                for c in book.clues.get(q, []))
+        return any(c.note == TITLE_PRINTED and c.title and c.title == m.title and own_heading(m.kind)
+                   for c in book.clues.get(q, []) for m in movable)
+
+    def title_page_named(q: int, movable: list[Clue]) -> bool:
+        """q is a title page (a few words in large type, nothing else) whose
+        words are the listed title's, a page or three before where its number
+        lands: the section's cover ('Higher Order Thinking Skills' for 'Higher
+        Order Thinking Skills (HOTS) Questions', 2.12, F2)."""
+        if not any(m.source == "contents" and m.title for m in movable) or not callable(getattr(book, "page", None)):
+            return False
+        if q <= max(book.contents_pages, default=0) or not _title_page(book, q):
+            return False        # the book's own cover ('ACCOUNTANCY') names no section
+        words = letters(" ".join(r.text for r in book.page(q).rows if len(letters(r.text)) >= 3))
+        return len(words) >= 10 and any(
+            m.source == "contents" and m.title and words in letters(m.title)
+            and len(words) >= 0.5 * len(letters(m.title)) for m in movable)
+
     moves = []
     for no, clues in list(book.clues.items()):
         movable = [c for c in clues if c.source in ("contents", "folio")]
@@ -159,7 +189,8 @@ def snap_to_headings(book: Book) -> None:
             if q > no and any(c.note == TITLE_PRINTED for c in movable):
                 break       # the contents title is printed on this very page: the section does not open later
             if 1 <= q <= book.n and ((heading_w(q) >= 0.45 and fits(q, movable, no))
-                                     or (q < no and named_unit(q, movable))):
+                                     or (q < no and named_unit(q, movable)) or printed_here(q, movable)
+                                     or (q < no and title_page_named(q, movable))):
                 between = range(min(q, no) + 1, max(q, no))
                 if any(heading_w(b) >= 0.45 for b in between):
                     break
@@ -304,6 +335,21 @@ def _divider_pair(book: Book, a: "Start", b: "Start") -> bool:
     return a.kind in ("part", "unit") or _says_part(book, a.page)
 
 
+def _numbered_inside(book: Book, no: int) -> bool:
+    """The page's header line carries a printed page number well inside a
+    chapter's own numbering ('Cost  6.59'): a page of the chapter before, never
+    a divider before the next one (2.12, F3: a 'POWER BOOSTER' summary page,
+    then a blank page, then chapter 7's opener)."""
+    for r in book.page(no).rows:
+        if r.y >= 0.08:
+            continue
+        for piece in (r.pieces[0], r.pieces[-1]) if r.pieces else ():
+            m = re.fullmatch(r"\W{0,2}(\d{1,2})\s?\.\s?(\d{1,3})\W{0,2}", piece)
+            if m and int(m.group(2)) >= 3 and len(letters(r.text)) >= 3:
+                return True
+    return False
+
+
 def _divider_before(book: Book, opener: int, floor: int) -> int | None:
     """A divider page (Part A, Unit 6, Sample Papers, Examination Corner) just
     before an opener, with at most one empty page between: the divider is
@@ -320,7 +366,7 @@ def _divider_before(book: Book, opener: int, floor: int) -> int | None:
                     and (_says_part(book, d) or _empty(book, d))):
                 continue
         p = book.page(d)
-        if _in_chapter_run(book, d) or book.blank_page(d):
+        if _in_chapter_run(book, d) or book.blank_page(d) or _numbered_inside(book, d):
             continue      # a blank page is never a start, nor a divider
         if _empty(book, d) or _picture_page(book, d):
             # an image-only divider (a picture, no readable words) is upright;
@@ -591,6 +637,30 @@ def _counted_papers(book: Book) -> set[int]:
     return out
 
 
+def _clipped_alike(a: str, b: str) -> bool:
+    """Two letter keys are one title read with its first few letters clipped or
+    garbled: at most 6 letters apart in length, and the same from the shorter
+    one's 4th letter on ('eyourpreparedness' / 'scaleyourpreparedness'; a
+    misread header 'elntacuetugeconomics' / 'dntacuetugeconomics')."""
+    short, long_ = sorted((a, b), key=len)
+    if len(long_) - len(short) > 6:
+        return False
+    same = 0
+    while same < len(short) and short[-1 - same] == long_[-1 - same]:
+        same += 1
+    return same >= len(short) - 3
+
+
+def _opens_with_title(book: Book, no: int) -> bool:
+    """The page's first line of print below the header band is a big title
+    (twice body size or more, in the top 30%): the page opens a section, even
+    when its 'Chapter' word is set under the name (2.12: 'DISSOLUTION OF
+    PARTNERSHIP FIRM' over 'Chapter', just after an answer key)."""
+    p = book.page(no)
+    rows = sorted((r for r in p.rows if len(letters(r.text)) >= 3 and r.y >= 0.11), key=lambda r: r.y)
+    return bool(rows) and rows[0].y < 0.3 and book.rel(p, rows[0]) >= 1.6
+
+
 def _first_line(book: Book, no: int, y: float) -> bool:
     """The line at y is the page's first line of text at body size or larger
     (only a running header in the top 7% may sit above it)."""
@@ -758,15 +828,30 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
     cands = [c for c in cands if c.score >= 0.3]
     # big titles that recur on many pages are in-chapter headings ("HOTS", "Exercises")
     big = Counter()
+    tails: dict[str, list[str]] = {}
     for c in cands:
         for cl in c.clues:
             if cl.note == "big title at the top":
-                big[letters(cl.title)[:20]] += 1
+                k = letters(cl.title)
+                big[k[:20]] += 1
+                if len(k) >= 14:
+                    tails.setdefault(k[-14:], []).append(k)
+
+    def recurs(title: str) -> bool:
+        k = letters(title)
+        if big[k[:20]] >= 3:
+            return True
+        # a scan clips a title's first letters differently each time ('eyour
+        # Preparedness', 'Scale Your Preparedness'): the same title, its first
+        # few letters lost (2.12, F3). Titles that only END alike are different
+        # ones ('Quadratic Functions and Graphs', 'Linear Functions and Graphs';
+        # 'MODULE: PERFECT COMPETITION', 'Self Check: Defining Perfect Competition')
+        return len(k) >= 14 and sum(1 for o in tails.get(k[-14:], ()) if _clipped_alike(k, o)) >= 3
     for c in cands:
         if any(cl.source == "series" and cl.kind == "paper" for cl in c.clues) or \
                 ("series" in c.families and mode_hint == "sample_paper"):
             continue      # a numbered run of look-alike papers, not an in-chapter heading
-        drop = [cl for cl in c.clues if cl.note == "big title at the top" and big[letters(cl.title)[:20]] >= 3]
+        drop = [cl for cl in c.clues if cl.note == "big title at the top" and recurs(cl.title)]
         if drop:
             keep = [cl for cl in c.clues if cl not in drop]
             nc = score_page(c.page, keep)
@@ -894,7 +979,7 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
         mapped_here = any(cl.source in ("contents", "bookmarks") for cl in s.clues)
         heads = [cl for cl in s.clues if cl.source == "heading" and cl.kind in ("paper", "chapter", "scheme")]
         if current == "scheme" and kind in ("paper", "chapter", "") and not mapped_here and heads \
-                and (not any(_top_of_page(book, s.page, cl.y) for cl in heads)
+                and (not (any(_top_of_page(book, s.page, cl.y) for cl in heads) or _opens_with_title(book, s.page))
                      or (kind == "paper" and all(cl.weight < 0.6 for cl in heads)
                          and not any(cl.source == "series" for cl in s.clues))):
             # inside an answers block, a paper's name printed part-way down a page,
