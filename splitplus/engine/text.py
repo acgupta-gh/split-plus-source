@@ -90,7 +90,7 @@ RE_CHAPTER = re.compile(r"^.{0,3}?(?:chap[tl]er|chap\.|lesson)[-:.]?((?:\d|[ol](
 # "CH-2 PRINCIPLES OF MANAGEMENT", "Ch. IV Money": the word chapter cut to "Ch", always followed by
 # its number (read on the readable text: in dense text the roman "I" runs into the title)
 RE_CH_ABBR = re.compile(r"^\W{0,3}[Cc][Hh]\s?[-.:]\s?([1-9]\d?|[IVX]{1,4}|[Il1])(?!\s*[-:.]?\s*[Mm]arks?\b)(?=\s+[A-Za-z]{3}|\s*[-:.]\s*[A-Za-z]{3}|\s*$)")
-RE_UNIT = re.compile(r"^.{0,2}?(?:unit|module)[-:.]?(\d{1,2}|[ivx]{1,4})(?![a-z0-9])")
+RE_UNIT = re.compile(r"^.{0,2}?(?:unit|module)[-:.\u2010-\u2014\u2212]?(\d{1,2}|[ivx]{1,4})(?![a-z0-9])")
 RE_PART = re.compile(r"^.{0,2}?part[-:.'\"‘’]*([a-f]|\d|[ivx]{1,3})(?![^\W\d_]{2})")
 RE_PAPER = re.compile(
     r"^.{0,12}?(?:cbse|isc|icse|u-?like)?(?:sample|model|practice|mock|specimen|solved|unsolved|board|"

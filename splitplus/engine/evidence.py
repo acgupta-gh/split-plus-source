@@ -152,6 +152,8 @@ def gather(book: "Book", mode_hint: str | None) -> None:
     fit_contents(book)
     running_pass(book)
     heading_pass(book, mode_hint)
+    drop_repeated_unit_lines(book)
+    mid_chapter_pass(book)
     series_pass(book)
     folio_restart_pass(book)
     bare_page_pass(book)
@@ -188,6 +190,9 @@ def glued_dotted(piece: str) -> tuple[int, int, str] | None:
     return None
 
 
+RE_F_OF = re.compile(r"^\W{0,2}(?:page|pg|p)?\W{0,2}(\d{1,4})\W{0,2}of\W{0,2}(\d{1,4})\W{0,2}$")
+
+
 def folio_pass(book: Book) -> None:
     """Collect printed page numbers from the header and footer bands."""
     votes: dict[int, Counter] = defaultdict(Counter)
@@ -195,6 +200,12 @@ def folio_pass(book: Book) -> None:
     for p in book.pages:
         for r in edge_rows(p):
             found = False
+            m = RE_F_OF.match(r.dense)
+            if m:
+                # 'Page 58 of 146': the page is 58; 146 is how many there are (2.11, the sweep)
+                if 0 < int(m.group(1)) <= int(m.group(2)):
+                    book.folios.append(("", int(m.group(1)), p.no))
+                continue
             for piece in r.pieces or (r.dense,):
                 m = RE_F_DOT.match(piece)
                 if m:
@@ -461,6 +472,11 @@ RE_BACK_SECTION = re.compile(r"^(?:casebased(?:mcqs?|questions)|projectwork|valu
                              r"revisionnotes)$")
 
 
+# a unit's test or worksheet, not its opener ('Unit 3 Assessment Worksheet')
+RE_UNIT_TASK = re.compile(r"worksheet|assessment|test|exercise|assignment|practice|revision|questions|quiz")
+RE_UNIT_READ = re.compile(r"^\W{0,2}(?:unit|module)\s*[-:.\u2010-\u2014\u2212]?\s*(?:\d{1,2}|[IVX]{1,4})(?=\s+[A-Za-z(])", re.I)
+
+
 def classify(d: str, rd: str, rel: float) -> tuple[str, int | None] | None:
     """(kind, number) for one heading-like row, or None. d is dense, rd readable."""
     if rd and re.search(r"[a-z]I[a-z]", rd):
@@ -502,8 +518,24 @@ def classify(d: str, rd: str, rel: float) -> tuple[str, int | None] | None:
     if m and len(d) <= 70 and not d.startswith(("particular", "partner", "partial", "parts")):
         return "part", None
     m = RE_UNIT.match(d)
-    if m and len(d) <= 70 and rel >= 1.3:
-        return "unit", number_in(d)
+    mr = None
+    if not m and rd:
+        # 'UNIT -6 Company Accounts': no sign after the number, so the dense line
+        # runs it into the name; the readable line still has the space
+        mr = RE_UNIT_READ.match(rd)
+        if mr:
+            m = re.match(r"^.{0,2}?(?:unit|module)[\W\u2010-\u2014\u2212]{0,3}(?:\d{1,2}|[ivx]{1,4})", d)
+    # a unit's NAMED heading ('UNIT 2: MONEY AND BANKING') may be printed only a
+    # little above body size (2.11, found by the sweep: 14 pt over 12 pt body);
+    # a bare 'Unit 2' still needs big print
+    named = m and len(letters(d[m.end():])) >= 8 and not RE_UNIT_TASK.search(d[m.end():])
+    if m and len(d) <= 70 and (rel >= 1.3 or (named and rel >= 1.15)):
+        num = number_in(d)
+        if num is None and mr:
+            # 'UNIT IV Theory of Demand': the readable line keeps the roman number apart
+            tok = re.search(r"(\d{1,2}|[IVXivx]{1,4})$", mr.group(0))
+            num = (int(tok.group(1)) if tok.group(1).isdigit() else ROMAN.get(tok.group(1).lower())) if tok else None
+        return "unit", num
     m = RE_NUMTITLE.match(rd.strip())
     if m and rel >= 1.5 and len(letters(m.group(2))) >= 4 and len(m.group(2).split()) <= 9:
         return "numtitle", int(m.group(1)) if m.group(1) else 10
@@ -666,6 +698,73 @@ def _sunk_title(book: Book, p: Page) -> None:
     book.add(p.no, Clue("heading", 0.5, "", clean_title(r.readable), None, "sunk title on a fresh page", r.y))
 
 
+LOOSE_UNIT = "named unit line, a little above body size"
+
+
+def drop_repeated_unit_lines(book: Book) -> None:
+    """A named unit line only a little above body size ('Unit 3: Producer
+    Behaviour and Supply') printed at the top of several pages is the unit's
+    running header over its sections, not an opener on each (2.11: it made
+    three section starts of a blind book SURE that the key puts elsewhere)."""
+    pages: dict[int | None, set[int]] = defaultdict(set)
+    for no, clues in book.clues.items():
+        for c in clues:
+            if c.note == LOOSE_UNIT:
+                pages[c.number].add(no)
+    for num, nos in pages.items():
+        if len(nos) >= 2:
+            for no in nos:
+                book.clues[no] = [c for c in book.clues[no] if not (c.note == LOOSE_UNIT and c.number == num)]
+
+
+RE_MID_CHAPTER = re.compile(r"^(?:chapter|lesson)\W{0,2}(\d{1,2})$")
+
+
+def mid_chapter_pass(book: Book) -> None:
+    """'CHAPTER 5' in big type part-way down a page, under the answers of
+    chapter 4 (2.11, found by the sweep: chapters 5-9 of one statistics book
+    all open at 37-60% of a page, below the band the heading search reads).
+    Also a title sunk below blank lines. Only the NEXT number after the last
+    chapter heading, on a page with no chapter heading of its own: an answers
+    section that lists 'Chapter 1' again is not a start, and once the numbers
+    start again nothing more is taken (a run 2, 3, 4 in the answers). The part search then
+    cuts the page at the heading, or starts with the page when nothing of the
+    chapter before is above it (finder.refine_start)."""
+    last = None
+    for p in book.pages:
+        mine = [c for c in book.clues.get(p.no, []) if c.source == "heading" and c.kind == "chapter"]
+        if mine:
+            nums = [c.number for c in mine if c.number is not None]
+            if nums and last is not None and nums[0] <= last:
+                return      # numbers start again (answers, a Part B): no run to follow
+            if nums:
+                last = nums[0]
+            continue
+        if last is None or p.no in book.contents_pages:
+            continue
+        rows = p.rows
+        for i, r in enumerate(rows):
+            if not (TOP <= r.y < 0.8) or book.rel(p, r) < 1.4:
+                continue
+            m = RE_MID_CHAPTER.match(lead_strip(r.dense))
+            if not m or int(m.group(1)) != last + 1:
+                continue
+            words = []
+            y = r.y
+            for t in rows[i + 1:i + 4]:
+                if t.y - y > 0.08 or book.rel(p, t) < 1.3:
+                    break
+                words.append(t.readable)
+                y = t.y
+            title = clean_title(" ".join([r.readable] + words))
+            # 'Answers' at the top of the page closes the chapter before; this one opens below it
+            book.clues[p.no] = [c for c in book.clues.get(p.no, [])
+                                if not (c.source == "heading" and c.kind == "scheme" and 0 <= c.y < r.y)]
+            book.add(p.no, Clue("heading", 0.5, "chapter", title, last + 1, "chapter heading part-way down", r.y))
+            last += 1
+            break
+
+
 def heading_pass(book: Book, mode_hint: str | None) -> None:
     for p in book.pages:
         if p.no in book.contents_pages:
@@ -734,6 +833,8 @@ def heading_pass(book: Book, mode_hint: str | None) -> None:
                     if named and rows_on_page > 12:
                         kind = "partchapter"
                 w, note = _weigh(kind, rel, idx, r, paper_start, opener, rows_on_page, mode_hint)
+                if kind == "unit" and rel < 1.3:
+                    note = LOOSE_UNIT       # read only because it names the unit (classify)
                 if w > 0:
                     ck = {"scheme?": "scheme", "numtitle": "chapter", "partchapter": "chapter"}.get(kind, kind)
                     found.append(Clue("heading", w, ck, title, num, note, r.y))
@@ -955,6 +1056,10 @@ def _entry_line(text: str) -> str:
     # an underscore leader ('Paper-4. ._42') is a word sign and hides the number's start
     # (a macron '29\u00af57' is the same lost dash)
     line = re.sub(r"(?<=\d)\s?[\ufffd\u00af]\s?(?=[A-Z]{0,3}\s?\.?\s?\d)", "-", text.replace("_", " "))
+    # 'Issue of Shares  Pg. 73 to 88': a range written with 'to' (2.11, the sweep:
+    # the END was read as the first page, every chapter 15 pages late)
+    # (a joined line keeps no spaces: 'Pg.23to39')
+    line = re.sub(r"(?i)(?:\s*\b(?:pg|pp|pgs|page|pages)\.?\s*|\s+)(\d{1,3})\s*to\s*(\d{1,3})\s*$", r"  \1 - \2", line)
     # '74 \u2014 1 24': the end of a page range split in two; a range never ends
     # before it starts, so the two pieces are one number (124)
     m = re.search(r"\b(\d{1,3})(\s*[" + DASH + r"]\s*)(\d)\s(\d{1,2})\s*$", line)
@@ -1147,6 +1252,68 @@ def _restart_runs(book: Book) -> list[tuple[int, int, int, int]]:
     return runs if reuse else []
 
 
+RE_SERIAL = re.compile(r"^\W{0,2}\d{1,2}\s*[.)]?\s+(?=\D)")
+RE_UNIT_WORDS = re.compile(r"(?i)^\W*(?:unit|chapter|chap|ch|lesson|module)\W{0,3}(?:\d{1,2}|[ivxl]{1,4})\b\W*")
+
+
+def _stems(title: str) -> set[str]:
+    return {w[:6] for w in re.findall(r"[a-z]{5,}", RE_UNIT_WORDS.sub("", title).lower())}
+
+
+def _own_heading_page(book: Book, title: str, after: int) -> int | None:
+    """The one page after the contents whose own heading names this entry's unit
+    or chapter: the same number and the same name ('UNIT-3: DETERMINATION OF
+    EQUILIBRIUM INCOME' listed; 'UNIT 3: DETERMINATION OF INCOME AND EMPLOYMENT'
+    printed). For books joined from pieces whose printed page numbers restart
+    (2.11, found by the sweep: the list's numbers put units 3-5 eleven pages
+    early and units 1-2 nowhere). None unless exactly one page qualifies."""
+    rest = RE_SERIAL.sub("", title)
+    hit = classify(dense(rest), rest, 1.3)
+    kinds: tuple[str, ...]
+    if hit and hit[0] in ("unit", "chapter") and hit[1] is not None:
+        kinds, num = (hit[0],), hit[1]
+    else:
+        # '6. Company Accounts - Issue of Shares Pg. 73': a list that numbers its
+        # units without the word; the page prints 'UNIT -6 Company Accounts ...'
+        m = RE_SERIAL.match(title)
+        if not m or hit:
+            return None
+        kinds, num = ("unit", "chapter"), int(re.search(r"\d+", m.group(0)).group(0))
+    rest = re.sub(r"(?i)\s*\bp(?:g|age)?s?\.?\s*\d.*$", "", rest)      # 'Pg. 73 to'
+    hit = (kinds, num)
+    mine = _stems(rest)
+    if not mine:
+        return None
+    pages = set()
+    for no, clues in book.clues.items():
+        if no <= after or no in book.contents_pages:
+            continue
+        for c in clues:
+            if c.source == "heading" and c.kind in hit[0] and c.number == hit[1]:
+                theirs = _stems(c.title)
+                if len(mine & theirs) >= min(2, len(mine), len(theirs)) and theirs:
+                    pages.add(no)
+    return pages.pop() if len(pages) == 1 else None
+
+
+def _named_near(book: Book, title: str, page: int) -> bool:
+    """A heading or running header on the page (or the one either side) shares
+    the entry's name: the list's page number is right there."""
+    rest = re.sub(r"(?i)\s*\bp(?:g|age)?s?\.?\s*\d.*$", "", RE_SERIAL.sub("", title))
+    mine = _stems(rest)
+    if not mine:
+        return False
+    need = min(2, len(mine))
+    for no in (page - 1, page, page + 1):
+        for c in book.clues.get(no, ()):
+            if c.source in ("heading", "header"):
+                # glued words ('ibaccountingforpartnershipfirms') still name it
+                glued = re.sub(r"[^a-z]", "", (c.title or "").lower())
+                if sum(w in glued for w in mine) >= need:
+                    return True
+    return False
+
+
 def map_contents(book: Book) -> None:
     """Turn contents entries into clues on the PDF pages they point to."""
     if not book.entries:
@@ -1180,6 +1347,7 @@ def map_contents(book: Book) -> None:
         numm = re.match(r"^\W{0,2}(\d{1,2})\s*[.)]?\s", title)
         cnum = int(numm.group(1)) if numm else (hit[1] if hit else None)
         target, votes = None, 0
+        home = None if e.get("fit") else _own_heading_page(book, title, after)
         if e.get("fit"):
             target, votes = e["fit"], 3       # the whole list was fitted to the book (ranges.py)
         elif "." in e["num"]:
@@ -1215,6 +1383,11 @@ def map_contents(book: Book) -> None:
                     and not _one_run_holds(book, e["series"], int(e["num"]), target - int(e["num"])):
                 target = int(e["num"]) + m
                 votes = 3 if any(s == e["series"] and pdf == target for s, _, pdf in book.folios) else 1
+        if home is not None and home != target and "." not in e["num"] \
+                and not (target and _named_near(book, title, target)):
+            # its own numbered heading, printed once in the book, where the
+            # list's page number lands on a page that does not name it
+            target, votes = home, 3
         if target is None or not (1 <= target <= book.n) or target <= after or target in book.contents_pages:
             e["pdf"] = None
             continue
@@ -1573,8 +1746,25 @@ def bookmark_entries(doc: pymupdf.Document) -> tuple[list[dict], str]:
     n = doc.page_count
     if not toc:
         return [], "no bookmarks"
-    pages = [e[2] for e in toc if e[2] >= 1]
-    if len(toc) > max(6, n / 3) or len(set(pages)) > max(6, n / 3):
+    # an outline deeper than its chapters is cut to its chapter level first: its
+    # topics made it look like a bookmark per page, and it was thrown away whole
+    def per_page(t: list) -> bool:
+        pages = [e[2] for e in t if e[2] >= 1]
+        return len(t) > max(6, n / 3) or len(set(pages)) > max(6, n / 3)
+
+    whole = toc
+    depth = chapter_depth(toc)
+    if depth:
+        toc = _fold_back_entries(cut_to_chapters(toc))
+        # a book of papers its outline lists paper by paper is read well from its
+        # pages (the papers' headings): it keeps that reading (a syllabus's Units
+        # in its outline became pieces)
+        papers = [e for e in toc if e[0] == depth and (classify(dense(e[1]), e[1], 1.3) or ("",))[0]
+                  .rstrip("?") in ("paper", "scheme")]
+        usable = sum(1 for e in toc if 1 <= e[2] <= n)
+        if per_page(whole) and (len(papers) >= 0.5 * sum(1 for e in toc if e[0] == depth) or usable < 3):
+            toc = whole     # (or an outline of file names, with no pages to give: read as before)
+    if per_page(toc):
         return [], f"{len(toc)} bookmarks for {n} pages (one per page), ignored"
     generic = sum(1 for e in toc if re.search(r"(page|pg|p)[_ ]?\d+\s*$", e[1].strip().lower()))
     if generic > len(toc) / 2:
@@ -1583,12 +1773,15 @@ def bookmark_entries(doc: pymupdf.Document) -> tuple[list[dict], str]:
     for i, (lvl, title, page, *_) in enumerate(toc):
         if page < 1 or page > n:
             continue
+        if re.fullmatch(r"\W*(?:untitled\W*\d*)?\W*", title, re.I):
+            continue    # an entry with no name ('Untitled' p93 between p60 and p84) names nothing
         nxt_lvl = toc[i + 1][0] if i + 1 < len(toc) else 0
         group = nxt_lvl > lvl and i + 1 < len(toc)
         if group and toc[i + 1][2] - page <= 0:
             continue  # a group whose first child starts on the same page
         leaves.append({"title": clean_title(title.replace("¤", "").replace("●", "")), "page": page,
                        "level": lvl, "group": group and toc[i + 1][2] - page == 1})
+    leaves = _chapters_over_topics(toc, leaves, n)
     order = [e["page"] for e in leaves]
     back = sum(1 for a, b in zip(order, order[1:]) if b < a)
     if back > max(1, len(order) // 8):
@@ -1599,6 +1792,191 @@ def bookmark_entries(doc: pymupdf.Document) -> tuple[list[dict], str]:
     # keep the LONGEST run in order (2.10 review #6): a stray early-numbered entry must not
     # throw away the good ones after it ('Answers' p290 listed second, then 14 chapters)
     return _longest_in_order(leaves), ""
+
+
+RE_TOPIC_MARK = re.compile(r"^\W{0,2}(\d{1,2})\.\d{1,2}(?:\.\d{1,2})*\.?(?=\s|[A-Za-z])")
+RE_CHAPTER_MARK = re.compile(r"^\W{0,2}(?:(?:chapter|chap|ch|unit|lesson)\W{0,3})?(\d{1,2})(?![\d.]\d)\W", re.I)
+
+
+RE_ENTRY_LEAD = re.compile(r"^\W*(?:[A-Za-z]{1,2}\b\.?|\d+(?:\.\d+)*\.?)\s*")
+RE_ENTRY_TOKEN = re.compile(r"^\W*(?:(?:chapter|chap|ch|unit|lesson)\W{0,3}|[cu]-\s*)?([A-Za-z]|\d{1,2})(?=[.:\s]|$)", re.I)   # ('C-1', 'U-2')
+
+
+def _entry_words(title: str) -> str:
+    """An outline entry's words without its number ('2. Chapter Summary',
+    'Ch 3: Review Exercises' -> 'chaptersummary', 'reviewexercises')."""
+    return re.sub(r"[^a-z]", "", RE_ENTRY_LEAD.sub("", title, count=1).lower())
+
+
+def _outline_tree(toc: list) -> tuple[list[tuple[int, str]], dict[int, list[int]]]:
+    ents = [(e[0], str(e[1])) for e in toc]
+    kids: dict[int, list[int]] = {}
+    stack: list[int] = []
+    for i, (lvl, _) in enumerate(ents):
+        while stack and ents[stack[-1]][0] >= lvl:
+            stack.pop()
+        if stack and ents[stack[-1]][0] == lvl - 1:
+            kids.setdefault(stack[-1], []).append(i)
+        stack.append(i)
+    return ents, kids
+
+
+def _family(ents: list, kids: dict, groups: list[int]) -> set[str]:
+    """Entry names (without numbers) found under 3+ of these groups."""
+    seen: Counter = Counter()
+    for i in groups:
+        for w in {_entry_words(ents[c][1]) for c in kids[i]}:
+            if len(w) >= 4:
+                seen[w] += 1
+    return {w for w, c in seen.items() if c >= 3}
+
+
+def _under(ents: list, kids: dict, i: int, family: set[str]) -> tuple[int, int, int]:
+    """(closing entries shared with other chapters, own numbered topics,
+    entries numbered as chapters of their own) under entry i."""
+    m = RE_ENTRY_TOKEN.match(ents[i][1])
+    tok = m.group(1) if m else None
+    fam = subs = chapters = 0
+    for c in kids.get(i, []):
+        t = ents[c][1]
+        own = RE_CHAPTER_MARK.match(t)
+        words = _entry_words(t)
+        if words in family and not (own and re.match(r"\W*(?:chapter|chap|ch|unit|lesson|part)", t, re.I)):
+            fam += 1          # ('3-4 Cumulative Test' under chapter 4: shared, not chapter 3)
+        elif own and not RE_TOPIC_MARK.match(t) and own.group(1) != tok:
+            chapters += 1     # numbered as a chapter of its own, not its parent's ('1. Chapter Test')
+        elif tok and re.match(rf"^\W*{re.escape(tok)}[.\-\u2013]\d", t, re.I):
+            subs += 1
+    return fam, subs, chapters
+
+
+def chapter_depth(toc: list) -> int:
+    """The outline level that holds the chapters, when the outline goes deeper
+    than its chapters (2.11, F1 of the sweep): each chapter entry lists its own
+    topics ('1.1 Graphs', '1.2 Lines', '1-1 Growth'), or the same closing entries
+    as the other chapters ('Chapter Summary', 'Review Exercises', 'Rapid Review',
+    'Practice Problems'), and the deepest entries, taken as chapters, cut one book
+    into 240 pieces. A level counts when at least 3 of its entries with 2+ entries
+    under them (and half of all such) are chapters of this kind, and none of what
+    lies under them is numbered as a chapter itself ('Chapter 3', 'Unit 7': a Unit
+    / Part over its chapters is the usual outline, and its chapters stay). The
+    shallowest such level; 0 = the outline is used as it is."""
+    ents, kids = _outline_tree(toc)
+    for depth in sorted({lvl for lvl, _ in ents}):
+        groups = [i for i, k in kids.items() if ents[i][0] == depth and len(k) >= 2]
+        if len(groups) < 3:
+            continue
+        family = _family(ents, kids, groups)
+        good = 0
+        for i in groups:
+            fam, subs, chapters = _under(ents, kids, i, family)
+            if (fam >= 2 or subs >= 3) and chapters == 0:
+                good += 1
+        if good >= 3 and good >= 0.5 * len(groups):
+            return depth
+    return 0
+
+
+RE_CHAPTER_WORD = re.compile(r"^\W{0,2}(?:chapter|chap|ch)?\W{0,3}\d{1,2}(?![\d.]\d)\W", re.I)
+
+
+def cut_to_chapters(toc: list) -> list:
+    """The outline with each chapter's own entries taken away, where the outline
+    goes deeper than its chapters (chapter_depth). A chapter is cut where it
+    stands, whatever its level: outlines drift ('Chapter 1' at the top, the other
+    chapters a level down under 'Section 1'), and one cut at a single level split
+    chapter 1 into its topics. Every entry at the chapters' level is a chapter;
+    one higher up is a chapter when it is numbered as one and holds closing
+    entries the other chapters share or its own numbered topics. Neither holds
+    entries numbered as chapters of their own (a Unit over its chapters). A chapter entry ('Chapter 2: ...') that holds
+    the NEXT chapter by mistake ('Chapter 3: ...' one level down) keeps it."""
+    depth = chapter_depth(toc)
+    if not depth:
+        return toc
+    ents, kids = _outline_tree(toc)
+    family = _family(ents, kids, list(kids))
+    keep: dict[int, set[int]] = {}
+    for i in kids:
+        fam, subs, chapters = _under(ents, kids, i, family)
+        if ents[i][0] < depth and not ((fam or subs) and RE_CHAPTER_MARK.match(ents[i][1])):
+            continue      # (above the chapters: a Section / Part, unless numbered as a chapter)
+        nxt: set[int] = set()
+        if chapters:
+            me = RE_CHAPTER_WORD.match(ents[i][1])
+            own = re.search(r"\d{1,2}", me.group(0)) if me else None
+            for c in kids[i]:
+                m = RE_CHAPTER_MARK.match(ents[c][1])
+                if m and not RE_TOPIC_MARK.match(ents[c][1]) and own and int(m.group(1)) == int(own.group(0)) + 1:
+                    nxt.add(c)
+            if len(nxt) != chapters and ents[i][0] != depth:
+                continue      # a Unit / Part over chapters of its own (at the chapters' own level the
+                # outline has shown what its entries are: '50 Misconceptions' is no chapter 50)
+        keep[i] = nxt
+        for c in nxt:         # the next chapter, nested by mistake, is cut like the others
+            if _under(ents, kids, c, family)[2] == 0 and c in kids:
+                keep[c] = set()
+    out, dropped = [], set()
+    parent: dict[int, int] = {c: i for i, cs in kids.items() for c in cs}
+    for i, e in enumerate(toc):
+        p = parent.get(i)
+        if p is not None and (p in dropped or (p in keep and i not in keep[p])):
+            dropped.add(i)
+            continue
+        out.append(e)
+    return out
+
+
+RE_BACK_BLOCK = re.compile(r"^.{0,20}?(?:index|answers?|solutions|hintsandsolutions|answerkey)")
+
+
+def _fold_back_entries(toc: list) -> list:
+    """Entries under an Index / Answers entry ('A', 'B', ... 'W'; '1.1', '1.2')
+    are that one back section's own pages, not sections (2.11, F1: an index's
+    letters became 16 one-page pieces)."""
+    out, block = [], 0
+    for e in toc:
+        if block and e[0] > block:
+            continue
+        block = e[0] if RE_BACK_BLOCK.match(dense(str(e[1]))) else 0
+        out.append(e)
+    return out
+
+
+def _chapters_over_topics(toc: list, leaves: list[dict], n: int) -> list[dict]:
+    """An outline that lists every numbered topic ('1.2.3 Similarity') under its
+    chapter ('Chapter 1: Advanced Euclidean Geometry'): the topics are pages
+    inside the chapter, not chapters (2.11, found by the sweep: one book's 7
+    chapters became 100 'chapters'). Where most leaves are such topics, a
+    chapter entry of the outline stands for every topic numbered under it;
+    a topic whose chapter has no entry of its own is kept."""
+    topics = [e for e in leaves if RE_TOPIC_MARK.match(e["title"])]
+    if len(topics) < 4 or len(topics) < 0.5 * len(leaves):
+        return leaves
+    # each topic 'n.x' belongs to the nearest entry numbered n BEFORE it: two
+    # Parts that both number from 1 keep their own chapters, and '3 Marks
+    # Questions' inside chapter 1 owns nothing (fresh review of 2.11)
+    cands = []
+    for lvl, title, page, *_ in toc:
+        if not 1 <= page <= n or RE_TOPIC_MARK.match(title):
+            continue
+        m = RE_CHAPTER_MARK.match(title)
+        if m:
+            cands.append({"title": clean_title(title.replace("¤", "").replace("●", "")),
+                          "page": page, "level": lvl, "group": False, "num": int(m.group(1))})
+    owners: dict[int, dict] = {}
+    owned = []
+    for t in topics:
+        k, page = int(RE_TOPIC_MARK.match(t["title"]).group(1)), t["page"]
+        mine = [i for i, c in enumerate(cands) if c["num"] == k and c["page"] <= page]
+        if mine:
+            owners[mine[-1]] = cands[mine[-1]]
+            owned.append(t)
+    if len(owners) < 2:
+        return leaves
+    heads = {c["page"] for c in owners.values()}
+    kept = [e for e in leaves if not any(e is t for t in owned) and e["page"] not in heads]
+    chapters = [{k: v for k, v in c.items() if k != "num"} for c in owners.values()]
+    return sorted(kept + chapters, key=lambda e: e["page"])
 
 
 def _longest_in_order(leaves: list[dict]) -> list[dict]:

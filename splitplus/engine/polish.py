@@ -316,6 +316,57 @@ def lead_number(title: str) -> tuple[str, str | None]:
     return rest, (str(int(m.group(1))) if m and rest != title else None)
 
 
+# a bookmark that is a file's name, left by the tool that joined the book's files
+# ('Final 004', 'Probability pdf', 'Lesson 13.pmd pdf', 'COMPUTER PDF-converted 1', '3.pdf')
+# a file's own words only at the END of the name: 'Probability pdf', '3.pdf',
+# 'Lesson 13.pmd pdf', 'Notes (2).pdf'; never 'Working with PDF Files'
+_EXT_END = r"(?:[\s._-]*(?:pdf|pmd|docx?|indd|jpe?g)\b)+(?:\s*\(?\d{1,2}\)?)?\W*$"
+RE_FILE_MARK = re.compile(r"(?i)" + _EXT_END + r"|-?converted\s*\d*\s*$|^\W*(?:final\W*)+\d+\W*$")
+RE_FILE_JUNK = re.compile(r"(?i)-?converted\s*\d*\s*$")
+RE_FILE_EXT = re.compile(r"(?i)" + _EXT_END)
+RE_WEAK_NAME = re.compile(r"(?i)^\W*(?:(?:lesson|chapter|unit|ch|l|part)\W*)?[0-9ivx]{0,4}\W*$")
+
+
+def file_name(title: str) -> bool:
+    """The name is a file's name, not the chapter's: 'Final 004', 'Probability pdf', '3.pdf'."""
+    return bool(RE_FILE_MARK.search((title or "").replace("_", " ")))
+
+
+def weak_name(title: str) -> bool:
+    """A name that says only where the chapter sits: '3', 'Lesson 13', 'L1', 'Chapter 7'."""
+    return bool(RE_WEAK_NAME.match(title or "")) or len(letters(title or "")) < 3
+
+
+def _file_rest(title: str) -> str:
+    """What is left of a file-name bookmark once the file's own words go:
+    'Probability pdf' -> 'Probability'; 'Final 004' -> ''; 'Revision Test 1.pdf' ->
+    'Revision Test 1' (a real name's own number stays)."""
+    t = RE_FILE_JUNK.sub("", title.replace("_", " "))
+    t = RE_FILE_EXT.sub("", t)
+    t = re.sub(r"\s*\(\d{1,2}\)\s*$", "", t)                       # 'Notes (2)': a copy's mark
+    t = re.sub(r"\s+", " ", t).strip(" -_.,")
+    return "" if re.match(r"(?i)^(?:final\W*)+\d*$", t) else t     # 'Final Final 7': a draft's number
+
+
+def clue_name(book: Book, no: int) -> str:
+    """The best name the page's own evidence gives a chapter that starts there:
+    the book's contents line for it, else its chapter heading, else its
+    strongest heading. Running headers never."""
+    clues = [c for c in book.clues.get(no, []) if c.source in ("contents", "heading")
+             and len(letters(c.title)) >= 3 and not weak_name(c.title)]
+    if not clues:
+        return ""
+    best = max(clues, key=lambda c: (c.source == "contents", c.kind == "chapter", c.weight))
+    t = re.sub(r"(?i)\s*\b(?:chapter|chap|ch)\s*[-.]?\s*\d{1,2}\W*$", "", best.title)  # 'Binomial Theorem Chapter 11'
+    t = re.sub(r"(?i)^\W*lesson\s*\d{1,2}\W+", "", t)                                # 'Lesson 1 CONSIGNMENT'
+    return t.strip() if len(letters(t)) >= 3 else best.title
+
+
+def _end_number(title: str) -> str | None:
+    m = re.search(r"(?i)\b(?:chapter|chap|ch|lesson)\s*[-.]?\s*(\d{1,2})\W*$|^\W*lesson\s*(\d{1,2})\b", title or "")
+    return str(int(m.group(1) or m.group(2))) if m else None
+
+
 def keeps_own_name(old: str) -> bool:
     """A start on a Part page keeps the Part's name ('Part B: Indian Economic
     Development'): the chapter name under it belongs to the next file."""
@@ -419,6 +470,17 @@ def polish(book: Book, sections: list[Section]) -> None:
     # names
     for s in chapters:
         old = s.title
+        if file_name(old):
+            # a file's name as its bookmark ('Final 004', 'Probability pdf'): what is
+            # left of it, or, when nothing real is left, the page's own name for it
+            rest = _file_rest(old)
+            if weak_name(rest):
+                from_page = clue_name(book, s.start_page)
+                if from_page:
+                    s.number = s.number or (_end_number(from_page) or lead_number(from_page)[1] or "")
+                    rest = from_page
+            old = rest if len(letters(rest)) >= 1 else old
+            s.title = old
         # a start on a Part page keeps the Part's name ('Part B: Indian Economic Development')
         unnamed = bool(RE_PLACEHOLDER.match(old or ""))     # its line of the contents list lost its words
         on_page = "" if keeps_own_name(old) else page_title(book, s.start_page, 4 if unnamed else 5)

@@ -141,6 +141,15 @@ def snap_to_headings(book: Book) -> None:
                     return True
         return False
 
+    def named_unit(q: int, movable: list[Clue]) -> bool:
+        """q is a unit's opening page whose heading names the listed section
+        ('UNIT-3 PRODUCER'S EQUILIBRIUM' for 'Producer Behaviour'), a page or
+        three before where the list's numbers put it (2.11, the sweep)."""
+        if any(_mapped(c) and not any(_alike(c.title, m.title) for m in movable) for c in book.clues.get(q, [])):
+            return False
+        return any(c.source == "heading" and c.kind == "unit" and _alike(c.title, m.title)
+                   for c in book.clues.get(q, []) for m in movable if m.source == "contents" and m.title)
+
     moves = []
     for no, clues in list(book.clues.items()):
         movable = [c for c in clues if c.source in ("contents", "folio")]
@@ -149,7 +158,8 @@ def snap_to_headings(book: Book) -> None:
         for q in (no - 1, no - 2, no - 3, no + 1, no + 2):
             if q > no and any(c.note == TITLE_PRINTED for c in movable):
                 break       # the contents title is printed on this very page: the section does not open later
-            if 1 <= q <= book.n and heading_w(q) >= 0.45 and fits(q, movable, no):
+            if 1 <= q <= book.n and ((heading_w(q) >= 0.45 and fits(q, movable, no))
+                                     or (q < no and named_unit(q, movable))):
                 between = range(min(q, no) + 1, max(q, no))
                 if any(heading_w(b) >= 0.45 for b in between):
                     break
@@ -232,6 +242,18 @@ def _text_rows(book: Book, no: int) -> int:
 
 def _in_chapter_run(book: Book, no: int) -> bool:
     return any(k not in book.bookwide for k in book.running.get(no, set()))
+
+
+def _opens_own_run(book: Book, s: Start) -> bool:
+    """A chapter heading at the top of a page whose chapter's own page numbers
+    ('1.2', '1.3' ... printed on the pages) begin within the next 3 pages and run
+    on: the book's first chapter, even where the scan put a contents page after it
+    (2.11, F4 of the sweep: chapter 1 of a 582-page book was taken into 59 pages
+    of front matter, marked sure, because two contents pages followed its opener)."""
+    if not any(c.source == "heading" and c.kind == "chapter" and c.weight >= 0.5 for c in s.clues):
+        return False
+    return any(s.page < a <= s.page + 3 and b - a >= 8 and (s.number is None or s.number == k)
+               for k, (a, b) in book.chapter_runs.items())
 
 
 def _front_page(book: Book, no: int) -> bool:
@@ -823,7 +845,10 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
                     and (d.kind in ("part", "unit", "", "chapter") or (d.kind == "paper" == s.kind and _says_part(book, d.page)))
                     and s.kind not in ("front", "scheme")
                     and not _in_chapter_run(book, d.page) and _text_rows(book, d.page) <= 25
-                    and d.page not in book.contents_pages):
+                    and d.page not in book.contents_pages
+                    # a syllabus 'Unit 4: ...' before the book's contents list
+                    # opens nothing after the list (2.11)
+                    and not (book.contents_pages and d.page < min(book.contents_pages) < s.page)):
                 merged[di:] = [Start(d.page, max(d.score, s.score), {**d.families, **s.families}, s.kind,
                                      s.title, s.number, d.clues + s.clues, opener=s.opener or s.page)]
                 continue
@@ -857,7 +882,8 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
         first = max(front_lists)
         accepted = [s for s in accepted if not (s.page <= first
                                                  and "contents" not in s.families
-                                                 and s.kind not in ("paper", "scheme"))]
+                                                 and s.kind not in ("paper", "scheme")
+                                                 and not _opens_own_run(book, s))]
 
     # walk the book in order: what a clue means depends on where we are
     out: list[Start] = []
@@ -1460,6 +1486,45 @@ def pair(sections: list[Section]) -> None:
             sections[partner].paired_with = i
 
 
+FRONT_SHORT = 6       # pages: a bookmarked piece before the first chapter at most this long is front matter
+RE_BACK_JUNK = re.compile(r"(?i)(?<![a-z])(?:back|cover|blank)(?![a-z])|^\W*page\W*\d+\W*$|^\W*\d+\W*$")
+
+
+def _front_and_back_entries(book: Book, leaves: list[dict], kinds: list[tuple]) -> list[tuple]:
+    """2.11, F4 of the sweep: an outline's short pieces before its first chapter
+    ('IFC-1', 'Statement', 'Other Books By', 'HEOA-1', 'Instructor Resources') became
+    chapter files. Before the first entry that is a chapter (its title or its
+    page's heading says chapter / unit / part / paper, its title is numbered, or it
+    runs 10+ pages), an entry nothing classifies, of at most FRONT_SHORT pages, is
+    front matter. At the end, an entry on the last two pages named only 'Page 1',
+    '... back', 'Cover' (the back cover, an advert) is no section: it stays with
+    the one before. Where no entry is surely a chapter, the front is left as it was."""
+    n = len(leaves)
+    ends = [leaves[i + 1]["page"] if i + 1 < n else book.n + 1 for i in range(n)]
+    real = ("chapter", "paper", "scheme", "unit", "part")
+    first = 0          # no entry is surely a chapter: nothing is moved to the front matter
+    for i, (e, (kind, _)) in enumerate(zip(leaves, kinds)):
+        heads = any(c.source == "heading" and c.kind in real and c.weight >= 0.5
+                    for c in book.clues.get(e["page"], []))
+        numbered = bool(re.match(r"^\W{0,2}(?:(?:chapter|chap|ch|unit|lesson|part|u|c)\W{0,3})?\d{1,2}(?:\.\d{1,2})*\W",
+                                 e["title"], re.I))
+        holds = i + 1 < n and leaves[i + 1]["level"] > e["level"]     # a Unit over its chapters ('U-1:', 'C-1:')
+        if kind in real or heads or numbered or holds or ends[i] - e["page"] >= 10:
+            first = i
+            break
+    out = list(kinds)
+    for i in range(first):
+        if out[i][0] == "" and ends[i] - leaves[i]["page"] <= FRONT_SHORT:
+            out[i] = ("front", out[i][1])
+    for i in range(n - 1, first, -1):
+        e = leaves[i]
+        if e["page"] < book.n - 1 or not RE_BACK_JUNK.search(e["title"]) or out[i][0] in real[1:] \
+                or any(c.source == "heading" and c.kind in real for c in book.clues.get(e["page"], [])):
+            break
+        out[i] = ("drop", out[i][1])
+    return out
+
+
 def bookmark_starts(book: Book, leaves: list[dict], mode_hint: str | None) -> list[Start]:
     """Starts straight from a trusted outline; front-matter entries merge."""
     from .evidence import classify
@@ -1471,6 +1536,7 @@ def bookmark_starts(book: Book, leaves: list[dict], mode_hint: str | None) -> li
         if re.match(r"^.{0,3}(cover|titlecover|title|copyright|halftitle|frontmatter)", d) or RE_FRONT.match(d):
             kind = "front"
         kinds.append((kind, hit[1] if hit else None))
+    kinds = _front_and_back_entries(book, leaves, kinds)
     papers = sum(1 for k, _ in kinds if k in ("paper", "scheme"))
     others = sum(1 for k, _ in kinds if k in ("chapter", "unit", "part", ""))
     paper_book = mode_hint == "sample_paper" or (mode_hint is None and papers > others)
@@ -1480,6 +1546,8 @@ def bookmark_starts(book: Book, leaves: list[dict], mode_hint: str | None) -> li
     content = False
     textual = sum(1 for no in range(1, book.n + 1) if not _empty(book, no)) >= 0.6 * book.n
     for e, (kind, num) in zip(leaves, kinds):
+        if kind == "drop":
+            continue
         if kind == "front" and (not content or (out and out[-1].kind == "front")):
             continue
         is_part = kind in ("part", "unit") or bool(re.match(r"^.{0,3}(?:part|unit|section)\W*[a-z0-9]{1,4}\W*$",

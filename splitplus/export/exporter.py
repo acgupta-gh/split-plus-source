@@ -617,6 +617,7 @@ class _Run:
         self.current = ""  # name of the file being written, for messages
         self.written: list[Path] = []      # never replaced by a later file of the same run
         self.ocr: _OcrPool | None = None
+        self.ocr_failed = ""               # Windows OCR not there: said once, not tried again
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
         self.removed: list[Path] = []      # old files a Replace took away (not written again)
@@ -697,7 +698,28 @@ class _Run:
         it.turned = (src.rotate + turn) % 360
         it.doc, it.doc_page, it.page, it.seg, it.inserted = doc, src.page, p, si, inserted
         it.source_name = src.name
+        it.words = self._rescan_words(doc[src.page - 1], it.turned, tilt)
         return it
+
+    def _rescan_words(self, page: pymupdf.Page, rotate: int, tilt: float) -> list[textlayer.Word] | None:
+        """Searchable text for a page of his rescan file, as the book's own scanned
+        pages get it (2.11, review #12: a rescanned page went out with no words).
+        Read here, one page at a time: a book has a few rescanned pages at most."""
+        if not self.o.searchable_text or self.ocr_failed:
+            return None
+        if not (tilt or textlayer.needs_text(page)):
+            return None
+        self._check_cancel()
+        try:
+            return textlayer.ocr_words(page, rotate, tilt=tilt) or None
+        except Exception as e:  # noqa: BLE001  the page is still right without its hidden text
+            from ..ocr import OcrUnavailable
+            if isinstance(e, OcrUnavailable):
+                self.ocr_failed = str(e)
+                self.warnings.append(f"Searchable text was not added: {e}")
+            else:
+                log.warning("ocr of a rescanned page failed", exc_info=True)
+            return None
 
     def write_job(self, job: _Job) -> None:
         self.current = job.stem + ".pdf"
@@ -1205,7 +1227,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             for job in jobs:
                 run.write_job(job)
             if run.ocr is not None:
-                if run.ocr.failed:
+                if run.ocr.failed and not run.ocr_failed:     # a rescanned page may have said it already
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})

@@ -4,6 +4,53 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.11.0] - 2026-12-18
+
+Chapters found on more kinds of book (from a check of the books in the class
+folders).
+
+- **Unit pages the contents list cannot place.** A book joined from pieces
+  whose page numbers start again ("Page 3 of 9"), or whose list numbers its
+  units without the word "Unit", now starts each unit on the page that prints
+  its own numbered heading. Page ranges written "Pg. 73 to 88" are read, and a
+  unit heading only a little bigger than the text counts when it names the
+  unit (but not when the same line heads several pages, or names a test or
+  worksheet). Roman unit numbers (UNIT IV) are kept.
+- **A chapter that opens part-way down a page**, under the answers of the
+  chapter before ("CHAPTER 5" halfway down), is found and named from its own
+  heading. Only the next chapter number counts, and not once the numbers
+  start again, so an answers section that lists "Chapter 1, 2, 3" again is not
+  split into chapters. Not yet on picture-only scans.
+- **Numbered topics are not chapters.** A bookmark list that names every topic
+  ("1.2.3 Similarity") under its chapter gives one file per chapter. Each
+  topic belongs to the nearest chapter of that number before it, so a book in
+  two Parts that both number from 1 keeps both Parts' chapters.
+- **Chapters named from file names.** A bookmark that is a file's name ("Final
+  004", "3.pdf", "Probability pdf") gives way to the name printed on the page
+  or in the contents; a real name keeps its own number ("Revision Test 1").
+- **A rescanned page is searchable** like the rest of the book when
+  "Searchable text" is on.
+- **Bookmarks that go deeper than the chapters.** Where every chapter's
+  bookmark has its own topics under it ("1.1 Graphs", "Chapter Summary",
+  "Review Exercises", "Practice Problems"), the chapters are the files and the
+  topics stay inside them; one maths book had become 240 files. Such books
+  were sometimes thought to have a bookmark on every page and their bookmarks
+  were not used at all; now they are. An index or answers section listed
+  letter by letter stays one section, and an "Untitled" bookmark is passed
+  over. Chapters set at two levels of the outline (chapter 1 at the top, the
+  rest under "Section 1"), a chapter put inside the one before by mistake,
+  "C-1" / "Ch-1" chapters over a bookmark per slide, and a "1-2 Cumulative
+  Test" shared by the chapters are all read right. A Unit or Part over its
+  chapters is unchanged, and so is a book of sample papers or an outline of
+  file names that lead to no page.
+- **Front matter.** Short bookmarked pieces before the first chapter
+  ("Statement", "Other Books By", "IFC-1") are front matter, not chapter files,
+  and a back cover or advert on the last two pages ("Page 1", "... back") is no
+  longer a file of its own. A first chapter whose opening page sits among the
+  contents pages (the scan put two contents pages after it) is no longer taken
+  into the front matter.
+- Checks: full (tools.checks)
+
 ## [2.10.0] - 2026-12-17
 
 Easier to use, with more you can fix by hand. Nothing was taken away.
