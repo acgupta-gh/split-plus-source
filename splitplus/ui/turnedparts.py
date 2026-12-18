@@ -29,7 +29,7 @@ import pymupdf
 
 from splitplus.log import get_logger
 from splitplus.models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
-from splitplus.subsections import finder
+from splitplus.subsections import finder, partnames
 from splitplus.subsections.pagelines import PageLines, read_page
 
 log = get_logger("splitplus.ui.turnedparts")
@@ -111,14 +111,16 @@ def merge(plan: BookPlan, pages: dict[int, PageLines], failed: set[int] | frozen
     cannot be checked on the page as it now is must not cut it. Returns the pages whose
     guesses changed (moved, came or went)."""
     changed: set[int] = set()
+    # the new guesses take the names and "cut" of their kind as the book has them (18 Dec 2026)
+    rules = {**(getattr(plan, "parts_rules", None) or {}), **partnames.rules_of(plan.sections)}
     for s in _chapters(plan):
         turned = {p for p in set(pages) | set(failed) if s.start_page <= p <= s.end_page}
         if turned:
-            changed |= _merge_chapter(s, {p: pages[p] for p in turned if p in pages}, turned)
+            changed |= _merge_chapter(s, {p: pages[p] for p in turned if p in pages}, turned, rules)
     return sorted(changed)
 
 
-def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> set[int]:
+def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int], rules: dict | None = None) -> set[int]:
     old = list(s.subsections)
     # his lines, guesses on other pages, and the part at the chapter's very top (it starts
     # where the chapter does: no cut measured on the page) stay as they are
@@ -130,6 +132,8 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> 
                     key=lambda x: (x.start_page, x.start_y)):
         if any(x.start_page == h.start_page and abs(x.start_y - h.start_y) < SAME for x in merged):
             continue                    # a line is there already (his wins, as in _keep_hand_parts)
+        if partnames.is_dropped(s, h):
+            continue                    # he removed a line here: it stays away
         before = [x for x in merged if (x.start_page, x.start_y) < (h.start_page, h.start_y)]
         # the finder's rules across pages: the same heading again ("contd."), answers after
         # objective questions, a question type inside "Objective Type Questions"...
@@ -143,6 +147,7 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int]) -> 
     merged = [x for i, x in enumerate(merged)
               if not (any(x is a for a in added) and finder.stray_answers(merged, i))]
     added = [a for a in added if any(a is x for x in merged)]
+    partnames.apply_rules(added, {**(rules or {}), **partnames.chapter_rules(s)})
     if added and not any(_at_top(s, x) for x in merged):
         # the chapter had no guesses before: its opening part goes with them, as the finder does
         top = fresh[0] if fresh and _at_top(s, fresh[0]) else SubSection(

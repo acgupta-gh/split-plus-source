@@ -183,7 +183,7 @@ def test_cancel_throws_away_lines_and_turns_as_one_undo_step(make_backend, tmp_p
     asked = []
     ed.askFirst.connect(lambda kind, text: asked.append((kind, text)))
     ed.place(2, 0.3)
-    ed.pickName(3)                                    # the same line, named: still one line changed
+    ed.pickName(2)                                    # the same line, named: still one line changed
     ed.turnPage(3, 90)
     assert _turn(b, 3) == 90 and ed.changeCount == 2
     ed.cancel()
@@ -192,7 +192,7 @@ def test_cancel_throws_away_lines_and_turns_as_one_undo_step(make_backend, tmp_p
     assert e.plan.sections[0].subsections == [] and _turn(b, 3) == 0 and not ed.isOpen
     assert b.undoText == "Undo throwing away your changes in Review"
     b.undoEdit()                                      # ONE step brings all of it back
-    assert [(x.start_page, x.title) for x in e.plan.sections[0].subsections] == [(2, "MCQs")]
+    assert [(x.start_page, x.short) for x in e.plan.sections[0].subsections] == [(2, "MCQs")]
     assert _turn(b, 3) == 90
 
 

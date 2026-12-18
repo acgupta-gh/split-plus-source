@@ -642,13 +642,24 @@ Rectangle {
                 }
                 RibbonGroup {
                     label: "Parts"
-                    RibbonButton {
-                        objectName: "ribbonPartsEditor"
-                        large: true; glyph: ""; text: "Split into parts…"
-                        keyTip: "P"; shortcut: "Ctrl+P"
-                        hint: "Cut this chapter into parts (MCQs, exercises…): each part a file of its own, in a folder beside the chapter."
-                        enabled: app.sectionIsChapter
-                        onClicked: app.partsEditor.openSelected()
+                    ColumnLayout {
+                        spacing: 1
+                        RibbonButton {
+                            objectName: "ribbonPartsEditor"
+                            glyph: ""; text: "Split into parts…"; compact: ribbon.compact
+                            keyTip: "P"; shortcut: "Ctrl+P"
+                            hint: "Cut this chapter into parts (MCQs, exercises…): each part a file of its own, in a folder beside the chapter."
+                            enabled: app.sectionIsChapter
+                            onClicked: app.partsEditor.openSelected()
+                        }
+                        RibbonButton {
+                            objectName: "ribbonPartsPlan"
+                            glyph: "\uE8FD"; text: "Parts plan…"; compact: ribbon.compact
+                            keyTip: "W"
+                            hint: "Every kind of part in the book (MCQs, exercises…) in one list: name each once, and choose which are cut into files."
+                            enabled: app.hasPlan && !app.isChapterFile && app.canMakeParts
+                            onClicked: app.partsPlan.open()
+                        }
                     }
                 }
                 RibbonGroup {

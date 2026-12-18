@@ -283,7 +283,7 @@ Rectangle {
 
             // ---- left: every chapter, the parts under the one in front
             Rectangle {
-                Layout.preferredWidth: 246
+                Layout.preferredWidth: 290
                 Layout.fillHeight: true
                 radius: Theme.radius
                 color: Theme.card
@@ -363,6 +363,7 @@ Rectangle {
                                 required property string rangeText
                                 required property bool selected
                                 required property bool guess
+                                required property bool off
                                 objectName: "partRow" + key
                                 x: 14
                                 width: chapterItem.width - 14
@@ -375,15 +376,18 @@ Rectangle {
                                     anchors.rightMargin: 10
                                     spacing: 6
                                     Label {
-                                        text: partRow.guess ? "Guess" : "Part " + partRow.n
+                                        text: partRow.off ? "Not cut" : partRow.guess ? "Guess" : "Part " + partRow.n
                                         font.pixelSize: 12
                                         font.weight: Font.DemiBold
                                         color: partRow.guess ? Theme.check : Theme.text
                                     }
                                     Label {
+                                        id: partName
                                         Layout.fillWidth: true
                                         text: partRow.name !== "" ? partRow.name : "no name"
                                         elide: Text.ElideRight
+                                        ToolTip.visible: rowMouse.containsMouse && truncated
+                                        ToolTip.text: partRow.name
                                         font.pixelSize: 12
                                         font.italic: partRow.name === "" || partRow.guess
                                         color: partRow.name === "" ? Theme.faint : (partRow.guess ? Theme.subtext : Theme.text)
@@ -570,7 +574,7 @@ Rectangle {
             Rectangle {
                 objectName: "reviewTools"
                 visible: root.ed.canPart
-                Layout.preferredWidth: 196
+                Layout.preferredWidth: 212
                 Layout.fillHeight: true
                 radius: Theme.radius
                 color: Theme.card
@@ -585,20 +589,23 @@ Rectangle {
                         font.weight: Font.DemiBold
                         color: Theme.text
                     }
-                    Field {
+                    // typing offers the one list of names; a near-miss is saved as the list name (18 Dec 2026)
+                    NameBox {
                         id: nameField
                         objectName: "partNameField"
                         Layout.fillWidth: true
                         enabled: root.ed.selectedKey !== -2
+                        vm: root.ed
                         saved: root.ed.selectedName
                         placeholderText: "no name"
-                        onSave: root.ed.rename(text)
+                        onSave: function(name) { root.ed.rename(name) }
+                        onDone: root.forceActiveFocus()
                     }
-                    // his names, one click each (keys 1-9), two to a row: a third of the old height
+                    // the list's first names, one click each (keys 1-9), one to a row: whole at 1266x689
                     GridLayout {
                         objectName: "partNameGrid"
                         Layout.fillWidth: true
-                        columns: 2
+                        columns: 1
                         columnSpacing: 4
                         rowSpacing: 4
                         Repeater {
@@ -609,7 +616,6 @@ Rectangle {
                                 required property string modelData
                                 objectName: "partName" + (index + 1)
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1             // the two columns share the width evenly
                                 implicitHeight: 24
                                 implicitWidth: 40                     // the grid gives the width; a long name ends in "…"
                                 leftPadding: 6
@@ -617,7 +623,7 @@ Rectangle {
                                 contentItem: Label {
                                     text: nameChip.text
                                     elide: Text.ElideRight
-                                    horizontalAlignment: Text.AlignHCenter
+                                    horizontalAlignment: Text.AlignLeft
                                     verticalAlignment: Text.AlignVCenter
                                     font: nameChip.font
                                     color: nameChip.enabled ? Theme.text : Theme.subtext
@@ -633,7 +639,8 @@ Rectangle {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: "More has the rest: keep or remove lines, turn the page, your list of names."
+                        text: root.ed.wholeFile ? "More has the rest: keep or remove lines, turn the page, your list of names."
+                                                : "More has the rest: parts for the whole book (name each kind once), keep or remove lines, turn the page, your list of names."
                         wrapMode: Text.WordWrap
                         font.pixelSize: 12
                         color: Theme.subtext
@@ -753,6 +760,13 @@ Rectangle {
             visible: root.ed.canPart && root.ed.lineCount > 0
             height: visible ? implicitHeight : 0
             onTriggered: root.ed.noParts(false)
+        }
+        MenuEntry {
+            objectName: "reviewMenuPartsPlan"
+            text: "Parts for the whole book\u2026"
+            visible: root.ed.canPart && !root.ed.wholeFile
+            height: visible ? implicitHeight : 0
+            onTriggered: app.partsPlan.open()
         }
         MenuEntry {
             objectName: "partNamesEdit"

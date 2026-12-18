@@ -340,8 +340,11 @@ def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> l
         segs = [_seg(x, crop, _part_label(x)) for x in group]
         jobs.append(_Job(kind, title or stem, folder, stem, segs, part, num, str(s.number or "").strip()))
         if s.kind == SectionKind.CHAPTER and (o.subsection_files or (o.drawn_parts and any(x.by_hand for x in s.subsections))):
+            # "Parts as files": every part line cuts (the chapter's own rule); off, only the
+            # lines he drew make files
             jobs.extend(_sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
-                                  book, num, title or stem, crop, part))
+                                  book, num, title or stem, crop, part,
+                                  only_hand=None if o.subsection_files else True))
     _unique_stems(jobs, reserved={naming.safe_name(f"{book} - {INDEX_SUFFIX}").lower()}, book_dir=book_dir)
     return jobs
 
@@ -363,9 +366,13 @@ def _seg(s: Section, crop: bool, label: str) -> _Seg:
 def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, float, int, float, SubSection | None]]:
     """The parts a chapter is cut into, in order: (p0, y0, p1, y1, its sub-section).
 
-    Once he has placed or kept a part in the parts editor (by_hand), only his lines
-    cut the chapter: the finder's other guesses stay bookmarks ("nothing is cut
-    unless accepted"). only_hand None = decide that way; True / False = force it.
+    Which lines cut (18 Dec 2026, his pick: guesses KEEP cutting when he touches one):
+    every part line, the finder's guesses included, except a guess whose kind he set
+    to "do not cut" in the parts plan (cut False: a bookmark only). A line of his
+    (by_hand) always cuts. only_hand True = only his lines (a chapter file split later;
+    "Parts as files" off, where only the lines he drew make files); None = the
+    chapter's own rule: only his lines when an export record from before 2.13 said so
+    (Section.hand_only), so an old book reopens the same.
 
     Every bit of the chapter is in exactly one part: the stretch before the first
     sub-section (when the first does not begin where the chapter does) is a part
@@ -379,11 +386,11 @@ def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, 
 
     start, end = at(s.start_page, s.start_y), (s.end_page, s.end_y)
     if only_hand is None:
-        only_hand = any(x.by_hand for x in s.subsections)
+        only_hand = bool(getattr(s, "hand_only", False))
     subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
     marks: list[tuple[tuple[int, float], SubSection | None]] = []
     for sub in subs:
-        if only_hand and not sub.by_hand:
+        if not sub.by_hand and (only_hand or not getattr(sub, "cut", True)):
             continue
         a = at(sub.start_page, sub.start_y)
         if start <= a < end:

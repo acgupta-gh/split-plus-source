@@ -235,8 +235,47 @@ def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
             changes.append(f"p. {s.start_page}: '{s.title}' " + ("left out" if out else "exported"))
             _mark(s, WHY_BOOK)
     _restore_pairs(secs, pairs)
-    changes += _put_back_parts(secs, last.get("hand_parts") or [])
+    parts = last.get("parts") if isinstance(last.get("parts"), dict) else {}
+    old_rule = int(parts.get("rule") or 1) < PARTS_RULE
+    changes += _put_back_parts(secs, last.get("hand_parts") or [], hand_only=old_rule)
+    if not old_rule:
+        changes += _put_back_parts_plan(plan, parts)
     return changes
+
+
+# 2: the finder's guesses keep cutting beside his lines, Section.hand_only, dropped lines and
+# the parts plan's names (18 Dec 2026). A record without it (2.4-2.12) cut a chapter that had
+# a line of his ONLY at his lines: such a chapter reopens with hand_only, so its files stay.
+PARTS_RULE = 2
+
+
+def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
+    """The parts plan of his last export: chapters where only his lines cut, the lines he
+    removed (a guess found there again stays away) and the names / cut of each kind (given
+    to the guesses the part search finds)."""
+    secs = plan.sections
+    out: list[str] = []
+    only = {int(p) for p in parts.get("hand_only") or [] if str(p).lstrip("-").isdigit()}
+    for s in secs:
+        if s.kind == SectionKind.CHAPTER and s.start_page in only and not s.hand_only:
+            s.hand_only = True
+    for d in parts.get("dropped") or []:
+        try:
+            page, y = int(d[0]), float(d[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        j = next((i for i, s in enumerate(secs) if s.start_page <= page <= s.end_page
+                  and (s.start_page, s.start_y) <= (page, y) <= (s.end_page, s.end_y)), None)
+        if j is not None:
+            secs[j].dropped_parts = list(secs[j].dropped_parts or []) + [[page, round(y, 4)]]
+    rules = parts.get("rules")
+    if isinstance(rules, dict) and rules:
+        plan.parts_rules = {str(k): dict(v) for k, v in rules.items() if isinstance(v, dict)}
+        renamed = [k for k, v in plan.parts_rules.items() if v.get("short") and v.get("short") != k
+                   or v.get("cut") is False]
+        if renamed:
+            out.append(f"your parts plan put back ({len(renamed)} kind{'s' if len(renamed) != 1 else ''} of part)")
+    return out
 
 
 def _subkind(value: str) -> SubKind:
@@ -246,9 +285,11 @@ def _subkind(value: str) -> SubKind:
         return SubKind.THEORY
 
 
-def _put_back_parts(secs: list[Section], parts: list) -> list[str]:
+def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -> list[str]:
     """The part lines he drew last time, each into the chapter that now holds it (2.4).
-    A line at a chapter's own start, or one already there, is not added again."""
+    A line at a chapter's own start, or one already there, is not added again.
+    hand_only: the record is from before PARTS_RULE, when only his lines cut a chapter
+    that had one: each chapter given a line of his gets Section.hand_only (same files)."""
     changes: list[str] = []
     for d in parts:
         try:
@@ -259,16 +300,23 @@ def _put_back_parts(secs: list[Section], parts: list) -> list[str]:
             continue
         j = _index_containing(secs, page, y)
         if j is None:
+            if hand_only:   # his name on a chapter's top part: then too only his lines cut it
+                for s in secs:
+                    if s.start_page == page and abs(s.start_y - y) < 0.004:
+                        s.hand_only = True
             continue
         s = secs[j]                      # (a line at a chapter's own top finds no chapter: its first part begins there anyway)
         subs = s.subsections
+        if hand_only:
+            s.hand_only = True
         if any(sub.start_page == page and abs(sub.start_y - y) < 0.004 and sub.by_hand for sub in subs):
             continue
         # a guess of the finder at the same place gives way to his line
         subs[:] = [sub for sub in subs if not (sub.start_page == page and abs(sub.start_y - y) < 0.004)]
         title = str(d.get("title") or "")
         subs.append(SubSection(page, y, _subkind(str(d.get("kind") or "")), title,
-                               Certainty.SURE, WHY_BOOK, short=str(d.get("short") or ""), by_hand=True))
+                               Certainty.SURE, WHY_BOOK, short=str(d.get("short") or ""), by_hand=True,
+                               group=str(d.get("group") or "")))
         subs.sort(key=lambda sub: (sub.start_page, sub.start_y))
         name = str(d.get("short") or title or "a part")
         changes.append(f"p. {page}: your part line '{name}' put back")

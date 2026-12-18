@@ -4,6 +4,30 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.13.0] - 2026-12-18
+
+Naming parts is quicker and safer (his report: "naming parts is not user friendly").
+
+- **Naming one part no longer turns the chapter's other parts off.** Before, once
+  you named, moved or placed one part in a chapter, only your own lines cut that
+  chapter's files: the other parts Split+ had found quietly stopped being files.
+  Now they keep cutting; a part goes away only when you delete it (and stays
+  away when the parts are searched again) or untick its kind in the parts plan.
+- **Parts for the whole book** (Chapters > Parts plan, or More in Review): each
+  kind of part found in the book (MCQs, Short Answer, Answers...) is one row,
+  named once and ticked to be cut into files or kept inside the chapter file as
+  a bookmark, for every chapter at once. Chapters where your own lines say
+  otherwise are listed, with "Make them follow" and "Review them". One Ctrl+Z
+  puts the whole plan back; Cancel and Esc ask before throwing changes away.
+- **One list of part names**, the same words in the 1-9 keys, the parts plan and
+  the file names: Theory, MCQs, Assertion-Reason, Case-Based, Very Short Answer,
+  Short Answer, Long Answer, Exercises, Answers (more in the name box: Missing
+  Value, Competency...). Typing offers the list and takes the near name, so a
+  typo does not end up in file names. Your old list moves to the new one; names
+  of your own stay as you typed them.
+- Review: the names are one to a row and never cut short; the chapter list is wider.
+- Checks: full (tools.checks)
+
 ## [2.12.0] - 2026-12-18
 
 Fewer wrong chapter starts, more chapters found on their own title page, and

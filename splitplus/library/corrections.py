@@ -126,7 +126,7 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
            suggestions_dismissed: Iterable[int] = (), base: Path | None = None,
            when: str | None = None, hand_parts: Iterable[dict] = (),
            turns: dict | None = None, turned_by_you: Iterable[int] = (),
-           page_edits: dict | None = None) -> Diff:
+           page_edits: dict | None = None, parts: dict | None = None) -> Diff:
     """Save this export's corrections for the book (newest last, KEEP_SESSIONS kept) and
     return the difference. The engine's starts are stored once per engine version.
 
@@ -134,7 +134,9 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
     clockwise degrees in force (2.4), Split+'s own turns included: both are put back when
     he opens the book again. turned_by_you: the pages HE turned (16 Dec 2026: the report
     took the page checks' own turns for his work). page_edits: his moved, replaced and
-    inserted pages (2.10, PageEdits.to_dict), put back the same way."""
+    inserted pages (2.10, PageEdits.to_dict), put back the same way. parts: the parts plan
+    (parts_of: rule, the names / cut of each kind, lines he removed, chapters where only
+    his lines cut), put back the same way (18 Dec 2026)."""
     d = diff_starts(engine, final, left_out)
     data = load(fp, base)
     data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
@@ -150,6 +152,8 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
                "turned_by_you": sorted({int(p) for p in turned_by_you})}
     if page_edits:
         session["page_edits"] = page_edits
+    if parts:
+        session["parts"] = parts
     data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
     p = _path(fp, base)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -194,7 +198,8 @@ def summary(records: list[dict]) -> dict:
     return t
 
 
-__all__ = ["Start", "Diff", "starts_of", "diff_starts", "record", "load", "all_records", "summary", "folder", "hand_parts_of"]
+__all__ = ["Start", "Diff", "starts_of", "diff_starts", "record", "load", "all_records", "summary", "folder", "hand_parts_of",
+           "parts_of"]
 
 
 def hand_parts_of(sections: Iterable[Any]) -> list[dict]:
@@ -205,5 +210,17 @@ def hand_parts_of(sections: Iterable[Any]) -> list[dict]:
             if getattr(sub, "by_hand", False):
                 kind = getattr(sub.kind, "value", str(sub.kind))
                 out.append({"page": int(sub.start_page), "y": round(float(sub.start_y), 5), "kind": kind,
-                            "title": str(sub.title or ""), "short": str(sub.short or "")})
+                            "title": str(sub.title or ""), "short": str(sub.short or ""),
+                            "group": str(getattr(sub, "group", "") or "")})
     return out
+
+
+def parts_of(sections: list[Any]) -> dict:
+    """The parts plan for the record (18 Dec 2026): rule 2 = the finder's guesses keep
+    cutting beside his lines (learned.PARTS_RULE)."""
+    from ..subsections import partnames
+    chapters = [s for s in sections if getattr(getattr(s, "kind", None), "value", "") == "chapter"]
+    return {"rule": 2,
+            "rules": partnames.rules_of(sections),
+            "dropped": [[int(p), round(float(y), 4)] for s in chapters for p, y in (s.dropped_parts or [])],
+            "hand_only": sorted({int(s.start_page) for s in chapters if s.hand_only})}

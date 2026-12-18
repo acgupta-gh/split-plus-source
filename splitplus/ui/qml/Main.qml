@@ -51,7 +51,7 @@ ApplicationWindow {
                                        || reanalyseDialog.visible || welcomeDialog.visible
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
-                                       || app.chapterTable.isOpen || straightenDialog.visible
+                                       || app.chapterTable.isOpen || straightenDialog.visible || app.partsPlan.isOpen
     // Review has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
@@ -456,6 +456,16 @@ ApplicationWindow {
     }
     Lazy { id: joinSetsLoader; sourceComponent: Component { JoinSetsDialog {} } }
     Lazy { id: chapterTableLoader; sourceComponent: Component { ChapterTableDialog {} } }
+    Lazy { id: partsPlanLoader; sourceComponent: Component { PartsPlanDialog {} } }
+    Connections {   // the parts plan for the whole book (18 Dec 2026): built the first time it opens
+        target: app.partsPlan
+        function onOpenChanged() {
+            if (app.partsPlan.isOpen && partsPlanLoader.item === null) {
+                const d = win.need(partsPlanLoader)
+                if (!d.visible) d.open()
+            }
+        }
+    }
     Connections {   // built the first time it opens; it opens and closes itself from then on
         target: app.chapterTable
         function onOpenChanged() {

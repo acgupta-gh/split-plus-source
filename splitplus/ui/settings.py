@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 from ..export import ExportOptions, PaperLayout, Preset
 from ..export.options import COMPRESSIONS, Compression, MidPage
 from ..log import get_logger
+from ..subsections import partnames
 from ..update.config import CONFIG_KEY as FEED_KEY
 
 log = get_logger(__name__)
@@ -50,8 +51,8 @@ PART_NAMING_CHOICES: list[tuple[str, str]] = [
     ("Part 2 - MCQs", "Part {pnum} - {part}"),
     ("06.2 MCQs", "{num}.{pnum} {part}"),
 ]
-DEFAULT_PART_NAMES = ("Theory", "Examples", "MCQs", "Exercise", "Very Short Answer", "Short Answer",
-                      "Long Answer", "Case Study", "Answers")
+# the finder's own short names (one list since 18 Dec 2026: partnames.FIRST)
+DEFAULT_PART_NAMES = partnames.FIRST
 SIZE_CAP_CHOICES: list[tuple[str, float]] = [
     ("No limit", 0), ("10 MB (split bigger files into parts)", 10),
     ("25 MB (split bigger files into parts)", 25), ("50 MB (split bigger files into parts)", 50),
@@ -257,10 +258,15 @@ class Settings:
                              compression=Compression(self.compression), **kw)
 
     def names(self) -> list[str]:
-        """His part names, in order, blanks and repeats left out (at most 30)."""
+        """His part names, in order, blanks and repeats left out (at most 30). Each is written
+        as the one list has it ("Exercise" -> "Exercises"); the old default list he never
+        changed is the new one (18 Dec 2026)."""
+        lines = [" ".join(x.split()) for x in str(self.part_names or "").splitlines() if x.strip()]
+        if tuple(lines) == partnames.OLD_DEFAULT:
+            lines = list(partnames.FIRST)
         out: list[str] = []
-        for line in str(self.part_names or "").splitlines():
-            n = " ".join(line.split())[:60]
+        for line in lines:
+            n = partnames.standard(line)[:60]
             if n and n.lower() not in {x.lower() for x in out}:
                 out.append(n)
         return out[:30]

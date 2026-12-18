@@ -67,6 +67,10 @@ class SubSection:
     why: str = ""                    # what was read, or what is doubtful
     short: str = ""                  # for file names: "MCQs"; "" = use the title
     by_hand: bool = False            # placed by him in the parts editor (2.4): the chapter's parts become files
+    # the whole-book parts plan (18 Dec 2026): False = a bookmark only, never a cut ("do not cut"
+    # for its kind); a line of his always cuts
+    cut: bool = True
+    group: str = ""                  # its kind in the parts plan ("MCQs"); "" = read from its name (partnames.key_of)
 
     @property
     def label(self) -> str:
@@ -97,6 +101,11 @@ class Section:
     end_y: float = 1.0               # where on end_page it ends (1 = bottom)
     subsections: list[SubSection] = field(default_factory=list)
     part: str = ""                   # the Part it belongs to ("Part B: Indian Economic Development"); "" if none
+    # only his own part lines cut this chapter (an export record from before 2.13 said so:
+    # it then cut only at his lines, and reopening it must give the same files)
+    hand_only: bool = False
+    # part lines he removed: [page, y]; a guess found there again stays away (18 Dec 2026)
+    dropped_parts: list = field(default_factory=list)
 
     @property
     def page_count(self) -> int:
@@ -155,6 +164,9 @@ class BookPlan:
     mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
     # his moves, replaced and inserted pages (2.10): applied only when files are written
     page_edits: PageEdits = field(default_factory=PageEdits)
+    # names / cut of each kind of part from his last export of this book: given to guesses
+    # found later (partnames.apply_rules); the parts themselves carry what is in force
+    parts_rules: dict = field(default_factory=dict)
 
     def needs_you(self) -> list[Section]:
         return [s for s in self.sections if s.included and s.certainty == Certainty.CHECK]
@@ -235,6 +247,7 @@ class BookPlan:
             cancelled=bool(d.get("cancelled", False)),
             suggestions=[Suggestion(**x) for x in d.get("suggestions", [])],
             page_edits=PageEdits.from_dict(d.get("page_edits"), int(d["page_count"])),
+            parts_rules=dict(d.get("parts_rules") or {}),
         )
 
 

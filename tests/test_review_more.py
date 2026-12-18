@@ -212,7 +212,7 @@ def test_his_names_are_one_click_each(window):
     QTest.qWait(150)
     chips = [_find(view, f"partName{n}") for n in range(1, 10)]
     assert all(c is not None and c.isVisible() for c in chips)
-    assert chips[0].property("y") == chips[1].property("y") != chips[2].property("y")     # two to a row
+    assert chips[0].property("x") == chips[1].property("x") and chips[0].property("y") < chips[1].property("y")  # one to a row: whole names
     QMetaObject.invokeMethod(chips[2], "click")
     QTest.qWait(150)
     assert ed.selectedName == ed.names[2]

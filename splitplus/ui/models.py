@@ -29,6 +29,7 @@ from splitplus.engine.ranges import check_plan
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
 from splitplus.export.exporter import chapter_parts, other_book_in
 from splitplus.export.options import COMPRESSIONS, Compression, ExportOptions
+from splitplus.subsections import partnames
 from splitplus.fingerprint import fingerprint
 from splitplus.library import DupKind, Library, check_book, coc_export_target, default_library, parse_coc_name
 from splitplus.library import corrections, joinparts, learned
@@ -41,6 +42,7 @@ from splitplus.ui.analysis import Analyzer, get_analyzer
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.chaptersvm import ChapterFolders
 from splitplus.ui.chaptertable import ChapterTable
+from splitplus.ui.partsplanvm import PartsPlan
 from splitplus.ui.joinsetsvm import JoinSets
 from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
 from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, group_order
@@ -127,16 +129,22 @@ def _plan_shape(plan: BookPlan) -> list[tuple]:
             for s in plan.sections]
 
 
-def _keep_hand_parts(current: list[Section], found: list[Section]) -> None:
+def _keep_hand_parts(current: list[Section], found: list[Section], rules: dict | None = None) -> None:
     """The part search's answer replaces each chapter's parts; the lines HE drew in the parts
     editor while it ran (by_hand) are carried over, and a guess at the same place gives way
-    to his. (found and current have the same shape: _plan_shape checked it.)"""
+    to his. (found and current have the same shape: _plan_shape checked it.)
+    And what he decided about parts stays (18 Dec 2026): a guess where he removed a line
+    stays away, a chapter where only his lines cut keeps that, and the new guesses take the
+    names and "cut" of their kind as the book has them now (rules: from his last export,
+    under what the parts carry now)."""
+    now = {**(rules or {}), **partnames.rules_of(current)}
     for cur, new in zip(current, found):
+        new.hand_only, new.dropped_parts = cur.hand_only, list(cur.dropped_parts or [])
         hand = [x for x in cur.subsections if x.by_hand]
-        if not hand:
-            continue
         at = {(x.start_page, round(x.start_y, 4)) for x in hand}
-        rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at]
+        rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at
+                and (partnames.at_top(new, x) or not partnames.is_dropped(new, x))]
+        partnames.apply_rules(rest, {**now, **partnames.chapter_rules(cur)})
         new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))
 
 
@@ -187,10 +195,12 @@ def _touch(a: Section, b: Section) -> bool:
 def _rehome_parts(a: Section, b: Section) -> None:
     """After the boundary between neighbours a and b moved: each part inside a chapter
     (MCQs, Answers...) goes with the section that now holds the place it starts."""
+    snap = partnames.snapshot([a, b])
     cut = (b.start_page, b.start_y)
     parts = sorted(a.subsections + b.subsections, key=lambda x: (x.start_page, x.start_y))
     a.subsections = [x for x in parts if (x.start_page, x.start_y) < cut]
     b.subsections = [x for x in parts if (x.start_page, x.start_y) >= cut]
+    partnames.carry_over(snap, [a, b], flags=False)      # the places of lines he removed go too
 
 
 class Backend(QObject):
@@ -332,6 +342,7 @@ class Backend(QObject):
         self.joinSetsVm = JoinSets(self)      # 2.7: several sets joined in one run
         self.partsVm = Review(self)           # Review: every chapter, its questions and its parts (2.4, 2.9)
         self.chapterTableVm = ChapterTable(self)   # every chapter's first page, typed in one table
+        self.partsPlanVm = PartsPlan(self)         # each kind of part named once for the whole book (18 Dec 2026)
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
             queued = time.time()
@@ -362,6 +373,7 @@ class Backend(QObject):
     joinSets = Property(QObject, lambda s: s.joinSetsVm, constant=True)
     partsEditor = Property(QObject, lambda s: s.partsVm, constant=True)
     chapterTable = Property(QObject, lambda s: s.chapterTableVm, constant=True)
+    partsPlan = Property(QObject, lambda s: s.partsPlanVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -1149,7 +1161,7 @@ class Backend(QObject):
         n = 0
         for s in e.plan.sections:
             if s.included and s.kind == SectionKind.CHAPTER and (on or any(x.by_hand for x in s.subsections)):
-                k = len(chapter_parts(s))
+                k = len(chapter_parts(s, only_hand=None if on else True))
                 n += k if k >= 2 else 0
         return n
 
@@ -1206,8 +1218,8 @@ class Backend(QObject):
                     "each part begins." if getattr(e, "parts_failed", False) else
                     "No parts found in this book. In Review (F9) you can click where each part begins.")
         unsure = sum(1 for s in e.plan.sections if s.included and s.kind == SectionKind.CHAPTER
-                     and not any(x.by_hand for x in s.subsections)
-                     for x in s.subsections if x.certainty == Certainty.CHECK)
+                     and not s.hand_only
+                     for x in s.subsections if x.certainty == Certainty.CHECK and not x.by_hand and x.cut)
         return (f"{_plural(n, 'part file')} too (theory, MCQs, exercises…), in a folder for each chapter."
                 + (f" Split+ is not sure of {_plural(unsure, 'part')}: they join the questions in step 1." if unsure else ""))
 
@@ -1942,7 +1954,7 @@ class Backend(QObject):
             # he moved a boundary or confirmed a start while the search ran: its answer no longer fits; ask again
             self._parts_lane.submit(lambda: self._parts_job(e, gen))
             return
-        _keep_hand_parts(e.plan.sections, found.sections)
+        _keep_hand_parts(e.plan.sections, found.sections, e.plan.parts_rules)
         e.parts_failed = False
         e.plan.sections = found.sections
         self.partsVm.guesses_found(e)
@@ -2468,6 +2480,7 @@ class Backend(QObject):
         if not e or not e.has_plan or e.uid == self._export_uid:
             return
         self._remember(TABLE_STEP)
+        partnames.carry_over(partnames.snapshot(e.plan.sections), sections)
         e.table_used = True
         e.plan.sections, e.plan.suggestions = sections, []
         self._sel = -1
@@ -2575,9 +2588,11 @@ class Backend(QObject):
         s, nxt = secs[self._sel], secs[self._sel + 1]
         self._remember(f"joining “{self._name_of(s)}” and “{self._name_of(nxt)}”")
         joined = f"“{self._name_of(s)}” and “{self._name_of(nxt)}” are now one file"
+        snap = partnames.snapshot([s, nxt])
         # the joined file ends where the next one ended, part-way down a page included
         s.end_page, s.end_y = nxt.end_page, nxt.end_y
         s.subsections = s.subsections + nxt.subsections
+        partnames.carry_over(snap, [s])        # removed lines and "only his lines cut" go with their pages
         s.source = "manual"
         if nxt.certainty == Certainty.CHECK and s.certainty == Certainty.SURE:
             s.certainty, s.why = Certainty.SURE, ""      # the doubt was about the start that is gone
@@ -2600,6 +2615,7 @@ class Backend(QObject):
             self.message.emit(f"Pick a page from {s.start_page + 1} to {s.end_page}.")
             return
         self._remember(f"splitting “{self._name_of(s)}”")
+        snap = partnames.snapshot([s])
         # the second piece keeps the chapter's Part and its own end (a part-page cut
         # there included); the cut between the two pieces is a page break
         cut = (page, 0.0)
@@ -2609,6 +2625,7 @@ class Backend(QObject):
                        subsections=[x for x in s.subsections if (x.start_page, x.start_y) >= cut])
         s.subsections = [x for x in s.subsections if (x.start_page, x.start_y) < cut]
         s.end_page, s.end_y = page - 1, 1.0
+        partnames.carry_over(snap, [s, part])
         s.source = "manual"
         at = self._sel + 1
         self._shift_pairs(e.plan.sections, at, +1)
@@ -3518,6 +3535,7 @@ class Backend(QObject):
             return
         name = self._part_name(sub)
         self._remember(f"dropping the part “{name}”")
+        partnames.drop(s, sub)          # a part search later must not bring it back
         del s.subsections[k]
         self._refresh_plan()
         self.message.emit(f"“{name}” is no longer a separate part; its pages stay in the chapter. "
@@ -3670,6 +3688,7 @@ class Backend(QObject):
 
         engine, name = list(e.engine_starts), e.name
         hand = corrections.hand_parts_of(plan.sections)
+        parts_plan = corrections.parts_of(plan.sections)
         turned: dict[int, int] = {}
         for f in plan.fixes:
             if f.kind == FixKind.ROTATE and f.applied:
@@ -3691,7 +3710,7 @@ class Backend(QObject):
                                        corrections.starts_of(plan.sections),
                                        [s.start_page for s in plan.sections if not s.included],
                                        taken, dismissed, base=corrections_base,
-                                       hand_parts=hand, turns=turned, turned_by_you=by_you,
+                                       hand_parts=hand, turns=turned, turned_by_you=by_you, parts=parts_plan,
                                        page_edits=None if plan.page_edits.empty else plan.page_edits.to_dict())
                 except Exception:  # noqa: BLE001
                     log.exception("corrections not recorded", extra={"book": name})

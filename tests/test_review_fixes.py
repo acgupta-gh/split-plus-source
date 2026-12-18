@@ -273,7 +273,7 @@ def test_the_first_part_keeps_the_name_of_the_part_at_the_chapter_top(make_backe
     assert [(r["n"], r["name"]) for r in ed.parts.rows] == [(1, "Theory"), (2, "MCQs")]
     ed.close()
     parts = chapter_parts(s, only_hand=True)
-    assert [p[4].title if p[4] else None for p in parts] == ["Theory", "MCQs"]
+    assert [p[4].label if p[4] else None for p in parts] == ["Theory", "MCQs"]
     b.setIfSplit(2)
     _export(b)
     folder = tmp_path / "a" / "Ch-01 - Sets and Functions"

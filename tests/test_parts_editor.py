@@ -87,8 +87,10 @@ def test_names_from_his_list_typed_and_cleared(make_backend, tmp_path):  # noqa:
     e = _sure_book(b, tmp_path / "a.pdf")
     ed = _open(b, e)
     ed.place(2, 0.3)
-    ed.pickName(3)
-    assert _subs(e)[0][2] == "MCQs" and ed.selectedName == "MCQs"
+    ed.pickName(2)        # one list (18 Dec 2026): the finder's short names, MCQs second
+    sub = e.plan.sections[0].subsections[0]
+    assert (sub.short, sub.title, sub.kind) == ("MCQs", "Multiple Choice Questions", SubKind.OBJECTIVE)
+    assert ed.selectedName == "MCQs"
     ed.rename("  Worked   examples ")
     assert _subs(e)[0][2] == "Worked examples"
     assert [r["name"] for r in ed.parts.rows] == ["", "Worked examples"]
@@ -99,8 +101,9 @@ def test_names_from_his_list_typed_and_cleared(make_backend, tmp_path):  # noqa:
     assert [r["name"] for r in ed.parts.rows] == ["", "Worked examples"]
     ed.pickName(12)                          # no 12th name: nothing
     ed.setNames("Intro\n\n  Solved  problems \nintro\nPractice")
-    assert ed.names == ["Intro", "Solved problems", "Practice"]
-    assert Settings.load(tmp_path / "settings.json").names() == ["Intro", "Solved problems", "Practice"]
+    # a list name is written as the list has it (one list, 18 Dec 2026)
+    assert ed.names == ["Intro", "Solved Problems", "Practice"]
+    assert Settings.load(tmp_path / "settings.json").names() == ["Intro", "Solved Problems", "Practice"]
     ed.setNaming(1)
     assert b.settings.part_pattern == "Part {pnum} - {part}" and ed.namingIndex == 1
 
@@ -216,10 +219,10 @@ def test_the_editor_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         QTest.qWait(150)
         (sub,) = e.plan.sections[0].subsections
         assert sub.start_page == 1 and abs(sub.start_y - 0.45) < 0.05 and sub.by_hand
-        # 3 names it from his list, Delete removes it, Ctrl+Z brings it back
-        QTest.keyClick(win, Qt.Key.Key_3)
+        # 2 names it from the list (MCQs: one list since 18 Dec 2026), Delete removes it, Ctrl+Z brings it back
+        QTest.keyClick(win, Qt.Key.Key_2)
         QTest.qWait(50)
-        assert sub.title == "MCQs"
+        assert sub.short == "MCQs"
         line = _find(editor, "editorLine_1_0")
         assert line is not None and line.property("label") == "Part 2 · MCQs"
         QTest.keyClick(win, Qt.Key.Key_Delete)
@@ -227,7 +230,7 @@ def test_the_editor_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         assert e.plan.sections[0].subsections == []
         QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         QTest.qWait(150)
-        assert [x.title for x in e.plan.sections[0].subsections] == ["MCQs"]
+        assert [x.short for x in e.plan.sections[0].subsections] == ["MCQs"]
         # drag the line further down the page: it lands in the white gap nearest to where it was let go
         line = _find(editor, "editorLine_1_0")
         start = _at(line, 0.6, 0.5)
@@ -255,7 +258,7 @@ def test_the_editor_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         field.setProperty("text", "Solved problems")      # (QTest types into widgets only)
         QTest.keyClick(win, Qt.Key.Key_Return)
         QTest.qWait(50)
-        assert sub.title == "Solved problems"
+        assert sub.short == "Solved Problems"       # a list name, written as the list has it
         # Esc closes; the window's keys are back
         QTest.keyClick(win, Qt.Key.Key_Escape)
         QTest.qWait(100)

@@ -1,0 +1,268 @@
+"""One list of part names, and the whole-book parts plan (18 Dec 2026).
+
+Until 2.12 there were three vocabularies: the finder's titles ("Multiple Choice
+Questions", headings.HEADINGS), his keys 1-9 ("MCQs", "Case Study", "Exercise")
+and whatever he typed (a typo went into file names). Now the finder's short names
+ARE the list: STANDARD, the first nine on keys 1-9.
+
+A part's KIND in the plan (key_of) is the standard short name of the heading it
+was read as ("MCQs"), kept in SubSection.group once he renames it, so renaming
+"MCQs" to "MCQ" for the whole book keeps those parts one row of the plan.
+
+Nothing here reads pages: it only names and groups parts that exist.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from difflib import SequenceMatcher
+from typing import Iterable
+
+from ..models import Section, SectionKind, SubKind, SubSection
+from .headings import HEADINGS, Heading, compact, match_heading
+
+# keys 1-9 first (his most used), then every other kind the finder knows
+FIRST: tuple[str, ...] = ("Theory", "MCQs", "Assertion-Reason", "Case-Based", "Very Short Answer",
+                          "Short Answer", "Long Answer", "Exercises", "Answers")
+STANDARD: tuple[str, ...] = FIRST + tuple(dict.fromkeys(h.short for h in HEADINGS if h.short not in FIRST))
+# the 1-9 list of 2.4-2.12: a saved list still equal to it was never changed by him
+OLD_DEFAULT: tuple[str, ...] = ("Theory", "Examples", "MCQs", "Exercise", "Very Short Answer", "Short Answer",
+                                "Long Answer", "Case Study", "Answers")
+
+# what he typed in 2.4-2.12 for a kind the finder names otherwise
+_ALIASES = {"casestudy": "Case-Based", "casestudies": "Case-Based", "competency": "Case-Based",
+            "competencybased": "Case-Based", "exercise": "Exercises", "mcq": "MCQs",
+            "assertionreasoning": "Assertion-Reason", "assertionreasoningquestions": "Assertion-Reason",
+            "missingvalues": "Missing Value", "missingvalue": "Missing Value"}
+
+_BY_SHORT: dict[str, Heading] = {}
+for _h in HEADINGS:
+    _BY_SHORT.setdefault(_h.short, _h)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def heading_of(name: str) -> Heading | None:
+    """The finder's heading this name IS (its short name, its title, one of its spellings,
+    or an old name of his list), or None for a name of his own."""
+    n = _norm(name)
+    if not n:
+        return None
+    for h in HEADINGS:
+        if _norm(h.short) == n or _norm(h.title) == n:
+            return h
+    if n in _ALIASES:
+        return _BY_SHORT[_ALIASES[n]]
+    c = compact(name)
+    return next((h for h in HEADINGS if c in h.forms), None)
+
+
+def standard(name: str) -> str:
+    """The list's own spelling of a name ("exercise" -> "Exercises"); a name of his own as typed."""
+    h = heading_of(name)
+    return h.short if h is not None else " ".join(str(name or "").split())
+
+
+def closest(name: str) -> str:
+    """The list name a typed name most likely means ("Asserson Reasoning Question" ->
+    "Assertion-Reason"), or "" when it is not close to any: the box offers it as he types."""
+    text = " ".join(str(name or "").split())
+    if len(_norm(text)) < 3:
+        return ""
+    h = heading_of(text)
+    if h is not None:
+        return h.short
+    m = match_heading(text)
+    if m is not None and m.score >= 0.85 and m.extra <= 4:
+        return m.heading.short
+    n, best, at = _norm(text), "", 0.0
+    for h in HEADINGS:
+        for cand in (h.short, h.title):
+            r = SequenceMatcher(None, n, _norm(cand), autojunk=False).ratio()
+            if r > at:
+                best, at = h.short, r
+    return best if at >= 0.8 else ""
+
+
+def names_offered(his: Iterable[str]) -> list[str]:
+    """His list first (keys 1-9), then the rest of the standard list; each name once."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for x in list(his) + list(STANDARD):
+        k = _norm(standard(x))
+        if k and k not in seen:
+            seen.add(k)
+            out.append(standard(x))
+    return out
+
+
+def matching(text: str, offered: Iterable[str], limit: int = 6) -> list[str]:
+    """The offered names that fit what he has typed so far (starts first, then contains,
+    then the closest one): the list under the name box."""
+    n = _norm(text)
+    names = list(offered)
+    if not n:
+        return names[:limit]
+    starts = [x for x in names if _norm(x).startswith(n)]
+    inside = [x for x in names if n in _norm(x) and x not in starts]
+    out = starts + inside
+    near = closest(text)
+    if near and near not in out:
+        out.append(near)
+    return out[:limit]
+
+
+def name_of(sub: SubSection) -> str:
+    """The name its file gets ("MCQs"), "" for none."""
+    return sub.short or sub.title or ""
+
+
+def key_of(sub: SubSection) -> str:
+    """Its kind in the parts plan: the standard short name of what it was read as, or the
+    name it has. "" = a part with no name (it is not in the plan)."""
+    if sub.group:
+        return sub.group
+    for t in (sub.title, sub.short):
+        h = heading_of(t)
+        if h is not None:
+            return h.short
+    return standard(name_of(sub))
+
+
+def set_name(sub: SubSection, name: str, keep_kind: bool = False) -> None:
+    """Name a part. A list name gives it that name's bookmark title, short file name and kind
+    (a line he placed is "Theory" until named; "MCQs" makes it an objective part). A name of
+    his own keeps the kind it was read as. keep_kind: its row in the parts plan stays (the
+    plan renames a kind, it does not move its parts to another)."""
+    name = " ".join(str(name or "").split())[:80]
+    was = key_of(sub)
+    h = heading_of(name)
+    if h is not None:
+        sub.title, sub.short = h.title, h.short
+        if not keep_kind:
+            sub.kind, sub.group = h.kind, h.short
+        else:
+            sub.group = was
+    else:
+        sub.title = sub.short = name
+        sub.group = was if name else ""
+
+
+def chapters_of(sections: Iterable[Section]) -> list[Section]:
+    """Every chapter, those left out of the export too (put back later, they follow the plan)."""
+    return [s for s in sections if s.kind == SectionKind.CHAPTER]
+
+
+def at_top(s: Section, sub: SubSection) -> bool:
+    return sub.start_page == s.start_page and abs(sub.start_y - s.start_y) < 0.004
+
+
+def guesses(s: Section) -> list[SubSection]:
+    return [x for x in s.subsections if not x.by_hand]
+
+
+def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
+    """What each kind of guess carries now: {key: {"title", "short", "cut"}}, the way most of
+    that kind are (chapters where only his lines cut are not counted). Given to guesses found
+    later, and kept in the export record so the book reopens the same."""
+    seen: dict[str, Counter] = {}
+    for s in chapters_of(sections):
+        if s.hand_only:
+            continue
+        for x in guesses(s):
+            k = key_of(x)
+            if k:
+                seen.setdefault(k, Counter())[(x.title, x.short, bool(x.cut))] += 1
+    out = {}
+    for k, c in seen.items():
+        (title, short, cut), _n = c.most_common(1)[0]
+        out[k] = {"title": title, "short": short, "cut": cut}
+    return out
+
+
+def apply_rules(subs: Iterable[SubSection], rules: dict) -> None:
+    """Fresh guesses take the names and cut of their kind as the book has them now."""
+    for x in subs:
+        if x.by_hand:
+            continue
+        k = key_of(x)
+        r = rules.get(k) if k else None
+        if not isinstance(r, dict):
+            continue
+        x.group = k
+        short = str(r.get("short") or "")
+        if short and short != x.short:        # a name he chose: the finder's own title stays otherwise
+            x.title, x.short = str(r.get("title") or short), short
+        x.cut = bool(r.get("cut", True))
+
+
+def chapter_rules(s: Section) -> dict[str, dict]:
+    """The same, for one chapter's own guesses: a part found again in a chapter goes the way that
+    chapter's parts of its kind go (a kind he left uncut there stays uncut), before the book's way."""
+    seen: dict[str, Counter] = {}
+    for x in guesses(s):
+        k = key_of(x)
+        if k:
+            seen.setdefault(k, Counter())[(x.title, x.short, bool(x.cut))] += 1
+    return {k: dict(zip(("title", "short", "cut"), c.most_common(1)[0][0])) for k, c in seen.items()}
+
+
+DROP_NEAR = 0.02     # a guess found again this close to a line he removed is that line
+
+
+def is_dropped(s: Section, sub: SubSection) -> bool:
+    return any(int(p) == sub.start_page and abs(float(y) - sub.start_y) <= DROP_NEAR
+               for p, y in (s.dropped_parts or []))
+
+
+def drop(s: Section, sub: SubSection) -> None:
+    """He removed this line: remember its place, so the finder does not bring it back."""
+    if not is_dropped(s, sub):
+        s.dropped_parts = list(s.dropped_parts or []) + [[int(sub.start_page), round(float(sub.start_y), 4)]]
+
+
+def _end(s: Section) -> tuple:
+    return (s.end_page, float(getattr(s, "end_y", 1.0)))
+
+
+def snapshot(sections: Iterable[Section]) -> dict:
+    """What carry_over needs, taken BEFORE chapters are joined, split or re-made."""
+    chs = chapters_of(sections)
+    return {"spans": [((s.start_page, s.start_y), _end(s), bool(s.hand_only)) for s in chs],
+            "places": [(int(p), float(y)) for s in chs for p, y in (s.dropped_parts or [])]}
+
+
+def carry_over(snap: dict, targets: Iterable[Section], flags: bool = True) -> None:
+    """Chapters joined, split or re-made (the chapter table, a moved boundary): the places of
+    lines he removed go with the pages they are on, and "only his lines cut" with the chapter it
+    came from. A chapter made of one that had it and one that had not: no longer only his lines,
+    but the guesses that came from the first stay uncut (each half exports as before)."""
+    spans = snap["spans"]
+    for t in chapters_of(targets):
+        a, b = (t.start_page, t.start_y), _end(t)
+        t.dropped_parts = [[p, round(y, 4)] for p, y in snap["places"] if a <= (p, y) <= b]
+        if not flags:
+            continue
+        over = [h for s0, e0, h in spans if s0 < b and a < e0]
+        if not over:
+            continue
+        if all(over) or not any(over):
+            t.hand_only = all(over)
+            continue
+        t.hand_only = False
+        for x in guesses(t):
+            pos = (x.start_page, x.start_y)
+            if any(h and s0 <= pos < e0 for s0, e0, h in spans):
+                x.cut = False
+
+
+def kind_word(kind: SubKind) -> str:
+    return kind.value.replace("_", " ")
+
+
+__all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
+           "name_of", "key_of", "set_name", "chapters_of", "at_top", "guesses", "rules_of", "apply_rules",
+           "is_dropped", "drop", "DROP_NEAR", "chapter_rules", "snapshot",
+           "carry_over"]

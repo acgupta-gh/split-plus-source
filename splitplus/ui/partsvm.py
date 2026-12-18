@@ -9,10 +9,12 @@ own list (keys 1-9) or by typing, keep one of the finder's dashed guesses
 (Enter), remove a line (Delete) and undo (Ctrl+Z, the window's one Undo).
 
 Every change is one step of the book's own Undo stack (Backend._remember), so
-Ctrl+Z works the same here as everywhere else. Lines he places or keeps are
+Ctrl+Z works the same here as everywhere else. Lines he places, keeps or names are
 SubSection(by_hand=True): the exporter then writes the chapter's parts as files
-in a folder named like the chapter, cutting ONLY at his lines (the finder's
-other guesses stay bookmarks: nothing is cut unless he accepted it).
+in a folder named like the chapter. With "Parts as files" on, the finder's other
+guesses KEEP cutting (his pick, 18 Dec 2026: naming one part turned the chapter's
+other guesses off without a word); a guess goes only by Delete, or by "do not cut"
+for its kind in the parts plan (partsplanvm). With it off, only his lines make files.
 
 The page pictures come from the window's own page provider; the white gaps are
 measured on the "parts" lane, off the screen's thread, page by page.
@@ -29,7 +31,7 @@ from splitplus.export import naming
 from splitplus.export.exporter import chapter_parts, part_folder_pattern, whole_file_part_pattern
 from splitplus.log import get_logger
 from splitplus.models import Certainty, FixKind, Section, SectionKind, SubKind, SubSection
-from splitplus.subsections import cutline
+from splitplus.subsections import cutline, partnames
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.settings import PART_NAMING_CHOICES
 from splitplus.ui.workers import Lane
@@ -70,7 +72,7 @@ class PartsEditor(QObject):
         # a row is a part (n = its number) or a dashed guess (guess True, n 0, rangeText its page):
         # the guesses are listed so he can see they exist and click to their page (10 Dec 2026:
         # on a 56-page chapter file the first guess was on p. 36 and the list showed none)
-        self._parts = DictListModel(["n", "key", "name", "rangeText", "selected", "guess"], self)
+        self._parts = DictListModel(["n", "key", "name", "rangeText", "selected", "guess", "off"], self)
         self._guesses_listed = 0
         backend.stateChanged.connect(self._follow)
         backend.settingsChanged.connect(self.changed)
@@ -142,7 +144,7 @@ class PartsEditor(QObject):
 
     def _sel_name(self) -> str:
         sub = self._sub_at_top() if self._sel_top else self._sel
-        return (sub.title or sub.short) if sub is not None else ""
+        return partnames.name_of(sub) if sub is not None else ""
 
     def _sel_page(self) -> int:
         if self._sel_top and self._section is not None:
@@ -161,11 +163,18 @@ class PartsEditor(QObject):
         """Will this chapter's parts be written as files? (his lines, or "Parts as files" on)"""
         return self._whole() or self._any_hand() or bool(self._b.settings.subsection_files)
 
+    def _only_hand(self) -> bool:
+        """Only his lines cut: a chapter file, or "Parts as files" off (as the exporter decides)."""
+        return self._whole() or not self._b.settings.subsection_files
+
     def _cuts(self, sub: SubSection) -> bool:
-        """Does this line cut the chapter into files (solid), or is it a guess (dashed)?"""
-        if self._any_hand() or self._whole():
-            return sub.by_hand
-        return bool(self._b.settings.subsection_files)
+        """Does this line cut the chapter into files (solid), or is it a guess (dashed)?
+        As exporter.chapter_parts: his lines always; a guess unless only his lines cut here
+        or its kind is set to "do not cut"."""
+        if sub.by_hand:
+            return True
+        s = self._section
+        return not (self._only_hand() or (s is not None and s.hand_only) or not sub.cut)
 
     def _folder_text(self) -> str:
         """The part folder's name as the export will write it (its number as in the file names)."""
@@ -253,7 +262,7 @@ class PartsEditor(QObject):
             return
         for g, at in plan:
             g.start_page, g.start_y = at
-            g.by_hand, g.certainty = True, Certainty.SURE
+            g.by_hand, g.certainty, g.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._b._refresh_plan()
         if left:
@@ -274,6 +283,9 @@ class PartsEditor(QObject):
         if n and not self._edit("no parts for this chapter"):
             return
         if n:
+            for x in s.subsections:      # a part search later must not bring them back
+                if not partnames.at_top(s, x):
+                    partnames.drop(s, x)
             s.subsections = []
             self._sel, self._sel_top = None, False
             self._b._refresh_plan()
@@ -289,7 +301,7 @@ class PartsEditor(QObject):
             return
         files = self._as_files()
         top_sub = self._sub_at_top()
-        numbered = chapter_parts(s, only_hand=self._any_hand() or self._whole()) if files else []
+        numbered = chapter_parts(s, only_hand=True if self._only_hand() else None) if files else []
         number_of: dict[tuple[int, float], int] = {(p0, round(y0, 6)): n
                                                    for n, (p0, y0, *_x) in enumerate(numbered, start=1)}
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -302,15 +314,17 @@ class PartsEditor(QObject):
                 continue
             cut = self._cuts(sub)
             n = number_of.get((at[0], round(at[1], 6)), 0) if cut else 0
-            name = sub.title or sub.short
+            name = partnames.name_of(sub)      # the name its file gets
+            off = not cut and not self._only_hand() and not s.hand_only    # "do not cut" in the parts plan
             label = (f"Part {n}" + (f" · {name}" if name else "")) if n else \
-                (f"Guess: {name}" if not cut and name else ("Guess" if not cut else (name or "Part")))
+                (f"Not cut: {name}" if off and name else f"Guess: {name}" if not cut and name
+                 else ("Guess" if not cut else (name or "Part")))
             picked = sub is self._sel and not self._sel_top
             lines_by_page.setdefault(at[0], []).append({
                 "k": k, "y": at[1], "label": label, "guess": not cut, "selected": picked})
             if not cut:
                 guess_rows.append((at, {"n": 0, "key": k, "name": name, "rangeText": f"p. {at[0]}",
-                                        "selected": picked, "guess": True}))
+                                        "selected": picked, "guess": True, "off": off}))
         e = self._b.entry_by_uid(self._uid)
         out = {f.page for f in e.plan.fixes if f.kind == FixKind.DROP_BLANK and f.applied} if e and e.has_plan else set()
         rows = []
@@ -321,17 +335,17 @@ class PartsEditor(QObject):
                          "out": p in out})
         self._pages.set_rows(rows)
         parts_rows = []
-        top_name = (top_sub.title or top_sub.short) if top_sub is not None else ""
+        top_name = partnames.name_of(top_sub) if top_sub is not None else ""
         if not numbered:
             parts_rows.append({"n": 1, "key": TOP, "name": top_name or "The whole chapter",
                                "rangeText": _range(s.start_page, s.end_page), "selected": self._sel_top,
-                               "guess": False})
+                               "guess": False, "off": False})
         for n, (p0, y0, p1, y1, sub) in enumerate(numbered, start=1):
             key = TOP if n == 1 else next((k for k, x in enumerate(s.subsections) if x is sub), NONE)
-            name = (sub.title or sub.short) if sub is not None else ""
+            name = partnames.name_of(sub) if sub is not None else ""
             sel = self._sel_top if key == TOP else (sub is not None and sub is self._sel)
             parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1), "selected": sel,
-                               "guess": False})
+                               "guess": False, "off": False})
         guess_rows.sort(key=lambda r: r[0])
         parts_rows += [row for _at, row in guess_rows]       # after the parts, in page order
         self._guesses_listed = len(guess_rows)
@@ -476,7 +490,7 @@ class PartsEditor(QObject):
         if not self._edit(f"moving a part to page {at[0]}"):
             return
         sub.start_page, sub.start_y = at
-        sub.by_hand, sub.certainty = True, Certainty.SURE
+        sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._sel, self._sel_top = sub, False
         self._b._refresh_plan()
@@ -515,24 +529,39 @@ class PartsEditor(QObject):
 
     @Slot(str)
     def rename(self, name: str) -> None:
-        """The picked part's name (typed, or from his list). "" = no name ("Part 2")."""
-        name = " ".join(str(name or "").split())[:80]
+        """The picked part's name (typed, or from the list). "" = no name ("Part 2").
+        A list name, or a spelling of one ("exercise", "Multiple Choice Questions"), is
+        written as the list has it, with that name's kind; a name of his own keeps the
+        part's kind (partnames.set_name). The other lines of the chapter are not touched."""
+        name = partnames.standard(name)[:80]
         s = self._section
         if s is None or (self._sel is None and not self._sel_top):
             return
         sub = self._sub_at_top() if self._sel_top else self._sel
-        if sub is not None and (sub.title or sub.short) == name and sub.by_hand:
+        if sub is not None and partnames.name_of(sub) == name and sub.by_hand:
             return
         if not self._edit(f"naming a part “{name}”" if name else "clearing a part's name"):
             return
         if sub is None:     # the chapter's top had no part of its own yet
-            sub = SubSection(s.start_page, s.start_y, SubKind.THEORY, name, Certainty.SURE, "named by you",
-                             name, by_hand=True)
+            sub = SubSection(s.start_page, s.start_y, SubKind.THEORY, "", Certainty.SURE, "named by you",
+                             "", by_hand=True)
+            partnames.set_name(sub, name)
             s.subsections.insert(0, sub)
         else:
-            sub.title = sub.short = name
-            sub.by_hand, sub.certainty = True, Certainty.SURE
+            partnames.set_name(sub, name)
+            sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         self._b._refresh_plan()
+
+    @Slot(str, result=str)
+    def nameHint(self, text: str) -> str:
+        """The list name a typed name will be saved as ("" = it is saved as typed)."""
+        near = partnames.closest(text)
+        return near if near and near != " ".join(str(text or "").split()) else ""
+
+    @Slot(str, result=list)
+    def nameChoices(self, text: str) -> list:
+        """The names offered under the name box as he types."""
+        return partnames.matching(text, partnames.names_offered(self._b.settings.names()))
 
     @Slot(int)
     def pickName(self, n: int) -> None:
@@ -561,7 +590,7 @@ class PartsEditor(QObject):
             return
         sub.start_page, sub.start_y = at
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
-        sub.by_hand, sub.certainty = True, Certainty.SURE
+        sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         self._b._refresh_plan()
 
     @Slot()
@@ -582,6 +611,7 @@ class PartsEditor(QObject):
         if not self._edit(f"removing the part “{sub.title}”" if sub.title else "removing a part line"):
             return
         k = next(i for i, x in enumerate(s.subsections) if x is sub)
+        partnames.drop(s, sub)         # a part search later must not bring it back as a guess
         del s.subsections[k]
         self._sel = None
         self._b._refresh_plan()
