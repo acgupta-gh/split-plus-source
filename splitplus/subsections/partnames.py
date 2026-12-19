@@ -223,6 +223,58 @@ def drop(s: Section, sub: SubSection) -> None:
         s.dropped_parts = list(s.dropped_parts or []) + [[int(sub.start_page), round(float(sub.start_y), 4)]]
 
 
+SAME_PART = 0.10     # his line and a guess of the same kind this close are one part
+
+
+def twin_of(guess: SubSection, his: list[SubSection]) -> SubSection | None:
+    """The line of his that is the same part as this guess. A heading is read where its print
+    is, his line sits in the white space near it, so the two places are seldom equal: within
+    DROP_NEAR they are one line whatever their names; within SAME_PART when they are the same
+    kind of part and no other line of his is between them."""
+    def pos(x: SubSection) -> float:
+        return x.start_page + x.start_y
+
+    g = pos(guess)
+    near = sorted((x for x in his if abs(pos(x) - g) <= SAME_PART), key=lambda x: abs(pos(x) - g))
+    for x in near:
+        if abs(pos(x) - g) <= DROP_NEAR:
+            return x
+        if key_of(x) and key_of(x) == key_of(guess) and not any(
+                min(pos(x), g) < pos(o) < max(pos(x), g) for o in his if o is not x):
+            return x
+    return None
+
+
+def give_way(s: Section) -> int:
+    """A guess that is the same part as a line of his goes (19 Dec 2026: a book opened again
+    listed each part twice, and the second line cut a file of one heading). Where it was is
+    kept as a removed place when it is not the place of his line, so that deleting his line
+    later removes the part and not only his half of it. Returns how many went."""
+    his = [x for x in s.subsections if x.by_hand]
+    if not his:
+        return 0
+    gone = [x for x in s.subsections if not x.by_hand and not at_top(s, x) and twin_of(x, his) is not None]
+    if gone:
+        s.subsections = [x for x in s.subsections if not any(x is g for g in gone)]
+        for g in gone:
+            drop(s, g)
+    return len(gone)
+
+
+def moved_away(s: Section, sub: SubSection, old: tuple[int, float]) -> None:
+    """A guess he kept or moved now begins at a place of his: the finder must not bring it back
+    at the old one."""
+    if old[0] != sub.start_page or abs(old[1] - sub.start_y) > DROP_NEAR:
+        drop(s, SubSection(old[0], old[1]))
+
+
+def let_go(s: Section, sub: SubSection) -> None:
+    """His line becomes one of the finder's again ("do not cut"): the heading it stood for may
+    be found again, or the part would lose its bookmark when the book is opened next."""
+    at = sub.start_page + sub.start_y
+    s.dropped_parts = [d for d in s.dropped_parts or [] if abs(int(d[0]) + float(d[1]) - at) > SAME_PART]
+
+
 def _end(s: Section) -> tuple:
     return (s.end_page, float(getattr(s, "end_y", 1.0)))
 
@@ -270,5 +322,5 @@ def kind_word(kind: SubKind) -> str:
 
 __all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
            "name_of", "key_of", "set_name", "chapters_of", "at_top", "guesses", "rules_of", "apply_rules",
-           "is_dropped", "drop", "DROP_NEAR", "chapter_rules", "snapshot",
+           "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",
            "carry_over"]

@@ -156,6 +156,10 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int], rul
     if [_sig(x) for x in merged] == [_sig(x) for x in old]:
         return set()
     s.subsections = merged
+    partnames.give_way(s)
+    merged = s.subsections
+    if [_sig(x) for x in merged] == [_sig(x) for x in old]:
+        return set()
     was = {(_sig(x)) for x in old if x.start_page in turned and not x.by_hand}
     now = {(_sig(x)) for x in merged if x.start_page in turned and not x.by_hand}
     return {sig[0] for sig in was ^ now}

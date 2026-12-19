@@ -4,6 +4,16 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.14.1] - 2026-12-19
+
+- **Each part is listed once.** When a book you had split before was opened again,
+  the headings Split+ found were shown as guesses beside your own lines for the
+  same parts. A book exported by 2.13 or 2.14 and opened again would also have
+  given extra part files holding only a heading. A guess that is the same part as
+  a line of yours now gives way to it.
+- A part line placed on a guess takes that guess's name.
+- Checks: full (tools.checks)
+
 ## [2.14.0] - 2026-12-19
 
 The window stays quick, your work is kept after closing, and fewer things to find.

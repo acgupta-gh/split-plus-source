@@ -23,6 +23,7 @@ from splitplus.fingerprint import fingerprint
 from splitplus.library.openbooks import Busy, OpenBooks, text_of
 from splitplus.log import get_logger
 from splitplus.models import BookPlan
+from splitplus.subsections import partnames
 from splitplus.ui.books import BookEntry, BookState
 
 if TYPE_CHECKING:
@@ -277,6 +278,8 @@ class KeepOpen(QObject):
                 setattr(e, k, kept[k])
         if path:
             e.plan.pdf_path, e.name = path, Path(path).stem
+        for s in partnames.chapters_of(e.plan.sections if e.plan else []):
+            partnames.give_way(s)           # kept by 2.14 or before: each part once, also in a book not in front
         e.table_kept = e.table_used
         starts, plan = kept.get("engine") or ([], None)
         e.engine_starts, e.engine_plan, e.report = starts, plan, kept.get("report")

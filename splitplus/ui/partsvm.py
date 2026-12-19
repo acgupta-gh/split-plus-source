@@ -261,7 +261,9 @@ class PartsEditor(QObject):
             return
         self._wants_parts()
         for g, at in plan:
+            old = (g.start_page, g.start_y)
             g.start_page, g.start_y = at
+            partnames.moved_away(s, g, old)
             g.by_hand, g.certainty, g.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._b._refresh_plan()
@@ -463,6 +465,10 @@ class PartsEditor(QObject):
         if not self._edit(f"a new part on page {at[0]}"):
             return
         sub = SubSection(at[0], at[1], SubKind.THEORY, "", Certainty.SURE, "placed by you", "", by_hand=True)
+        near = next((x for x in partnames.guesses(self._section) if not partnames.at_top(self._section, x)
+                     and partnames.twin_of(x, [sub]) is not None), None)
+        if near is not None:            # his line stands for that guess: it has its name too
+            sub.kind, sub.title, sub.short, sub.group = near.kind, near.title, near.short, near.group
         self._section.subsections.append(sub)
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._wants_parts()
@@ -492,7 +498,10 @@ class PartsEditor(QObject):
             return
         if not self._edit(f"moving a part to page {at[0]}"):
             return
+        old = None if sub.by_hand else (sub.start_page, sub.start_y)
         sub.start_page, sub.start_y = at
+        if old is not None:
+            partnames.moved_away(s, sub, old)
         self._wants_parts()
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
@@ -592,7 +601,9 @@ class PartsEditor(QObject):
             return
         if not self._edit(f"keeping the part “{sub.title or 'Part'}”"):
             return
+        old = (sub.start_page, sub.start_y)
         sub.start_page, sub.start_y = at
+        partnames.moved_away(self._section, sub, old)
         self._wants_parts()
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True

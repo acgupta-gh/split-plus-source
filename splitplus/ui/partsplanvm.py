@@ -355,6 +355,7 @@ class PartsPlan(QObject):
                         n += 1
                     if x.by_hand and not r.cut and not partnames.at_top(s, x):
                         x.by_hand = False    # "do not cut" there too: his line becomes a bookmark
+                        partnames.let_go(s, x)
                     # "cut" changes where he changed the tick, or where the chapter follows; in a
                     # chapter where only his lines cut, only a row it follows changes it
                     cut_here = follow or (r.cut != r.was_cut and i not in was_only)

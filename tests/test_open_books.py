@@ -104,6 +104,23 @@ def test_everything_comes_back_and_nothing_is_found_again(session, tmp_path):
     assert c.unexportedCount == 0
 
 
+def test_books_kept_with_a_part_twice_come_back_with_it_once(session, tmp_path):
+    """2.14 kept his line and the guess for the same heading side by side (19 Dec 2026)."""
+    b = session()
+    for name, chapters in (("a.pdf", []), ("second.pdf", [OTHER])):
+        e = _sure_book(b, tmp_path / name, *chapters)
+        _settled(b, e)
+        s = e.plan.sections[1]
+        at = s.start_page + 1
+        s.subsections = [SubSection(at, 0.10, SubKind.OBJECTIVE, "Multiple Choice Questions", short="MCQs", by_hand=True),
+                         SubSection(at, 0.14, SubKind.OBJECTIVE, "Multiple Choice Questions", short="MCQs")]
+    b.shutdown()
+    c = session(analyzer=_no_finder, inspector=_no_finder, part_finder=_no_finder)
+    assert len(c._entries) == 2                                    # the one in front and the one behind it
+    for e in c._entries:
+        assert [(x.start_y, x.by_hand) for x in e.plan.sections[1].subsections] == [(0.10, True)]
+
+
 def test_kept_a_moment_after_each_change_so_a_crash_loses_nothing(session, tmp_path, monkeypatch):
     monkeypatch.setattr(keepopen, "SOON_MS", 50)
     b = session()

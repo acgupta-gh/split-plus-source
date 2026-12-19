@@ -132,8 +132,8 @@ def _plan_shape(plan: BookPlan) -> list[tuple]:
 
 def _keep_hand_parts(current: list[Section], found: list[Section], rules: dict | None = None) -> None:
     """The part search's answer replaces each chapter's parts; the lines HE drew in the parts
-    editor while it ran (by_hand) are carried over, and a guess at the same place gives way
-    to his. (found and current have the same shape: _plan_shape checked it.)
+    editor while it ran (by_hand) are carried over, and a guess that is the same part gives way
+    to his (partnames.give_way). (found and current have the same shape: _plan_shape checked it.)
     And what he decided about parts stays (18 Dec 2026): a guess where he removed a line
     stays away, a chapter where only his lines cut keeps that, and the new guesses take the
     names and "cut" of their kind as the book has them now (rules: from his last export,
@@ -148,6 +148,7 @@ def _keep_hand_parts(current: list[Section], found: list[Section], rules: dict |
                 and (partnames.at_top(new, x) or not partnames.is_dropped(new, x))]
         partnames.apply_rules(rest, {**now, **partnames.chapter_rules(cur)})
         new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))
+        partnames.give_way(new)
 
 
 def whole_file_plan(pdf_path: str, fp: str, pages: int, info=None) -> BookPlan:
@@ -562,6 +563,8 @@ class Backend(QObject):
         if e and e.has_plan:
             self._check_turned_parts(e)    # a page turned since its parts were looked for
             plan = e.plan
+            for s in partnames.chapters_of(plan.sections):
+                partnames.give_way(s)      # a guess beside a line he just placed, or in a book kept open by 2.14 or before
             has_parts = any(getattr(x, "part", "") for x in plan.sections)
             last_part = ""
             for i, s in enumerate(plan.sections):
