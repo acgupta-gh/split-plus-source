@@ -167,7 +167,7 @@ def test_more_and_the_right_click_menus_offer_every_moved_action(window):
 
 # ---- (5) the actions that asked before still ask ----------------------------------------
 
-def test_no_parts_with_his_lines_still_asks(window):
+def test_keep_whole_from_more_keeps_his_lines(window):
     win, b, e, view = window
     ed = b.partsVm
     asked = []
@@ -179,10 +179,7 @@ def test_no_parts_with_his_lines_still_asks(window):
     n = len(e.plan.sections[0].subsections)
     assert n >= 1
     _use(win, view, "partsNoParts")
-    assert asked == ["noParts"] and len(e.plan.sections[0].subsections) == n
-    QMetaObject.invokeMethod(win.findChild(QObject, "partsAskDialog"), "accept")
-    QTest.qWait(200)
-    assert e.plan.sections[0].subsections == []
+    assert asked == [] and len(e.plan.sections[0].subsections) == n and e.plan.sections[0].whole
 
 
 def test_keys_still_work_without_the_buttons(window):

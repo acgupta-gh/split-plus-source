@@ -55,6 +55,13 @@ Item {
             const it = app.selectedSection >= 0 ? planList.itemAtIndex(app.selectedSection) : null
             return it ? it.subCount : 0
         }
+        // in working order (his pick, 19 Dec 2026): look and name, its pages, cut and join, parts and export
+        MenuEntry {
+            objectName: "chapterMenuPartsEditor"
+            text: words.review; keys: "F9"
+            enabled: app.sectionIsChapter
+            onTriggered: app.partsEditor.openSelected()
+        }
         MenuEntry {
             objectName: "chapterMenuRename"
             text: "Rename"; keys: "F2"
@@ -82,13 +89,6 @@ Item {
             enabled: app.canSplit
             onTriggered: root.splitAsk()
         }
-        MenuEntry {
-            objectName: "chapterMenuPartsEditor"
-            text: "Split into parts…"; keys: "Ctrl+P"
-            enabled: app.sectionIsChapter
-            onTriggered: app.partsEditor.openSelected()
-        }
-        MenuEntry { objectName: "chapterMenuTable"; text: "Chapter table…"; keys: "Ctrl+T"; enabled: !app.isChapterFile; onTriggered: app.chapterTable.open() }
         MenuEntry { objectName: "chapterMenuJoinNext"; text: "Join with next"; keys: "Ctrl+J"; enabled: !app.isChapterFile; onTriggered: app.mergeWithNext() }
         MenuEntry {
             objectName: "chapterMenuJoinBefore"
@@ -96,12 +96,7 @@ Item {
             enabled: app.canJoinBefore
             onTriggered: app.mergeWithPrevious()
         }
-        MenuEntry {
-            objectName: "chapterMenuLeaveOut"
-            text: app.sectionIncluded ? "Leave out of export" : "Export this one"
-            enabled: !app.isChapterFile
-            onTriggered: app.toggleIncluded()
-        }
+        MenuEntry { objectName: "chapterMenuTable"; text: "Chapter table…"; keys: "Ctrl+T"; enabled: !app.isChapterFile; onTriggered: app.chapterTable.open() }
         MenuLine {}
         MenuEntry {
             objectName: "chapterMenuParts"
@@ -113,12 +108,26 @@ Item {
             }
         }
         MenuEntry {
+            objectName: "chapterMenuWhole"
+            text: app.sectionWhole ? "Allow parts in this chapter" : "Keep whole, no parts"
+            enabled: app.sectionIsChapter && !app.isChapterFile
+            onTriggered: app.toggleWhole()
+        }
+        MenuEntry {
+            objectName: "chapterMenuLeaveOut"
+            text: app.sectionIncluded ? "Leave out of export" : "Export this one"
+            enabled: !app.isChapterFile
+            onTriggered: app.toggleIncluded()
+        }
+        MenuLine {}
+        MenuEntry {
             objectName: "chapterMenuUndo"
             text: app.undoText !== "" ? app.undoText : "Undo"
             keys: "Ctrl+Z"
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
 
     // Right-click on a part inside a chapter (MCQs, exercises...): that part only
@@ -164,6 +173,7 @@ Item {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
 
     // ---- no books at all: one big, friendly drop zone
@@ -237,9 +247,9 @@ Item {
         visible: app.bookState === "cancelled" || app.bookState === "failed"
         glyph: app.bookState === "failed" ? "" : ""
         tint: app.bookState === "failed" ? Theme.bad : Theme.faint
-        title: app.bookState === "failed" ? "This book could not be split" : "Analysis stopped"
+        title: app.bookState === "failed" ? "This book could not be split" : "Stopped before the chapters were found"
         body: app.bookMessage
-        ActionButton { glyph: ""; text: "Analyse again"; onClicked: app.reanalyse() }
+        ActionButton { glyph: ""; text: "Find the chapters again"; onClicked: app.reanalyse() }
         ActionButton { glyph: ""; text: "Remove from the list"; onClicked: app.removeSelectedBook() }
     }
 
@@ -313,15 +323,6 @@ Item {
             subtitle: (app.bookGroup !== "Other books" ? app.bookGroup + "  ·  " + app.bookName + "  ·  " : "")
                       + app.modeLabel + ": " + app.planSummary
             note: app.standIn ? "basic finder: bookmarks only" : ""
-            // 2.5 C6: Undo as a button, not Ctrl+Z and menus only
-            ActionButton {
-                objectName: "planUndo"
-                text: "Undo (Ctrl+Z)"
-                enabled: app.undoText !== ""
-                ToolTip.visible: hovered && enabled
-                ToolTip.text: app.undoText
-                onClicked: app.undoEdit()
-            }
         }
         StepBar {
             Layout.fillWidth: true

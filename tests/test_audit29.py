@@ -120,8 +120,8 @@ def test_f2_replace_takes_away_the_old_file_of_a_renamed_chapter_and_says_so(mak
     b.selectSection(1)
     b.renameSection("Algebra Two", e.plan.sections[1].number)
     asked = []
-    b.replaceAsked.connect(asked.append)
-    b.askReplace()
+    b.askExisting.connect(lambda text, missing: asked.append(text))
+    b.requestExport()
     assert asked and "1 old file" in asked[0] and old.split("/")[-1] in asked[0]   # said before
     finished = []
     b.exportFinished.connect(lambda text, ok: finished.append(text))
@@ -163,7 +163,7 @@ def test_f3_another_book_with_the_same_name_is_never_written_over(make_backend, 
     assert first.plan.fingerprint != second.plan.fingerprint
     b.selectBook(b._entries.index(second))
     asked = []
-    b.askExisting.connect(asked.append)
+    b.askExisting.connect(lambda text, missing: asked.append(text))
     for choice in (0, 2):                                      # Ask me, then Replace always
         b.setIfSplit(choice)
         text, _ = _export(b)

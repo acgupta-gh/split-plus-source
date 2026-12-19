@@ -182,14 +182,19 @@ class Library:
 
     def find_fingerprint(self, fingerprint: str) -> SplitRecord | None:
         """The latest split of a file with this fingerprint."""
-        hits = [r for r in self.records if r.fingerprint == fingerprint]
-        return max(hits, key=lambda r: r.date) if hits else None
+        return next(iter(self.all_fingerprint(fingerprint)), None)
+
+    def all_fingerprint(self, fingerprint: str) -> list[SplitRecord]:
+        """Every split of a file with this fingerprint, the latest first."""
+        return sorted((r for r in self.records if r.fingerprint == fingerprint), key=lambda r: r.date, reverse=True)
 
     def find_similar(self, signature: Signature | None) -> SplitRecord | None:
+        return next(iter(self.all_similar(signature)), None)
+
+    def all_similar(self, signature: Signature | None) -> list[SplitRecord]:
         if signature is None:
-            return None
-        hits = [r for r in self.records if same_content(signature, r.sig())]
-        return max(hits, key=lambda r: r.date) if hits else None
+            return []
+        return sorted((r for r in self.records if same_content(signature, r.sig())), key=lambda r: r.date, reverse=True)
 
     def page_counts(self) -> set[int]:
         out = set()

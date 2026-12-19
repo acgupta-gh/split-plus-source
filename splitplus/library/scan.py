@@ -275,8 +275,8 @@ def scan_folder(path: str | Path, recursive: bool = True, skip_duplicates_folder
             found = compare(ident, list_ids + originals)
             hist = history_match(ident, lib) if lib else None
             if found and hist:
-                found.also = hist.message
-            e.duplicate = found or hist
+                found.also = hist.message if not hist.gone else ""
+            e.duplicate = found or (hist if hist is not None and not hist.gone else None)   # its files deleted: a new book
             if found is None:
                 originals.append(ident)
 

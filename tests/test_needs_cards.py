@@ -366,7 +366,7 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         QTest.qWait(450)
         _click(win, _find(starts, "needAnswerAll"), Qt.MouseButton.LeftButton)
         assert "start" not in _groups(b) and len(b.needs.rows) == 4
-        _click(win, win.findChild(QObject, "needUndo"), Qt.MouseButton.LeftButton)
+        _click(win, win.findChild(QObject, "undoButton"), Qt.MouseButton.LeftButton)
         assert len(_groups(b)["start"]) == 2
         QTest.qWait(100)
 

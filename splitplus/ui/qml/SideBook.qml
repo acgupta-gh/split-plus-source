@@ -64,7 +64,7 @@ ItemDelegate {
         }
         MenuEntry {
             objectName: "bookMenuReanalyse"
-            text: "Re-analyse"
+            text: "Find chapters again"
             enabled: !!root.menuActions.reanalyse
             onTriggered: Qt.callLater(root.analyseAgain)
         }
@@ -74,6 +74,12 @@ ItemDelegate {
             text: "Remove from the list"
             enabled: !!root.menuActions.remove
             onTriggered: Qt.callLater(root.remove)
+        }
+        MenuEntry {     // the list comes back each time now, so finished books need one way out together
+            objectName: "bookMenuRemoveExported"
+            text: "Remove all exported books" + (enabled ? " (" + app.exportedCount + ")" : "")
+            enabled: app.exportedCount > 0
+            onTriggered: Qt.callLater(app.removeExportedBooks)
         }
     }
 

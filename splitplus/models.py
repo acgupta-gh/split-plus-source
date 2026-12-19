@@ -7,6 +7,7 @@ the export manifest and tests.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
@@ -77,6 +78,13 @@ class SubSection:
         return self.short or self.title or self.kind.value
 
 
+# chapters that are one piece unless he says otherwise (19 Dec 2026): an appendix, Project Work, the
+# answers at the back... Cutting "Project Work" gave "Project, Exercises, Project", no use. Past
+# papers and question banks are NOT here: one of his books cuts them into Theory and Practical
+RE_WHOLE_TITLE = re.compile(r"^(?:appendix|appendices|annexure|projectwork|glossary|bibliography|references$|"
+                            r"logtables?|index$|mindmaps?|lastminuterevision|answersof|answersto|answerkey)")
+
+
 @dataclass
 class Section:
     """One output PDF: a chapter, a sample paper or a marking scheme.
@@ -106,6 +114,18 @@ class Section:
     hand_only: bool = False
     # part lines he removed: [page, y]; a guess found there again stays away (18 Dec 2026)
     dropped_parts: list = field(default_factory=list)
+    # "Keep whole, no parts": True / False = his choice; None = by its title (RE_WHOLE_TITLE). Its
+    # part lines stay here unused, so taking the tick off brings the parts back
+    keep_whole: bool | None = None
+
+    @property
+    def whole(self) -> bool:
+        """One file with no parts. A line he drew in a chapter he never ticked means he wants parts."""
+        if self.keep_whole is not None:
+            return bool(self.keep_whole)
+        return (self.kind == SectionKind.CHAPTER
+                and bool(RE_WHOLE_TITLE.match(re.sub(r"[^a-z0-9]", "", self.title.lower())))
+                and not any(x.by_hand for x in self.subsections))
 
     @property
     def page_count(self) -> int:
@@ -173,7 +193,7 @@ class BookPlan:
 
     def doubtful_subsections(self) -> list[tuple[int, SubSection]]:
         """(section index, sub-section) pairs that should go to "Needs you"."""
-        return [(i, sub) for i, s in enumerate(self.sections) if s.included
+        return [(i, sub) for i, s in enumerate(self.sections) if s.included and not s.whole
                 for sub in s.subsections if sub.certainty == Certainty.CHECK]
 
     def check(self) -> list[str]:

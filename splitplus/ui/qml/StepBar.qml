@@ -6,7 +6,7 @@ import QtQuick.Layouts
 // wait for him, and Review: every chapter large), 2 Export (the chapters, or the chapters
 // and their parts: two buttons). It computes nothing: every count is the one the left panel
 // and the ribbon show. The blue button is the one Ctrl+E presses; which one is blue is the
-// Output tab's "Parts as files" (one setting, two places) or part lines he drew.
+// Output > More's "Parts as files" (one setting, two places) or part lines he drew.
 // Step 1 never blocks step 2: Export itself asks when questions are still open.
 Rectangle {
     id: root
@@ -162,7 +162,7 @@ Rectangle {
                 Label {
                     objectName: "stepNothing"
                     visible: !root.asking
-                    text: app.checkingPages ? "nothing so far" : "nothing to answer"
+                    text: app.checkingPages ? "nothing so far" : "no questions"
                     font.pixelSize: 13
                     color: app.checkingPages ? Theme.subtext : Theme.sure
                 }

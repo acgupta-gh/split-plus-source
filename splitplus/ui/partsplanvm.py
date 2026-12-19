@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.log import get_logger
-from splitplus.models import Section
+from splitplus.models import Section, SectionKind
 from splitplus.subsections import partnames
 from splitplus.ui.listmodel import DictListModel
 
@@ -62,12 +62,17 @@ class PartsPlan(QObject):
         self._current = -1
         self._model = DictListModel(["key", "name", "found", "cut", "differ", "differText", "changed",
                                      "current", "canCut", "useHere"], self)
+        # "Keep whole, no parts", every chapter in one list (19 Dec 2026): [plan index, tick, as it was]
+        self._whole: list[list] = []
+        self._whole_model = DictListModel(["title", "rangeText", "whole"], self)
 
     # ---- what the screen reads -------------------------------------------------
     rows = Property(QObject, lambda s: s._model, constant=True)
     isOpen = Property(bool, lambda s: s._uid >= 0, notify=openChanged)
     current = Property(int, lambda s: s._current, notify=changed)
-    dirty = Property(bool, lambda s: any(r.changed for r in s._rows), notify=changed)
+    dirty = Property(bool, lambda s: any(r.changed for r in s._rows) or s._whole_changes() > 0, notify=changed)
+    wholeRows = Property(QObject, lambda s: s._whole_model, constant=True)
+    wholeText = Property(str, lambda s: s._whole_text(), notify=changed)
     summary = Property(str, lambda s: s._summary(), notify=changed)
     names = Property(list, lambda s: partnames.names_offered(s._b.settings.names()), notify=changed)
 
@@ -100,7 +105,7 @@ class PartsPlan(QObject):
         votes: dict[str, dict[str, int]] = {}           # names: the guesses decide, his lines break ties
         cuts: dict[str, dict[bool, int]] = {}           # cut: the guesses only (his lines always cut)
         for i, s in enumerate(secs):
-            if s not in partnames.chapters_of([s]):
+            if s not in partnames.chapters_of([s]) or s.whole:
                 continue
             for x in s.subsections:
                 k = partnames.key_of(x)
@@ -155,6 +160,23 @@ class PartsPlan(QObject):
         s = self._sections()[i]
         return s.title or (f"Chapter {s.number}" if s.number else f"the chapter on p. {s.start_page}")
 
+    # ---- chapters kept whole -------------------------------------------------------
+    def _whole_changes(self) -> int:
+        return sum(1 for _i, on, was in self._whole if on != was)
+
+    def _whole_text(self) -> str:
+        on = [self._chapter_name(i) for i, on, _was in self._whole if on]
+        if not on:
+            return "No chapter is kept whole: each one with parts can be cut."
+        return (f"{_plural(len(on), 'chapter')} kept whole, no parts: " + ", ".join(on[:3])
+                + (f" and {len(on) - 3} more" if len(on) > 3 else ""))
+
+    @Slot(int, bool)
+    def setWhole(self, j: int, on: bool) -> None:
+        if 0 <= j < len(self._whole) and self._whole[j][1] != bool(on):
+            self._whole[j][1] = bool(on)
+            self._publish()
+
     def _publish(self) -> None:
         out: list[dict[str, Any]] = []
         for j, r in enumerate(self._rows):
@@ -173,6 +195,10 @@ class PartsPlan(QObject):
                         "canCut": any(not partnames.at_top(self._sections()[i], x)
                                       for i in r.chapters for x in self._parts_of(self._sections()[i], r.key))})
         self._model.set_rows(out)
+        secs = self._sections()
+        self._whole_model.set_rows([{"title": self._chapter_name(i), "whole": on,
+                                     "rangeText": f"p. {secs[i].start_page}-{secs[i].end_page}"}
+                                    for i, on, _was in self._whole])
         self.changed.emit()
 
     # ---- opening and closing ----------------------------------------------------
@@ -180,10 +206,11 @@ class PartsPlan(QObject):
     def open(self) -> None:
         e = self._b._entry()
         if not self._b._can_make_parts(e) or e.uid == self._b._export_uid:
-            self._b.message.emit("The parts plan is for a book with chapters.")
+            self._b.message.emit("Parts for the whole book needs a book with chapters.")
             return
         self._uid = e.uid
         self._read()
+        self._whole = [[i, s.whole, s.whole] for i, s in enumerate(self._sections()) if s.kind == SectionKind.CHAPTER]
         self._current = 0 if self._rows else -1
         self._publish()
         self.openChanged.emit()
@@ -192,8 +219,9 @@ class PartsPlan(QObject):
     def close(self) -> None:
         if self._uid >= 0:
             self._uid = -1
-            self._rows = []
+            self._rows, self._whole = [], []
             self._model.set_rows([])
+            self._whole_model.set_rows([])
             self.openChanged.emit()
             self.changed.emit()
 
@@ -202,7 +230,10 @@ class PartsPlan(QObject):
         """Cancel / Esc: nothing was changed in the book. Asks first when rows were changed."""
         if not sure and self.dirty:
             n = sum(1 for r in self._rows if r.changed)
-            self.askFirst.emit("cancel", f"Throw away your changes to {_plural(n, 'kind')} of part? "
+            what = [_plural(n, "kind") + " of part"] if n else []
+            if self._whole_changes():
+                what.append(_plural(self._whole_changes(), "chapter") + " kept whole or not")
+            self.askFirst.emit("cancel", f"Throw away your changes to {' and '.join(what)}? "
                                          "The chapters stay as they were.")
             return
         self.close()
@@ -294,7 +325,8 @@ class PartsPlan(QObject):
     def done(self) -> None:
         e = self._entry()
         todo = [r for r in self._rows if r.changed]
-        if e is None or not todo:
+        whole = [(i, on) for i, on, was in self._whole if on != was]
+        if e is None or not (todo or whole):
             self.close()
             return
         front = self._b._entry()
@@ -329,11 +361,15 @@ class PartsPlan(QObject):
                     if not x.by_hand and cut_here and bool(x.cut) != r.cut:
                         x.cut = r.cut
                         n += 1
-        log.info("parts plan used", extra={"book": e.name, "kinds": len(todo), "changes": n})
+        for i, on in whole:
+            secs[i].keep_whole = on
+        log.info("parts plan used", extra={"book": e.name, "kinds": len(todo), "changes": n, "whole": len(whole)})
         self.close()
         self._b._refresh_plan()
-        self._b.message.emit(f"The parts plan is used in every chapter ({_plural(len(todo), 'kind')} of part). "
-                             "Ctrl+Z puts it back.")
+        self._b.selectedSectionChanged.emit()
+        did = ([f"These parts are used in every chapter ({_plural(len(todo), 'kind')} of part)."] if todo else []) \
+            + ([f"{_plural(len(whole), 'chapter')} changed to whole or to parts."] if whole else [])
+        self._b.message.emit(" ".join(did) + " Ctrl+Z puts it back.")
 
 
 __all__ = ["PartsPlan"]

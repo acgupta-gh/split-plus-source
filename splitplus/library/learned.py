@@ -259,6 +259,13 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
     for s in secs:
         if s.kind == SectionKind.CHAPTER and s.start_page in only and not s.hand_only:
             s.hand_only = True
+    for key, value in (("whole", True), ("not_whole", False)):     # "Keep whole, no parts" (19 Dec 2026)
+        pages = {int(p) for p in parts.get(key) or [] if str(p).lstrip("-").isdigit()}
+        for s in secs:
+            if s.kind == SectionKind.CHAPTER and s.start_page in pages and s.keep_whole is None:
+                s.keep_whole = value
+                if value:
+                    out.append(f"p. {s.start_page}: '{s.title}' kept whole, no parts")
     for d in parts.get("dropped") or []:
         try:
             page, y = int(d[0]), float(d[1])

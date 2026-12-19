@@ -8,13 +8,14 @@ import QtQuick.Dialogs
 // are sideways / upside down / wide carry an amber mark; turned pages a blue
 // (his) or green (the app's) one. Pick pages with a click, Shift+click (a run),
 // Ctrl+click (add / remove), Ctrl+A (all) or "Pick marked"; then Turn right /
-// left / upside down by button, Ctrl+R / Ctrl+Shift+R / Ctrl+U, or right-click.
+// left / upside down on the Pages tab (it comes in front with this place), Ctrl+R / Ctrl+Shift+R / Ctrl+U, or right-click.
 // Every turn is one Undo step (Ctrl+Z). Pictures load in the background, only
 // for the rows in view, and are kept once made. Nothing here is in the engine:
 // it only changes the turns the export applies (Backend.turnPicked).
 Item {
     id: root
     objectName: "allPagesView"
+    signal pickRescan(bool insert)      // Main asks for the file (the Pages tab has the same buttons)
 
     ColumnLayout {
         anchors.fill: parent
@@ -47,46 +48,6 @@ Item {
                 ToolTip.visible: hovered
                 ToolTip.text: "Esc"
                 onClicked: { app.pickNoPages(); grid.forceActiveFocus() }
-            }
-            Rectangle { visible: app.hasPlan; width: 1; height: 24; color: Theme.line }
-            ActionButton {
-                objectName: "gridTurnLeft"
-                visible: app.hasPlan
-                enabled: app.pickedCount > 0
-                glyph: ""; flip: true
-                text: "Turn left"
-                ToolTip.visible: hovered
-                ToolTip.text: "Ctrl+Shift+R"
-                onClicked: app.turnPicked(270)
-            }
-            ActionButton {
-                objectName: "gridTurnRight"
-                visible: app.hasPlan
-                enabled: app.pickedCount > 0
-                glyph: ""
-                text: "Turn right"
-                ToolTip.visible: hovered
-                ToolTip.text: "Ctrl+R"
-                onClicked: app.turnPicked(90)
-            }
-            ActionButton {
-                objectName: "gridTurn180"
-                visible: app.hasPlan
-                enabled: app.pickedCount > 0
-                glyph: ""
-                text: "Upside down"
-                ToolTip.visible: hovered
-                ToolTip.text: "Ctrl+U"
-                onClicked: app.turnPicked(180)
-            }
-            ActionButton {
-                objectName: "gridUndo"
-                visible: app.undoText !== ""
-                glyph: ""
-                text: "Undo"
-                ToolTip.visible: hovered
-                ToolTip.text: app.undoText + "  (Ctrl+Z)"
-                onClicked: app.undoEdit()
             }
         }
 
@@ -325,12 +286,12 @@ Item {
         MenuEntry {
             objectName: "gridMenuReplace"
             text: "Replace with rescan…"
-            onTriggered: { rescanPicker.insert = false; rescanPicker.open() }
+            onTriggered: root.pickRescan(false)
         }
         MenuEntry {
             objectName: "gridMenuInsert"
             text: "Insert rescanned page after it…"
-            onTriggered: { rescanPicker.insert = true; rescanPicker.open() }
+            onTriggered: root.pickRescan(true)
         }
         MenuEntry {
             objectName: "gridMenuTakeOff"
@@ -359,17 +320,8 @@ Item {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
-    FileDialog {
-        id: rescanPicker
-        objectName: "gridRescanPicker"
-        property bool insert: false
-        title: insert ? "Pick the rescanned page(s) to insert after page " + app.currentPage
-                      : "Pick the rescan of page " + app.currentPage
-        nameFilters: ["PDF or picture (*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp)"]
-        onAccepted: insert ? app.insertAfterCurrent(selectedFile) : app.replaceCurrentPage(selectedFile)
-    }
-
     // the Menu key / Shift+F10: the menu of the page in view (picked if nothing is), under it
     function openPageMenu() {
         if (app.currentPage <= 0)

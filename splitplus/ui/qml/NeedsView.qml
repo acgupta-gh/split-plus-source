@@ -68,6 +68,7 @@ Item {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
     AppMenu {
         id: otherNeedMenu
@@ -120,6 +121,7 @@ Item {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
 
     ColumnLayout {
@@ -131,8 +133,8 @@ Item {
             title: words.needs
             subtitle: !app.hasBook ? "Pick a book on the left."
                     : !app.hasPlan ? app.bookShort + ": doubts show up here once its chapters are found."
-                    : app.bookShort + "  ·  " + (app.needsCount === 0 ? "nothing to decide"
-                    : app.needsCount + " to decide. Click a page to see it large.")
+                    : app.bookShort + "  ·  " + (app.needsCount === 0 ? "no questions"
+                    : app.needsCount + (app.needsCount === 1 ? " question" : " questions") + ". Click a page to see it large.")
             ActionButton {
                 objectName: "needsBack"
                 visible: app.hasPlan && app.needsCount > 0
@@ -140,15 +142,6 @@ Item {
                 ToolTip.visible: hovered
                 ToolTip.text: "The rest can wait: make and export are over the chapter list (Ctrl+1)"
                 onClicked: app.goToPlace(0)
-            }
-            ActionButton {
-                objectName: "needUndo"
-                visible: app.hasPlan
-                text: "Undo"
-                enabled: app.undoText !== ""
-                ToolTip.visible: hovered && enabled
-                ToolTip.text: app.undoText + " (Ctrl+Z)"
-                onClicked: app.undoEdit()
             }
             ActionButton {
                 objectName: "needReview"

@@ -121,5 +121,6 @@ Item {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
 }

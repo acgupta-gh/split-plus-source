@@ -47,7 +47,7 @@ ApplicationWindow {
     function shown(loader) { return loader.item !== null && loader.item.visible }
     readonly property bool dialogOpen: shown(folderScanLoader) || confirmDialog.visible || resultDialog.visible
                                        || errorDialog.visible || closeDialog.visible || splitDialog.visible
-                                       || unexportedDialog.visible || removeDialog.visible || replaceDialog.visible
+                                       || unexportedDialog.visible || removeDialog.visible
                                        || reanalyseDialog.visible || welcomeDialog.visible
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
@@ -70,6 +70,7 @@ ApplicationWindow {
         chapterFileDialog.open()
     }
     // the Check place (2.10): the tab with something in it, Needs you first
+    function askRescan(insert) { rescanPicker.insert = insert; rescanPicker.open() }
     function goCheck() { go(app.needsCount > 0 ? 1 : (app.rescanCount > 0 ? 3 : 2)) }
     function go(v) {
         if (v === -2) { goCheck(); return }
@@ -133,8 +134,9 @@ ApplicationWindow {
             closeDialog.open()
             return
         }
-        // his edits not exported yet would be lost without a word (review, 9 Dec 2026)
-        if (app.unexportedCount > 0 && !closeConfirmed) {
+        // the open books and his changes are kept for next time; only when that fails does closing
+        // lose them, and then it asks (19 Dec 2026; before, it always asked: review, 9 Dec)
+        if (app.unexportedCount > 0 && !closeConfirmed && !app.keepOpenBooks()) {
             close.accepted = false
             unexportedDialog.open()
             return
@@ -237,6 +239,7 @@ ApplicationWindow {
         onJoinSets: win.joinSets()
                 onSplitChapterFile: win.splitChapterFile("")
                 view: win.view
+                onPickRescan: function(insert) { win.askRescan(insert) }
                 onTurnPages: function(degrees) { win.turn(degrees) }
                 onChooseOutputFolder: folderDialog.open()
                 onSplitAsk: win.askSplit()
@@ -285,7 +288,7 @@ ApplicationWindow {
                     }
                 }
                 // the StackLayout shows its children by ORDER: this must stay the 7th (view 6)
-                LazyPlace { id: allPagesPlace; place: 6; sourceComponent: Component { AllPagesView {} } }
+                LazyPlace { id: allPagesPlace; place: 6; sourceComponent: Component { AllPagesView { onPickRescan: function(insert) { win.askRescan(insert) } } } }
             }
         }
     }
@@ -338,6 +341,7 @@ ApplicationWindow {
     Key { sequence: "Ctrl+J"; onActivated: app.mergeWithNext() }
     Key { sequence: "F2"; onActivated: app.requestRename() }
     Key { sequence: "Ctrl+Z"; onActivated: app.undoEdit() }
+    Key { sequences: ["Ctrl+Y", "Ctrl+Shift+Z"]; onActivated: app.redoEdit() }
     Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
     Key { sequence: "Ctrl+Shift+P"; onActivated: win.splitChapterFile("") }
     Key { sequence: "Ctrl+P"; onActivated: app.partsEditor.openSelected() }
@@ -509,19 +513,15 @@ ApplicationWindow {
         id: existingDialog
         objectName: "existingDialog"
         title: "Already split here"
+        property int missing: 0
+        width: Math.min(680, win.width - 80)
         acceptText: "Keep both"
-        otherText: "Replace"
+        otherText: "Replace"               // the text above says what it overwrites and removes
+        secondText: missing > 0 ? "Only the missing " + (missing === 1 ? "file" : missing + " files") : ""
         rejectText: "Cancel"
         onAccepted: app.exportKeepBoth()
-        onOther: app.askReplace()          // lists what it overwrites first (2.5 C5)
-    }
-    AskDialog {
-        id: replaceDialog
-        objectName: "replaceDialog"
-        title: "Replace these files?"
-        acceptText: "Replace"
-        rejectText: "Cancel"
-        onAccepted: app.exportReplace()
+        onOther: app.exportReplace()
+        onSecond: app.exportMissing()
     }
     AskDialog {
         id: resultDialog
@@ -545,7 +545,7 @@ ApplicationWindow {
         rejectText: "Keep exporting"
         onAccepted: {
             app.cancelExport()
-            if (app.unexportedCount > 0) {
+            if (app.unexportedCount > 0 && !app.keepOpenBooks()) {
                 unexportedDialog.open()        // other books' edits: asked about too
                 return
             }
@@ -578,8 +578,8 @@ ApplicationWindow {
         id: reanalyseDialog
         objectName: "reanalyseDialog"
         property int uid: -1
-        title: "Analyse this book again?"
-        acceptText: "Analyse again"
+        title: "Find the chapters again?"
+        acceptText: "Find them again"
         rejectText: "Keep my changes"
         onAccepted: app.confirmReanalyse(uid)
     }
@@ -624,28 +624,86 @@ ApplicationWindow {
             }
         }
     }
+    FileDialog {
+        id: rescanPicker
+        objectName: "gridRescanPicker"
+        property bool insert: false
+        title: insert ? "Pick the rescanned page(s) to insert after page " + app.currentPage
+                      : "Pick the rescan of page " + app.currentPage
+        nameFilters: ["PDF or picture (*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp)"]
+        onAccepted: insert ? app.insertAfterCurrent(selectedFile) : app.replaceCurrentPage(selectedFile)
+    }
     AskDialog {
         id: splitDialog
         objectName: "splitDialog"
+        width: Math.min(620, win.width - 80)
         title: "Split this chapter"
         text: "“" + app.sectionTitle + "” runs from page " + app.firstPage + " to " + app.lastPage
               + ". The second part starts on:"
         acceptText: "Split here"
         rejectText: "Cancel"
         onAccepted: app.splitSectionAt(splitSpin.value)
-        SpinBox {
-            id: splitSpin
-            objectName: "splitSpin"
-            background: Rectangle {   // a visible outline (audit 2.9 T1)
-                radius: 5
-                color: Theme.field
-                border.width: 1
-                border.color: splitSpin.activeFocus ? Theme.accent : Theme.fieldEdge
+        // the two pages either side of the cut, so nobody has to know the page number (his pick, 19 Dec 2026)
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 14
+            Repeater {
+                model: 2
+                ColumnLayout {
+                    id: side
+                    required property int index
+                    spacing: 4
+                    Label {
+                        Layout.fillWidth: true
+                        text: side.index === 0 ? "The first part ends on page " + (splitSpin.value - 1)
+                                               : "The second part starts on page " + splitSpin.value
+                        font.pixelSize: 12
+                        font.weight: side.index === 1 ? Font.DemiBold : Font.Normal
+                        color: side.index === 1 ? Theme.text : Theme.subtext
+                    }
+                    PagePicture {
+                        objectName: side.index === 0 ? "splitPictureBefore" : "splitPicture"
+                        Layout.preferredWidth: 270
+                        Layout.preferredHeight: Math.max(180, Math.min(380, win.height - 330))
+                        visible: splitDialog.visible
+                        bookKey: app.bookKey
+                        page: side.index === 0 ? splitSpin.value - 1 : splitSpin.value
+                        selectable: false
+                    }
+                }
             }
-            from: app.firstPage + 1
-            to: Math.max(app.firstPage + 1, app.lastPage)
-            editable: true
-            Layout.preferredWidth: 160
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            ActionButton {
+                objectName: "splitEarlier"
+                glyph: "\ue72b"
+                text: "Page before"
+                enabled: splitSpin.value > splitSpin.from
+                onClicked: splitSpin.value -= 1
+            }
+            SpinBox {
+                id: splitSpin
+                objectName: "splitSpin"
+                background: Rectangle {   // a visible outline (audit 2.9 T1)
+                    radius: 5
+                    color: Theme.field
+                    border.width: 1
+                    border.color: splitSpin.activeFocus ? Theme.accent : Theme.fieldEdge
+                }
+                from: app.firstPage + 1
+                to: Math.max(app.firstPage + 1, app.lastPage)
+                editable: true
+                Layout.preferredWidth: 140
+            }
+            ActionButton {
+                objectName: "splitLater"
+                glyph: "\ue72a"
+                text: "Page after"
+                enabled: splitSpin.value < splitSpin.to
+                onClicked: splitSpin.value += 1
+            }
         }
     }
     AskDialog {
@@ -686,19 +744,19 @@ ApplicationWindow {
                     ["Alt", "Key tips: letters for tabs and commands"],
                     ["Ctrl+O", "Add books"], ["Ctrl+Shift+O", "Add a folder"],
                     ["Ctrl+E", "Export"], ["F8", "Next question"],
-                    ["F5", "Analyse again"], ["Shift+F5", "Stop analysing"],
-                    ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"],
+                    ["F5", "Find the chapters again"], ["Shift+F5", "Stop finding them"],
+                    ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"], ["Alt+Left / Right", "All pages: move the page earlier / later"],
                     ["Ctrl+1 … 5", "Chapters, All pages, Check (Questions), History, By chapter"],
                     ["Ctrl+6, Ctrl+7", "Check: Auto fixes, Bad pages (Ctrl+Tab: next tab)"],
                     ["Ctrl+Up / Down", "Previous / next chapter"],
                     ["Ctrl+Left / Right", "Start a page earlier / later"],
                     ["Ctrl+Shift+Left / Right", "End a page earlier / later"],
-                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join PDF files into one"], ["Ctrl+Shift+P", "Split a chapter file into parts"], ["Ctrl+T", "Chapter table: type the start pages"],
+                    ["Ctrl+Enter", "Looks right"], ["Ctrl+J", "Join with the next"], ["Ctrl+Shift+J", "Join PDF files into one"], ["Ctrl+Shift+P", "Cut a chapter file into parts"], ["Ctrl+T", "Chapter table: type the start pages"],
                     ["Ctrl+R", "Turn the page (or the picked pages) right"], ["Ctrl+Shift+R", "Turn left"],
                     ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
                     ["Ctrl+Shift+L", "Light or dark look"],
-                    ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"],
+                    ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"],
                     ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
                     ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc)"],
                     ["Ctrl+P", "Review at the chapter picked: split it into parts (1-9 name, Delete removes)"],
@@ -771,8 +829,7 @@ ApplicationWindow {
             resultDialog.acceptText = app.lastExportFolder !== "" ? "Open last folder" : ""
             resultDialog.open()
         }
-        function onAskExisting(text) { existingDialog.text = text; existingDialog.open() }
-        function onReplaceAsked(text) { replaceDialog.text = text; replaceDialog.open() }
+        function onAskExisting(text, missing) { existingDialog.text = text; existingDialog.missing = missing; existingDialog.open() }
         function onStraightenAsked(page, start, note) { straightenDialog.openFor(page, start, note) }
         function onRemoveAsked(uid, text) { removeDialog.uid = uid; removeDialog.text = text; removeDialog.open() }
         function onReanalyseAsked(uid, text) { reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open() }

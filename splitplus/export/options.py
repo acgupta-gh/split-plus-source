@@ -121,9 +121,14 @@ class ExportOptions:
     # parts are written, straight into the book folder (book_name = the file's own name,
     # beside it); the file itself, an index and a chapter copy are never written.
     whole_file: bool = False
+    # --- "Only the missing files" (19 Dec 2026): with overwrite, write just the files of this export
+    # that are not in the book folder any more; every other file there stays exactly as it is.
+    only_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        if not d["only_missing"]:         # only said when used: every other record is as before
+            del d["only_missing"]
         return {k: (v.value if isinstance(v, Enum) else v) for k, v in d.items()}
 
     def problems(self) -> list[str]:

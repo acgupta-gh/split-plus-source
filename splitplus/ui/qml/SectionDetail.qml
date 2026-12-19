@@ -56,7 +56,7 @@ Panel {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            text: "Move either end a page at a time if it is off. The Chapters tab and Ctrl+arrows do the same."
+            text: "Move either end a page at a time if it is off. Right-click the chapter or Ctrl+arrows do the same."
             font.pixelSize: 13
             color: Theme.subtext
         }

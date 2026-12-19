@@ -251,6 +251,8 @@ def test_volumes_of_one_series_never_alarm(tmp_path, lib, pictures):
 def test_split_history_answers_already_split(tmp_path, lib):
     a = make_book(tmp_path / "11A_WB_TB_ABC_2025-26_3.pdf", 26, seed=41)
     out = tmp_path / "out" / "11A_WB_TB_ABC_2025-26_3"
+    out.mkdir(parents=True)
+    (out / "Ch-01.pdf").write_bytes(b"%PDF")            # that split's files are still there
     rec = lib.record_split(a, out, files=14)
     assert rec.app_version and rec.signature and rec.files == 14
     rec.date = "2026-12-03T10:00:00"
@@ -373,6 +375,8 @@ def test_scan_folder_not_recursive_history_and_list(tmp_path, lib):
     root = _coc_tree(tmp_path)
     tb = root / "TB"
     lib.record_split(tb / "11A_WB_TB_ABC_2025-26_3.pdf", tmp_path / "out", 9)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "Ch-01.pdf").write_bytes(b"%PDF")
     res = scan_folder(tb, recursive=False, library=lib, current_list=[tb / "11A_WB_TB_ABC_2025-26_2.pdf"])
     by = {e.name: e for e in res}
     assert set(by) == {"11A_WB_TB_ABC_2025-26_1.pdf", "11A_WB_TB_ABC_2025-26_2.pdf", "11A_WB_TB_ABC_2025-26_3.pdf"}

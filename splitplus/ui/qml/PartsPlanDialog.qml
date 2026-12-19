@@ -193,6 +193,89 @@ Dialog {
             font.pixelSize: 13
             color: Theme.subtext
         }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            spacing: 10
+            Label {
+                objectName: "partsPlanWholeText"
+                Layout.fillWidth: true
+                text: root.t.wholeText
+                elide: Text.ElideRight
+                font.pixelSize: 13
+                color: Theme.text
+            }
+            ActionButton {
+                objectName: "partsPlanWhole"
+                text: "Chapters kept whole\u2026"
+                onClicked: wholePopup.open()
+            }
+        }
+    }
+
+    // one tick a chapter: several at once, used with Done like the rows above
+    Popup {
+        id: wholePopup
+        objectName: "wholePopup"
+        parent: root.contentItem
+        anchors.centerIn: parent
+        width: 560
+        height: Math.min(460, root.height - 40)
+        modal: true
+        padding: 16
+        background: Rectangle { radius: 10; color: Theme.card; border.color: Theme.line }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                text: "Tick a chapter to keep it as one file with no parts (an appendix, Project Work, past papers). Split+ ticks the ones it knows by name."
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: Theme.subtext
+            }
+            ListView {
+                id: wholeList
+                objectName: "wholeList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                cacheBuffer: 0
+                model: root.t.wholeRows
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Item {
+                    id: wholeRow
+                    required property int index
+                    required property string title
+                    required property string rangeText
+                    required property bool whole
+                    width: wholeList.width - 14
+                    height: 34
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 4; rightMargin: 8 }
+                        CheckBox {
+                            objectName: "wholeTick" + wholeRow.index
+                            Layout.fillWidth: true
+                            text: wholeRow.title
+                            checked: wholeRow.whole
+                            onToggled: root.t.setWhole(wholeRow.index, checked)
+                        }
+                        Label { text: wholeRow.rangeText; font.pixelSize: 12; color: Theme.subtext }
+                    }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: { wholeMenu.row = wholeRow.index; wholeMenu.on = wholeRow.whole; wholeMenu.popup() }
+                    }
+                }
+            }
+            ActionButton { objectName: "wholeClose"; Layout.alignment: Qt.AlignRight; text: "Back"; onClicked: wholePopup.close() }
+        }
+        AppMenu {
+            id: wholeMenu
+            property int row: -1
+            property bool on: false
+            MenuEntry { text: wholeMenu.on ? "Allow parts in this chapter" : "Keep whole, no parts"; onTriggered: root.t.setWhole(wholeMenu.row, !wholeMenu.on) }
+        }
     }
 
     footer: Item {

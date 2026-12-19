@@ -220,23 +220,19 @@ def test_keep_all_guesses_is_one_step(make_backend, tmp_path):
     assert not any(x.by_hand for x in e.plan.sections[0].subsections)
 
 
-def test_no_parts_asks_when_his_lines_would_go(make_backend, tmp_path):
+def test_keep_whole_keeps_his_lines_so_it_asks_nothing(make_backend, tmp_path):
     b = make_backend()
     e = _sure_book(b, tmp_path / "a.pdf")
     _guesses(b, e)
     ed = _open(b, e)
     asked = []
     ed.askFirst.connect(lambda kind, text: asked.append(kind))
-    ed.noParts(False)                                 # only guesses: no question
-    assert asked == [] and e.plan.sections[0].subsections == []
-    b.undoEdit()
     ed.place(3, 0.3)                                  # one of his
-    ed.noParts(False)
-    assert asked == ["noParts"] and len(e.plan.sections[0].subsections) == 3
-    ed.noParts(True)
-    assert e.plan.sections[0].subsections == [] and ed.isOpen
-    b.undoEdit()
+    ed.toggleWhole()
+    assert asked == [] and ed.isOpen and e.plan.sections[0].whole
     assert len(e.plan.sections[0].subsections) == 3
+    b.undoEdit()
+    assert not e.plan.sections[0].whole and len(e.plan.sections[0].subsections) == 3
 
 
 def test_editor_cancel_menus_and_turn_key_in_the_window(qapp, make_backend, tmp_path):
@@ -301,20 +297,16 @@ def test_editor_cancel_menus_and_turn_key_in_the_window(qapp, make_backend, tmp_
         QMetaObject.invokeMethod(ask, "accept")
         QTest.qWait(200)
         assert not ed.isOpen and e.plan.sections[0].subsections == [] and _turn(b, 1) == 0
-        # "No parts" button: offered once there is a line
+        # "Keep whole, no parts": always offered (a later part search must not cut it either)
         ed.openFor(0)
         QTest.qWait(200)
-        _more(win, editor)
-        assert not win.findChild(QObject, "partsNoParts").property("visible")
-        QTest.keyClick(win, Qt.Key.Key_Escape)
-        QTest.qWait(150)
         _guesses(b, e)
         QTest.qWait(100)
         _more(win, editor)
         assert win.findChild(QObject, "partsNoParts").property("visible")
         QMetaObject.invokeMethod(win.findChild(QObject, "partsNoParts"), "click")
         QTest.qWait(150)
-        assert ed.isOpen and e.plan.sections[0].subsections == []
+        assert ed.isOpen and e.plan.sections[0].whole
     finally:
         engine.deleteLater()
 
@@ -406,12 +398,12 @@ def test_replace_lists_what_it_overwrites_first(make_backend, tmp_path):
     b = make_backend()
     _sure_book(b, tmp_path / "book.pdf")
     asked = []
-    b.replaceAsked.connect(asked.append)
+    b.askExisting.connect(lambda text, missing: asked.append(text))
     started = []
     b.exportChanged.connect(lambda: started.append(b.exporting))
     _export(b)
     started.clear()
-    b.askReplace()
+    b.requestExport()                                # one question, the files named in it (19 Dec 2026)
     assert asked and "overwritten" in asked[0] and "Ch-01" in asked[0] and "• " in asked[0]
     assert not any(started), "nothing written before he says Replace"
 
@@ -420,9 +412,9 @@ def test_replace_with_nothing_to_overwrite_goes_straight_on(make_backend, tmp_pa
     b = make_backend()
     _sure_book(b, tmp_path / "book.pdf")
     asked, finished = [], []
-    b.replaceAsked.connect(asked.append)
+    b.askExisting.connect(lambda text, missing: asked.append(text))
     b.exportFinished.connect(lambda text, ok: finished.append(ok))
-    b.askReplace()                                   # no folder yet: nothing would be overwritten
+    b.requestExport()                                # no folder yet: nothing would be overwritten
     assert wait_until(lambda: finished, timeout=60) and asked == []
 
 
@@ -443,7 +435,7 @@ def test_touched_screens_load_without_warnings(qapp, make_backend, tmp_path):
         for v in (0, 1, 3, 4, 5, 6):                 # chapters, needs, rescan, history, by chapter, all pages
             win.setProperty("view", v)
             QTest.qWait(250)
-        assert win.findChild(QObject, "planUndo") is not None
+        assert win.findChild(QObject, "undoButton") is not None
         assert win.findChild(QObject, "gridMenuLeaveOut") is not None
         assert win.findChild(QObject, "rescanMenu") is not None
         assert win.findChild(QObject, "chaptersRowMenu") is not None

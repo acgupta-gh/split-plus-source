@@ -1,7 +1,7 @@
 """The part lines of a chapter, drawn by hand (2.4). Since 2.9 this is the half of the
 Review screen that draws parts (reviewvm.Review adds the rest of the book).
 
-He opens a chapter (Review, "Split into parts…" on its row, the ribbon or Ctrl+P). Its
+He opens a chapter (Review on its row, the ribbon, F9 or Ctrl+P). Its
 pages are shown large, one under the other. He clicks where a part begins: the
 line goes to the nearest white gap between printed lines (cutline.snap) and is
 refused on print with a plain reason. He can drag a line, name a part from his
@@ -52,8 +52,7 @@ def _range(a: int, b: int) -> str:
 
 class PartsEditor(QObject):
     changed = Signal()
-    # Cancel / No parts would throw away his own work: the question to ask first
-    # (kind "cancel" | "noParts", the text)
+    # Cancel would throw away his own work: the question to ask first (kind "cancel", the text)
     askFirst = Signal(str, str)
 
     def __init__(self, backend: "Backend"):
@@ -99,6 +98,7 @@ class PartsEditor(QObject):
     changeCount = Property(int, lambda s: s._change_count(), notify=changed)
     guessCount = Property(int, lambda s: sum(1 for x in s._section.subsections if not x.by_hand)
                           if s._section else 0, notify=changed)
+    keptWhole = Property(bool, lambda s: bool(s._section and s._section.whole), notify=changed)
     lineCount = Property(int, lambda s: len(s._section.subsections) if s._section else 0, notify=changed)
     guessesListed = Property(int, lambda s: s._guesses_listed if s._section else 0, notify=changed)
 
@@ -171,9 +171,11 @@ class PartsEditor(QObject):
         """Does this line cut the chapter into files (solid), or is it a guess (dashed)?
         As exporter.chapter_parts: his lines always; a guess unless only his lines cut here
         or its kind is set to "do not cut"."""
+        s = self._section
+        if s is not None and s.whole:
+            return False
         if sub.by_hand:
             return True
-        s = self._section
         return not (self._only_hand() or (s is not None and s.hand_only) or not sub.cut)
 
     def _folder_text(self) -> str:
@@ -214,12 +216,9 @@ class PartsEditor(QObject):
             self._parts.set_rows([])
             self.changed.emit()
 
-    # ---- turning pages here, keep all, no parts (2.5 B) ------------------------
+    # ---- turning pages here, keep all, keep whole (2.5 B) ----------------------
     def _change_count(self) -> int:
         raise NotImplementedError          # Review: the whole book against when it opened
-
-    def _hand_count(self) -> int:
-        return sum(1 for x in self._section.subsections if x.by_hand) if self._section else 0
 
     @Slot(int, int)
     def turnPage(self, page: int, degrees: int) -> None:
@@ -260,6 +259,7 @@ class PartsEditor(QObject):
             return
         if not self._edit(f"keeping {len(plan)} guess{'es' if len(plan) != 1 else ''}"):
             return
+        self._wants_parts()
         for g, at in plan:
             g.start_page, g.start_y = at
             g.by_hand, g.certainty, g.cut = True, Certainty.SURE, True
@@ -268,28 +268,27 @@ class PartsEditor(QObject):
         if left:
             self._b.message.emit(f"Kept {len(plan)}; {left} stayed a guess (on print, or where a line is already).")
 
-    @Slot(bool)
-    def noParts(self, sure: bool = False) -> None:
-        """No parts: every line goes (one Undo step): the chapter is one file. Asks first if
-        any line is his."""
+    @Slot()
+    def toggleWhole(self) -> None:
+        """"Keep whole, no parts" (one Undo step): the chapter is one file and no part search cuts it.
+        Its lines stay, grey, so nothing is lost and nothing needs asking; the same entry lets
+        parts in again. Placing or keeping a line does too."""
         s = self._section
-        if s is None:
+        if s is None or self._whole():
             return
-        n, mine = len(s.subsections), self._hand_count()
-        if mine and not sure:
-            self.askFirst.emit("noParts", f"Make this chapter one file and remove all {n} line{'s' if n != 1 else ''}? "
-                                          f"{mine} of them {'is' if mine == 1 else 'are'} yours (Ctrl+Z brings them back).")
+        on = not s.whole
+        if not self._edit("keeping the chapter whole" if on else "allowing parts in this chapter"):
             return
-        if n and not self._edit("no parts for this chapter"):
-            return
-        if n:
-            for x in s.subsections:      # a part search later must not bring them back
-                if not partnames.at_top(s, x):
-                    partnames.drop(s, x)
-            s.subsections = []
-            self._sel, self._sel_top = None, False
-            self._b._refresh_plan()
-        self._b.message.emit(f"“{self._title()}” is one file, with no parts." + (" Ctrl+Z brings them back." if n else ""))
+        s.keep_whole = on
+        self._sel, self._sel_top = None, False
+        self._b._refresh_plan()
+        self._b.message.emit(f"“{self._title()}” is kept whole: one file, no parts. Ctrl+Z undoes it." if on else
+                             f"“{self._title()}” can have parts again. Ctrl+Z undoes it.")
+
+    def _wants_parts(self) -> None:
+        """He placed, moved or kept a part line: the chapter is not kept whole any more."""
+        if self._section is not None and self._section.keep_whole:
+            self._section.keep_whole = False
 
     def _follow(self) -> None:
         raise NotImplementedError          # Review: the plan changed, find the chapter again
@@ -301,7 +300,7 @@ class PartsEditor(QObject):
             return
         files = self._as_files()
         top_sub = self._sub_at_top()
-        numbered = chapter_parts(s, only_hand=True if self._only_hand() else None) if files else []
+        numbered = chapter_parts(s, only_hand=True if self._only_hand() else None) if files and not s.whole else []
         number_of: dict[tuple[int, float], int] = {(p0, round(y0, 6)): n
                                                    for n, (p0, y0, *_x) in enumerate(numbered, start=1)}
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -315,7 +314,8 @@ class PartsEditor(QObject):
             cut = self._cuts(sub)
             n = number_of.get((at[0], round(at[1], 6)), 0) if cut else 0
             name = partnames.name_of(sub)      # the name its file gets
-            off = not cut and not self._only_hand() and not s.hand_only    # "do not cut" in the parts plan
+            # "do not cut" in the parts plan, or the chapter is kept whole
+            off = not cut and (s.whole or not self._only_hand() and not s.hand_only)
             label = (f"Part {n}" + (f" · {name}" if name else "")) if n else \
                 (f"Not cut: {name}" if off and name else f"Guess: {name}" if not cut and name
                  else ("Guess" if not cut else (name or "Part")))
@@ -335,7 +335,7 @@ class PartsEditor(QObject):
                          "out": p in out})
         self._pages.set_rows(rows)
         parts_rows = []
-        top_name = partnames.name_of(top_sub) if top_sub is not None else ""
+        top_name = partnames.name_of(top_sub) if top_sub is not None and not s.whole else ""
         if not numbered:
             parts_rows.append({"n": 1, "key": TOP, "name": top_name or "The whole chapter",
                                "rangeText": _range(s.start_page, s.end_page), "selected": self._sel_top,
@@ -347,6 +347,8 @@ class PartsEditor(QObject):
             parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1), "selected": sel,
                                "guess": False, "off": False})
         guess_rows.sort(key=lambda r: r[0])
+        if s.whole:
+            guess_rows = []        # kept whole: one row, nothing to keep or name (the lines show grey on the pages)
         parts_rows += [row for _at, row in guess_rows]       # after the parts, in page order
         self._guesses_listed = len(guess_rows)
         self._parts.set_rows(parts_rows)
@@ -463,6 +465,7 @@ class PartsEditor(QObject):
         sub = SubSection(at[0], at[1], SubKind.THEORY, "", Certainty.SURE, "placed by you", "", by_hand=True)
         self._section.subsections.append(sub)
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
+        self._wants_parts()
         self._sel, self._sel_top = sub, False
         self._b._refresh_plan()
 
@@ -490,6 +493,7 @@ class PartsEditor(QObject):
         if not self._edit(f"moving a part to page {at[0]}"):
             return
         sub.start_page, sub.start_y = at
+        self._wants_parts()
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._sel, self._sel_top = sub, False
@@ -589,6 +593,7 @@ class PartsEditor(QObject):
         if not self._edit(f"keeping the part “{sub.title or 'Part'}”"):
             return
         sub.start_page, sub.start_y = at
+        self._wants_parts()
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         self._b._refresh_plan()

@@ -37,7 +37,7 @@ def _sub_sig(x: SubSection) -> tuple:
 
 
 def _section_sig(s: Section) -> tuple:
-    return (s.start_page, round(s.start_y, 4), s.title, s.number or "", s.kind.value, s.included, s.certainty.value)
+    return (s.start_page, round(s.start_y, 4), s.title, s.number or "", s.kind.value, s.included, s.certainty.value, s.keep_whole)
 
 
 def _in_force(kind: FixKind, state: tuple | None) -> int:
@@ -231,7 +231,7 @@ class Review(PartsEditor):
             if not whole:
                 self._b.message.emit("That was the last chapter. " + (
                     f"{left} question{'s' if left != 1 else ''} still open in Questions." if left
-                    else "Nothing is left to answer: you can export."))
+                    else "No questions are left: you can export."))
             return
         self.stepChapter(1)
 
@@ -373,7 +373,7 @@ class Review(PartsEditor):
         self.close()
         left = len(self._b._needs.rows)
         self._b.message.emit(f"{left} question{'s' if left != 1 else ''} left, about no chapter: see Questions." if left
-                             else "Nothing left to decide in this book.")
+                             else "No questions are left in this book.")
 
     # ---- the chapter itself: first page, name, join, leave out ---------------------
     def _here(self) -> bool:

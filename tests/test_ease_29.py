@@ -187,7 +187,7 @@ def test_t5_the_names_come_from_one_place_and_the_old_ones_are_gone():
                      "fixed": "Auto fixes", "rescan": "Bad pages", "check": "?", "checkTip": "Not sure: please look"}
     shown = "".join(_src(n) for n in ("Ribbon.qml", "StepBar.qml", "NeedsView.qml", "Sidebar.qml"))
     for old in ("Review chapters", "One at a time", "Next to check", "Answer the questions", "Review one at a time",
-                '" questions"'):
+                " to check\"", "to answer", "Re-analyse", "Analyse again"):
         assert old not in shown, old
 
 

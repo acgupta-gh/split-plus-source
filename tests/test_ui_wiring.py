@@ -259,7 +259,7 @@ def test_already_split_asks_then_keeps_both_or_replaces(make_backend, tmp_path):
     book_dir = tmp_path / "book"
     n_first = len(list(book_dir.iterdir()))
     asked = []
-    b.askExisting.connect(asked.append)
+    b.askExisting.connect(lambda text, missing: asked.append(text))
     b.requestExport()
     assert len(asked) == 1 and str(book_dir) in asked[0] and not b.exporting   # nothing written yet
     finished = []
@@ -299,13 +299,13 @@ def test_export_all_ready_books_skips_those_in_doubt(make_backend, tmp_path):
     b.exportAllReady()
     assert wait_until(lambda: summaries, timeout=120)
     assert summaries[0].startswith("2 books exported"), summaries
-    assert "c (still needs you)" in summaries[0]
+    assert "c (still has questions)" in summaries[0]
     assert singles == []                                     # one summary, not a dialog per book
     assert any((tmp_path / "a").glob("*.pdf")) and any((tmp_path / "b").glob("*.pdf"))
     assert not (tmp_path / "c").exists()
     # run again with "Ask me": both are now already split, so they are skipped, nothing asked
     asked = []
-    b.askExisting.connect(asked.append)
+    b.askExisting.connect(lambda text, missing: asked.append(text))
     b.exportAllReady()
     assert len(summaries) == 1 and asked == []               # nothing to do: a message instead
     b.setIfSplit(1)                                          # keep both
@@ -421,7 +421,7 @@ def test_export_asks_about_doubts(make_backend, tmp_path):
     e.plan.sections[0].certainty = Certainty.CHECK
     e.plan.sections[1].certainty = Certainty.CHECK
     b.requestExport()
-    assert confirms == ["2 sections still need you — export anyway?"]
+    assert confirms == ["2 chapters are still in Questions — export anyway?"]
     assert not b.exporting                    # nothing written until he says yes
 
 
@@ -797,11 +797,11 @@ def test_parts_are_found_in_the_background_and_reach_chapters_and_needs_you(make
     b.setOutputFolder(str(tmp_path / "out"))
     b.confirmExport.connect(confirms.append)
     b.requestExport()
-    assert confirms and "part inside a chapter still needs you" in confirms[-1]
+    assert confirms and "1 part are" in confirms[-1]
     b.setSubsectionFiles(False)
     assert b.partDoubtCount == 0
     b.requestExport()
-    assert "part inside" not in confirms[-1]
+    assert " part" not in confirms[-1]
 
 
 def test_a_failing_part_search_leaves_the_chapters_usable(make_backend, tmp_path):

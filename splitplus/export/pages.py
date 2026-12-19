@@ -196,7 +196,7 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
             item.y0, item.y1 = y0, y1
             if y1 <= y0:   # two of his lines fell into one white gap of the straightened page
                 raise ValueError(f"page {page_no}: two part lines on this page meet once it is straightened; "
-                                 "move one of them (Split into parts…, Ctrl+P)")
+                                 "move one of them (Review, F9)")
         if item.cut:
             h = img.shape[0]
             a, b = int(round(y0 * h)), max(int(round(y0 * h)) + 1, int(round(y1 * h)))
@@ -294,6 +294,49 @@ def _outside(full: pymupdf.Rect, keep: pymupdf.Rect) -> list[pymupdf.Rect]:
     return [r for r in rs if r.width > 0.5 and r.height > 0.5]
 
 
+def _mark_for_removal(page: pymupdf.Page, strips: list[pymupdf.Rect]) -> None:
+    """page.add_redact_annot for each strip, without its naming: for every new mark it reads the
+    names of all the marks before it, which took a third of an export's time on a book whose
+    chapters are cut into parts (11,700 marks). The marks never reach a file: the caller applies
+    them at once. If this way into the library is ever closed, the slow way is used."""
+    turned = page.rotation
+    if turned:
+        page.set_rotation(0)
+    done = 0
+    try:
+        m = pymupdf.mupdf
+        pdf_page = pymupdf._as_pdf_page(page)
+        for r in strips:
+            mark = m.pdf_create_annot(pdf_page, m.PDF_ANNOT_REDACT)
+            m.pdf_set_annot_rect(mark, m.fz_make_rect(r.x0, r.y0, r.x1, r.y1))
+            m.pdf_update_annot(mark)
+            done += 1
+    except Exception:
+        log.warning("quick marks not possible; the library's own are used", exc_info=True)
+        for r in strips[done:]:
+            page.add_redact_annot(r)
+    finally:
+        if turned:
+            page.set_rotation(turned)
+
+
+def _within(media: pymupdf.Rect, box: pymupdf.Rect) -> pymupdf.Rect:
+    """box, pulled in by a hair where the library would say "CropBox not in MediaBox". Scanners
+    write pages from -0.01 to 761.04: the sum rounds to just outside the page, and one such page
+    stopped the whole export (found 19 Dec 2026; a third of two books' pages)."""
+    hair = 0.002
+    x0, y0, x1, y1 = box
+    if x0 < media.x0:
+        x0 = media.x0
+    if x1 > media.x1:
+        x1 = media.x1
+    if media.y1 - y0 > media.y1:
+        y0 = 0.0
+    if media.y1 - y1 < media.y0:
+        y1 = media.y1 - media.y0 - hair
+    return pymupdf.Rect(x0, y0, x1, y1)
+
+
 def crop_page(page: pymupdf.Page, y0: float, y1: float) -> None:
     """Keep only the band y0..y1 (fractions of the page as shown upright).
 
@@ -325,8 +368,7 @@ def crop_page(page: pymupdf.Page, y0: float, y1: float) -> None:
                     else:                             # vertical (sideways) word
                         strips.append(pymupdf.Rect(c.x - 0.25, wr.y0, c.x + 0.25, wr.y1))
         if strips:
-            for r in strips:
-                page.add_redact_annot(r)
+            _mark_for_removal(page, strips)
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                                   text=pymupdf.PDF_REDACT_TEXT_REMOVE)
@@ -334,4 +376,4 @@ def crop_page(page: pymupdf.Page, y0: float, y1: float) -> None:
         log.warning("text outside a part-page cut could not be removed", exc_info=True)
     cb = page.cropbox
     box = pymupdf.Rect(keep.x0 + cb.x0, keep.y0 + cb.y0, keep.x1 + cb.x0, keep.y1 + cb.y0) & cb
-    page.set_cropbox(box)
+    page.set_cropbox(_within(page.mediabox, box))

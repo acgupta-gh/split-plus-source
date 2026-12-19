@@ -68,6 +68,7 @@ class BookEntry:
     detect_whole: bool = True
     repaired: bool = False             # the PDF was damaged; PyMuPDF repaired it on opening
     table_used: bool = False             # his chapter table made the plan: the contents page no longer overrules it
+    table_kept: bool = False             # ... in an earlier session: no Undo step here takes it back
     learned_turns: dict = field(default_factory=dict)   # page -> degrees put back from his last export          # look for that record when added (False: he chose how to open it)
     # his edits (plan, turns, part lines) since the last finished export: closing the window or
     # an update asks first while any book has some. A count, not a flag: an edit made WHILE an
@@ -75,6 +76,7 @@ class BookEntry:
     edits: int = 0
     exported_edits: int = 0
     exported_parts: bool = False       # that export also wrote the parts as files (the bar says so)
+    restoring: dict | None = None      # open last time and not read back yet: its row in keepopen's list
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
 
     @property

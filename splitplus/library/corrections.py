@@ -223,4 +223,7 @@ def parts_of(sections: list[Any]) -> dict:
     return {"rule": 2,
             "rules": partnames.rules_of(sections),
             "dropped": [[int(p), round(float(y), 4)] for s in chapters for p, y in (s.dropped_parts or [])],
-            "hand_only": sorted({int(s.start_page) for s in chapters if s.hand_only})}
+            "hand_only": sorted({int(s.start_page) for s in chapters if s.hand_only}),
+            # "Keep whole, no parts", only where he said so himself: True and False
+            "whole": sorted({int(s.start_page) for s in chapters if s.keep_whole is True}),
+            "not_whole": sorted({int(s.start_page) for s in chapters if s.keep_whole is False})}

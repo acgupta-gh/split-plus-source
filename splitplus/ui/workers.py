@@ -4,6 +4,7 @@ Lane:   a queue served by ONE worker thread, in order. The window uses one lane
         for chapter finding and one for page checks, so at most two books are
         being worked on at once (light on the PC), and a book's plan shows
         before the slower page checks finish.
+Latest: progress for the screen: only the newest value waits, never a queue of them.
 Bridge: hands a result back to the screen's thread (a queued Qt signal), so
         view-models are only ever touched there.
 """
@@ -38,6 +39,33 @@ class Bridge(QObject):
             fn()
         except Exception:
             log.exception("a screen update failed")
+
+
+class Latest:
+    """Progress from a worker thread to the screen, at most one update waiting.
+
+    A worker that reports faster than the window can draw used to leave a queue of updates
+    behind it; with eight reader threads holding Python's lock each one took seconds, and the
+    window stood still until the queue was empty (measured 19 Dec 2026: 53 s). Here a new
+    value replaces the one still waiting, so the window is never more than one behind."""
+
+    def __init__(self, post: Callable[[Callable[[], None]], None], show: Callable[..., None]):
+        self._post, self._show = post, show
+        self._lock = threading.Lock()
+        self._value: tuple | None = None
+
+    def __call__(self, *value) -> None:
+        with self._lock:
+            waiting = self._value is not None
+            self._value = value
+        if not waiting:
+            self._post(self._run)
+
+    def _run(self) -> None:
+        with self._lock:
+            value, self._value = self._value, None
+        if value is not None:
+            self._show(*value)
 
 
 class Lane:

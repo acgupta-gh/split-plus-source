@@ -328,8 +328,7 @@ def test_a_chapter_file_refuses_chapter_edits(make_backend, tmp_path):  # noqa: 
     assert (s.start_page, s.end_page, s.included) == (1, 5, True) and b.undoText == ""
 
 
-GREYED = ["ribbonStartEarlier", "ribbonStartLater", "ribbonEndEarlier", "ribbonEndLater", "ribbonSplit",
-          "ribbonInclude", "chapterMenuStartEarlier", "chapterMenuStartLater", "chapterMenuEndEarlier",
+GREYED = ["ribbonSplit", "ribbonChapterTable", "chapterMenuStartEarlier", "chapterMenuStartLater", "chapterMenuEndEarlier",
           "chapterMenuEndLater", "chapterMenuSplit", "chapterMenuJoinNext", "chapterMenuLeaveOut"]
 
 

@@ -4,6 +4,35 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.14.0] - 2026-12-19
+
+The window stays quick, your work is kept after closing, and fewer things to find.
+
+- **No more freezing while a book is read.** The search for parts runs in helper
+  processes of its own, so clicks are answered at once. It is also about twice
+  as fast, and exporting is about a third faster, with the same files.
+- **Unfinished work comes back.** Open books and every change not exported yet
+  are kept a moment after each change and put back the next time Split+ starts.
+  A book whose PDF was moved or renamed gets its changes back when you add it
+  again; if its drive is not connected, they wait.
+- **Keep a chapter whole:** right-click a chapter (an appendix, say) to leave it
+  without parts.
+- **Files deleted since the last export are noticed:** the book opens with your
+  earlier choices, ready to split again, and Export can write only the missing
+  files.
+- **A safer Replace:** it lists what is overwritten, removed or missing first,
+  never takes the files of chapters you left unticked, and never removes or
+  writes over a file you have marked up without saying so.
+- **Redo** (Ctrl+Y), beside Undo at the top; Undo now goes back 200 steps.
+- **Simpler screens:** one name for Review, one question before export, a shorter
+  Output tab, the Pages tab in working order (it comes forward with All pages),
+  and the chapter menu in order.
+- **Split in two** shows the last page of the first part and the first page of
+  the second. **Straighten** turns the page the way you drag.
+- **Fixed: a scan whose page sizes are off by a hair could not be exported in
+  parts** ("CropBox not in MediaBox"): one such page stopped the whole export.
+- Checks: full (tools.checks)
+
 ## [2.13.0] - 2026-12-18
 
 Naming parts is quicker and safer (his report: "naming parts is not user friendly").

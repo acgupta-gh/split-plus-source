@@ -14,12 +14,12 @@ TERMS: dict[str, str] = {
     "rescan": "Bad pages: pages that look badly scanned (missing, blurred, cut off), "
               "worth scanning again.",
     "front": "Front matter: the pages before the first chapter (cover, contents). They are not "
-             "written unless you tick Front matter too on the Output tab.",
+             "written unless you tick Front matter too under Output > More.",
     "join": "Join PDFs: several PDF files (a book scanned in parts, or any PDFs) made into one. "
             "Join sets in a folder does every _P1, _P2 set there in one run.",
-    "chapterFile": "Chapter file: a chapter PDF Split+ made before, opened again to cut it into "
+    "chapterFile": "Cut a chapter file: a chapter PDF Split+ made before, opened again to cut it into "
                    "parts (theory, MCQs, exercises…).",
-    "reanalyse": "Re-analyse: find this book's chapters again from the start. "
+    "reanalyse": "Find chapters again: look for this book's chapters again from the start. "
                  "Your changes to its plan are dropped.",
 }
 

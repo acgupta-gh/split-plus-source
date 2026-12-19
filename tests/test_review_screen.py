@@ -55,7 +55,7 @@ def test_it_goes_through_every_chapter_and_ends(make_backend, tmp_path):  # noqa
     ed.stepChapter(1)
     assert ed.chapterIndex == 2                        # there is no next one
     ed.enter()
-    assert not ed.isOpen and said[-1] == "That was the last chapter. Nothing is left to answer: you can export."
+    assert not ed.isOpen and said[-1] == "That was the last chapter. No questions are left: you can export."
 
 
 def test_it_opens_on_the_chapter_picked(make_backend, tmp_path):  # noqa: F811

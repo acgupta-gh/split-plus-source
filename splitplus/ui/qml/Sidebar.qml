@@ -125,7 +125,7 @@ Rectangle {
             tip: "What Split+ found in this book: questions, auto fixes, bad pages to scan again"
             sub: {
                 const bits = []
-                if (app.needsCount > 0) bits.push(app.needsCount + " to answer")
+                if (app.needsCount > 0) bits.push(app.needsCount + (app.needsCount === 1 ? " question" : " questions"))
                 if (app.fixedCount > 0) bits.push(app.fixedCount + " fixed")
                 if (app.rescanCount > 0) bits.push(app.rescanCount + " bad")
                 return app.hasPlan ? bits.join(" · ") : ""

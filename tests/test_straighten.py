@@ -371,9 +371,19 @@ def test_the_dialog_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         # (3) Straighten: one Ctrl+Z step
         b.straightenOpen(3)
         QTest.qWait(300)
-        found["straightenPlus"].clicked.emit()
-        found["straightenPlus"].clicked.emit()
-        assert abs(dlg.property("angle") - 0.2) < 1e-6
+        found["straightenLeft"].clicked.emit()
+        found["straightenLeft"].clicked.emit()
+        assert abs(dlg.property("angle") - 0.2) < 1e-6          # anticlockwise = to the left
+        assert found["straightenBox"].property("text") == "-0.2" and found["straightenSlider"].property("value") < 0
+        for _ in range(5):
+            found["straightenRight"].clicked.emit()
+        assert abs(dlg.property("angle") + 0.3) < 1e-6          # ... and right turns it right
+        assert found["straightenBox"].property("text") == "0.3" and found["straightenSlider"].property("value") > 0
+        slider = found["straightenSlider"]                      # dragged to the right: the page follows
+        slider.forceActiveFocus()
+        for _ in range(3):
+            QTest.keyClick(win, Qt.Key.Key_Right)
+        assert dlg.property("angle") < -0.3
         dlg.setProperty("angle", -5.5)
         found["straightenApply"].clicked.emit()
         QTest.qWait(400)

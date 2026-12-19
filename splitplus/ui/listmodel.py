@@ -30,10 +30,11 @@ class DictListModel(QAbstractListModel):
 
     def set_rows(self, rows: list[dict[str, Any]]) -> None:
         if len(rows) == len(self._rows):  # same shape: refresh in place, keep scroll position
-            if rows != self._rows:
-                self._rows = rows
-                if rows:
-                    self.dataChanged.emit(self.index(0), self.index(len(rows) - 1))
+            old, self._rows = self._rows, rows
+            for i, (a, b) in enumerate(zip(old, rows)):     # only what changed is drawn again
+                roles = [r for r, k in self._roles.items() if a.get(k.decode()) != b.get(k.decode())]
+                if roles:
+                    self.dataChanged.emit(self.index(i), self.index(i), roles)
             return
         self.beginResetModel()
         self._rows = rows

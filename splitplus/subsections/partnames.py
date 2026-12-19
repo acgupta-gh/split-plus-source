@@ -169,7 +169,7 @@ def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
     later, and kept in the export record so the book reopens the same."""
     seen: dict[str, Counter] = {}
     for s in chapters_of(sections):
-        if s.hand_only:
+        if s.hand_only or s.whole:
             continue
         for x in guesses(s):
             k = key_of(x)
@@ -231,6 +231,7 @@ def snapshot(sections: Iterable[Section]) -> dict:
     """What carry_over needs, taken BEFORE chapters are joined, split or re-made."""
     chs = chapters_of(sections)
     return {"spans": [((s.start_page, s.start_y), _end(s), bool(s.hand_only)) for s in chs],
+            "whole": [((s.start_page, s.start_y), _end(s), s.keep_whole) for s in chs],
             "places": [(int(p), float(y)) for s in chs for p, y in (s.dropped_parts or [])]}
 
 
@@ -245,6 +246,11 @@ def carry_over(snap: dict, targets: Iterable[Section], flags: bool = True) -> No
         t.dropped_parts = [[p, round(y, 4)] for p, y in snap["places"] if a <= (p, y) <= b]
         if not flags:
             continue
+        # "Keep whole" goes with the chapter most of these pages came from
+        came = max(((min(b, e0)[0] - max(a, s0)[0], w) for s0, e0, w in snap.get("whole", ()) if s0 < b and a < e0),
+                   key=lambda x: x[0], default=None)
+        if came is not None:
+            t.keep_whole = came[1]
         over = [h for s0, e0, h in spans if s0 < b and a < e0]
         if not over:
             continue

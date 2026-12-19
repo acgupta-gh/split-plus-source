@@ -1,8 +1,8 @@
 """find_subsections: the parts inside each chapter, and part-page starts.
 
-Runs on a worker thread after the chapter plan is shown. Pages are read by a
-pool of threads (each with its own copy of the PDF); Windows OCR waits release
-Python's lock, so they run side by side. Cancelling is a normal outcome: the
+Runs after the chapter plan is shown. Pages are read by a pool of threads (each
+with its own copy of the PDF) or, for a big book, by a few processes (apart.py):
+the PDF library holds Python's lock while it reads, so threads take turns. Cancelling is a normal outcome: the
 plan comes back unchanged with a note.
 """
 from __future__ import annotations
@@ -12,8 +12,10 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Callable
 
@@ -21,12 +23,14 @@ import pymupdf
 
 from ..log import get_logger
 from ..models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
+from ..workerguard import exit_with_parent
 from . import headings as hd
 from .pagelines import HEADER_ZONE, Line, PageLines, read_page
 
 log = get_logger("splitplus.subsections")
 
 THREADS = 8
+CHUNK = 12            # pages a helper process takes at a time
 CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
 
 
@@ -68,8 +72,49 @@ def _adjacent(prev: Section, s: Section) -> bool:
     return prev.end_page == s.start_page - 1 and prev.end_y >= 1.0 and s.start_y <= 0.0
 
 
+def _read_chunk(path: str, todo: list[tuple[int, int]]) -> list[tuple[int, PageLines | None]]:
+    """In a helper process: these (page, turn)s read, two at a time (Windows OCR does wait). None = not read."""
+    local = threading.local()
+    docs: list[pymupdf.Document] = []
+
+    def one(at: tuple[int, int]) -> tuple[int, PageLines | None]:
+        p, turn = at
+        try:
+            d = getattr(local, "doc", None)
+            if d is None:
+                d = local.doc = pymupdf.open(path)
+                docs.append(d)
+            return p, read_page(d[p - 1], p, turn)
+        except Exception:
+            log.warning("page not read", exc_info=True, extra={"page": p})
+            return p, None
+    try:
+        with ThreadPoolExecutor(2) as ex:
+            return list(ex.map(one, todo))
+    finally:
+        for d in docs:
+            d.close()
+
+
+def _read_in_helpers(path: str, todo: list[tuple[int, int]], helpers: int) -> dict[int, PageLines | None]:
+    """The pages read by `helpers` processes. Fewer than asked for = a helper died (a page that
+    crashes the PDF library): the caller reads the rest itself."""
+    got: dict[int, PageLines | None] = {}
+    ex = ProcessPoolExecutor(max_workers=helpers, mp_context=get_context("spawn"), initializer=exit_with_parent)
+    try:
+        for fut in [ex.submit(_read_chunk, path, todo[i:i + CHUNK]) for i in range(0, len(todo), CHUNK)]:
+            got.update(fut.result())
+    except BrokenProcessPool:
+        log.warning("a part-search helper stopped; its pages are read again", extra={"read": len(got), "of": len(todo)})
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
+    return got
+
+
 def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
-                     threads: int = THREADS) -> SubsectionScan:
+                     threads: int = THREADS, helpers: int = 0) -> SubsectionScan:
+    """helpers > 1: the pages are read by that many processes first (no progress or cancel
+    meanwhile: apart.py runs this in a process of its own and stops that one)."""
     t0 = time.perf_counter()
     out = copy.deepcopy(plan)
     rot: dict[int, int] = {}
@@ -96,6 +141,20 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
 
     pages: dict[int, PageLines] = {}
     stop = False
+
+    def take(p: int, pl: PageLines | None) -> None:
+        if pl is None:
+            scan.failed_pages += 1
+            return
+        pages[p] = pl
+        if pl.method == "ocr":
+            scan.pages_ocr += 1
+            scan.ocr_seconds += pl.ocr_seconds
+    if helpers > 1:
+        got = _read_in_helpers(path, [(p, rot.get(p, 0)) for p in todo], helpers)
+        for p, pl in got.items():
+            take(p, pl)
+        todo = [p for p in todo if p not in got]
     ex = ThreadPoolExecutor(max_workers=max(1, min(threads, os.cpu_count() or 4)),
                             thread_name_prefix="subsections")
     try:
@@ -113,12 +172,8 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
                     pl = fut.result()
                 except Exception:
                     log.warning("page not read", exc_info=True, extra={"page": p})
-                    scan.failed_pages += 1
-                    continue
-                pages[p] = pl
-                if pl.method == "ocr":
-                    scan.pages_ocr += 1
-                    scan.ocr_seconds += pl.ocr_seconds
+                    pl = None
+                take(p, pl)
             if progress and finished:
                 progress(min(0.99, done / max(1, len(todo))), f"Looking for parts of chapters: page {done} of {len(todo)}")
     finally:

@@ -23,8 +23,22 @@ POLL_SECONDS = 0.5
 _started = False
 
 
+def step_back() -> None:
+    """In a worker process: run below the window's priority, so a click is answered first even
+    when every core is busy reading pages (19 Dec 2026: a page picture that takes 0.02 s waited
+    3 s). Nothing is lost on a quiet PC. Best effort: never stops a worker."""
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)      # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def exit_with_parent(poll: float = POLL_SECONDS) -> None:
-    """In a worker process: end this process soon after its parent dies.
+    """In a worker process: end this process soon after its parent dies, and step_back().
 
     Safe to call more than once and in the app's own process (no parent
     process there, so it does nothing)."""
@@ -35,6 +49,7 @@ def exit_with_parent(poll: float = POLL_SECONDS) -> None:
     if parent is None:
         return
     _started = True
+    step_back()
 
     def watch() -> None:
         try:
@@ -60,3 +75,12 @@ def stop_workers(executor) -> None:
         fn()
     except Exception:  # noqa: BLE001 - best effort: shutdown() still follows
         pass
+
+
+def helper_of_a_helper() -> tuple[int, int]:
+    """(this worker's process id, the id of a worker it started itself), as the part search does
+    (subsections\\apart.py). The packaged app's self-test calls it in a worker."""
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"), initializer=exit_with_parent) as ex:
+        return os.getpid(), ex.submit(os.getpid).result(timeout=60)

@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -71,12 +72,14 @@ class ExportedFile:
     replaced_pages: list[list] = field(default_factory=list)   # [book page, "file, page"]: from his rescan
     inserted_pages: list[list] = field(default_factory=list)   # [after book page, "file, page"]
     straightened_pages: list[list] = field(default_factory=list)  # [book page, degrees]: his hand tilt
+    recipe: str = ""              # what it was made from (_recipe): "Only the missing files" checks it
 
     def to_dict(self) -> dict[str, Any]:
         # only when there are any: a book with none of his page fixes keeps the manifest it had
         extra = {k: v for k, v in (("moved_pages", self.moved_pages), ("replaced_pages", self.replaced_pages),
                                    ("inserted_pages", self.inserted_pages),
-                                   ("straightened_pages", self.straightened_pages)) if v}
+                                   ("straightened_pages", self.straightened_pages),
+                                   ("recipe", self.recipe)) if v}
         return {
             "name": self.name, "kind": self.kind, "title": self.title, "part": self.part,
             "book_part": self.book_part, "number": self.number, "number_text": self.number_text,
@@ -87,6 +90,23 @@ class ExportedFile:
             "bookmarks": self.bookmarks, "searchable_pages": self.searchable_pages,
             **extra,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], book_dir: Path) -> "ExportedFile":
+        """A file an earlier export listed in its record (to_dict)."""
+        def listed(key: str) -> list:
+            return list(d.get(key) or [])
+        return cls(path=book_dir / d["name"], name=d["name"], kind=str(d["kind"]), title=str(d.get("title") or ""),
+                   part=d.get("part"), source_ranges=[[int(a), int(b)] for a, b in listed("source_pages")],
+                   page_count=int(d.get("page_count") or 0), size_bytes=int(d.get("size_bytes") or 0),
+                   sha256=str(d.get("sha256") or ""), rotated_pages=listed("rotated_pages"),
+                   cleaned_pages=listed("cleaned_pages"), dropped_pages=listed("dropped_pages"),
+                   cut_pages=listed("cut_pages"), bookmarks=listed("bookmarks"),
+                   searchable_pages=listed("searchable_pages"), book_part=str(d.get("book_part") or ""),
+                   number=d.get("number"), number_text=str(d.get("number_text") or ""),
+                   moved_pages=listed("moved_pages"), replaced_pages=listed("replaced_pages"),
+                   inserted_pages=listed("inserted_pages"), straightened_pages=listed("straightened_pages"),
+                   recipe=str(d.get("recipe") or ""))
 
 
 @dataclass
@@ -100,6 +120,7 @@ class ExportResult:
     seconds: float = 0.0
     index_paths: list[Path] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)   # old files a Replace took away
+    kept: int = 0                                       # the last export's files still there beside the new ones
 
     @property
     def ok(self) -> bool:
@@ -141,6 +162,7 @@ class _Job:
     number: int | None = None     # recorded in the manifest (chapter folders read it)
     number_text: str = ""
     edits: PageEdits | None = None   # his moved pages (2.10): whole pages of one part, put in his order
+    recipe: str = ""                 # what it is made from (_set_recipes)
     rows: list | None = None         # a part file's pages when his move crosses a part line (2.10 review #5)
 
     @property
@@ -213,6 +235,24 @@ def _fix_map(plan: BookPlan) -> dict[int, pages.PageFixes]:
     return out
 
 
+def _set_recipes(plan: BookPlan, jobs: list[_Job]) -> None:
+    """Give each file a short mark of everything its pages are made from: which pages, where they
+    are cut, and the fixes, moves and rescans on them. A file in the folder with another mark was
+    made before his latest changes (review, 19 Dec 2026: "Only the missing files" wrote chapter 2
+    from its new page and left chapter 1 ending at its old one, so two pages were in no file)."""
+    fixes, ed = _fix_map(plan), plan.page_edits
+    for j in jobs:
+        segs = [[g.p0, round(g.y0, 3), g.p1, round(g.y1, 3)] for g in j.segments]
+        mine = {p for g in j.segments for p in range(g.p0, g.p1 + 1)}
+        fx = [[p, f.rotate, bool(f.drop), bool(f.clean), round(f.tilt or 0.0, 2)]
+              for p, f in sorted(fixes.items()) if p in mine]
+        moved = [list(o) for o in ed.orders if mine & set(o)]
+        other = [[k, p, [s.to_dict() for s in ss]] for k, d in
+                 (("r", {p: [s] for p, s in ed.replaced.items()}), ("i", ed.inserted), ("b", ed.before))
+                 for p, ss in sorted(d.items()) if p in mine and ss]
+        j.recipe = hashlib.sha256(json.dumps([segs, fx, moved, other]).encode("utf-8")).hexdigest()[:16]
+
+
 def _part(s: Section) -> str:
     """The book Part a section belongs to; read this way so the export works
     with plans made before Section had a 'part' field."""
@@ -263,7 +303,7 @@ def _whole_file_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path
     parts = chapter_parts(s, only_hand=True)
     if len(parts) < 2:
         raise _Refused("There is nothing to write yet: draw a line where each part begins "
-                       "(Split into parts…, Ctrl+P). Nothing was written.")
+                       "(Review, F9). Nothing was written.")
     raw = naming.parse_number(s.number)
     pattern = whole_file_part_pattern(o.part_pattern, raw is not None)
     crop = MidPage(o.mid_page) == MidPage.CROP
@@ -359,7 +399,7 @@ def _part_label(s: Section) -> str:
 
 def _seg(s: Section, crop: bool, label: str) -> _Seg:
     y0, y1 = (s.start_y, s.end_y) if crop else (0.0, 1.0)
-    subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
+    subs = [] if s.whole else sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
     return _Seg(s, s.start_page, y0, s.end_page, y1, label, subs)
 
 
@@ -385,6 +425,8 @@ def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, 
         return (page + 1, 0.0) if y >= 1.0 - 1e-6 else (page, max(0.0, y))
 
     start, end = at(s.start_page, s.start_y), (s.end_page, s.end_y)
+    if s.whole:                # "Keep whole, no parts": nothing cuts it, his own lines included
+        return [(start[0], start[1], end[0], end[1], None)]
     if only_hand is None:
         only_hand = bool(getattr(s, "hand_only", False))
     subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
@@ -628,7 +670,15 @@ class _Run:
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
         self.removed: list[Path] = []      # old files a Replace took away (not written again)
+        self.kept: list[ExportedFile] = []  # the last export's files that stay in the folder, still listed
         self.sources: dict[str, Any] = {}  # his rescan files (2.10), opened once, read only
+
+    def listed(self) -> list[ExportedFile]:
+        """What the record and the index say: this run's files, and the ones left from before."""
+        if not self.kept:
+            return self.files
+        return sorted([*self.files, *self.kept],       # in the book's order, a chapter before its parts
+                      key=lambda x: (x.source_ranges[0][0] if x.source_ranges else 0, x.kind == "subsection", x.name))
 
     def protect(self) -> tuple[Path, ...]:
         return (self.source, *self.written)
@@ -819,6 +869,7 @@ class _Run:
                 replaced_pages=[[it.page, it.source_name] for it in group if it.doc is not None and not it.inserted],
                 inserted_pages=[[it.page, it.source_name] for it in group if it.inserted],
                 straightened_pages=[[it.page, round(it.tilt, 2)] for it in group if it.tilt],
+                recipe=job.recipe,
             )
             self.files.append(f)
             log.info("file written", extra={"file": f.name, "pages": f.page_count,
@@ -847,7 +898,7 @@ def _write_manifest(run: _Run, status: ExportStatus, fp: str, o: ExportOptions) 
         "book": run.book,
         "source": {"name": run.source.name, "fingerprint": fp, "pages": run.plan.page_count},
         "options": o.to_dict(),
-        "files": [f.to_dict() for f in run.files],
+        "files": [f.to_dict() for f in run.listed()],
         "index_files": [p.relative_to(run.book_dir).as_posix() for p in run.index_paths],
         "warnings": run.warnings,
     }
@@ -856,7 +907,7 @@ def _write_manifest(run: _Run, status: ExportStatus, fp: str, o: ExportOptions) 
 
 
 def _write_index(run: _Run, book: str, o: ExportOptions) -> None:
-    pdf, csv = index.build(book, run.source.name, run.plan.page_count, run.files)
+    pdf, csv = index.build(book, run.source.name, run.plan.page_count, run.listed())
     stem = naming.safe_name(f"{book} - {INDEX_SUFFIX}")
     for data, ext in ((pdf, ".pdf"), (csv, ".csv")):
         run.current = stem + ext
@@ -998,7 +1049,7 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
                 name = s.title or (f"Chapter {s.number}" if s.number else "a chapter")
                 raise _Refused(f"The part line on page {p0} of “{name}” cuts through printed text on the "
                                "page as it will be exported (was the page turned after the line was drawn?). "
-                               "Move it to a white gap in Split into parts… (Ctrl+P). Nothing was written.")
+                               "Move it to a white gap in Review (F9). Nothing was written.")
 
 
 def _old_manifest(book_dir: Path) -> dict:
@@ -1069,46 +1120,168 @@ _OWN_KINDS = {"chapter", "sample_paper", "marking_scheme", "paper_with_scheme", 
               "subsection"}
 
 
+def _of_unticked(plan: BookPlan, f: dict) -> bool:
+    """Does this old file hold a chapter he left out of this export? Yes when it has a page that
+    only chapters left out hold, or when more of it lies in them than in the ticked ones: a part
+    wholly on the page two chapters share belongs to one of them (review, 19 Dec 2026)."""
+    cut = {}
+    for c in f.get("cut_pages") or []:
+        try:
+            cut[int(c[0])] = (float(c[1]), float(c[2]))
+        except (IndexError, TypeError, ValueError):
+            pass
+    out = ticked = 0.0
+    for p in {p for r in _page_ranges(f) for p in r}:
+        a, b = cut.get(p, (0.0, 1.0))
+        here = [0.0, 0.0]
+        for s in plan.sections:
+            if s.start_page <= p <= s.end_page:
+                y0 = s.start_y if p == s.start_page else 0.0
+                y1 = s.end_y if p == s.end_page else 1.0
+                here[bool(s.included)] += max(0.0, min(b, y1) - max(a, y0))
+        if here[0] > 1e-3 and not any(s.included and s.start_page <= p <= s.end_page for s in plan.sections):
+            return True
+        out, ticked = out + here[0], ticked + here[1]
+    return out > 1e-3 and out >= ticked
+
+
+def _recorded_path(base: Path, f: dict) -> Path | None:
+    """Where a file the old record lists is: inside the book folder, or None (never outside it)."""
+    name = f.get("name")
+    if f.get("kind") not in _OWN_KINDS or not isinstance(name, str) or not name.strip():
+        return None
+    rel = Path(name)
+    if rel.is_absolute() or rel.drive or ".." in rel.parts:
+        return None
+    path = (base / rel).resolve()
+    return path if base in path.parents else None
+
+
+def _as_it_wrote(path: Path, f: dict, check_hash: bool = True) -> bool:
+    """Still there, and still the file that export wrote (he has not changed it since)?"""
+    return path.is_file() and path.stat().st_size == f.get("size_bytes") \
+        and (not check_hash or _sha256(path) == f.get("sha256"))
+
+
+def missing_jobs(jobs: list[_Job], book_dir: Path, plan: BookPlan, o: ExportOptions,
+                 check_hash: bool = True) -> tuple[list[_Job], str]:
+    """(the files of this export that are not in the folder, why they cannot be written alone or "").
+
+    Missing: he deleted them, or they were never written. A chapter the size limit cut into
+    "- Part 1", "- Part 2" is there when all of its recorded files are. They can be written alone
+    only when every file that stays was made from the plan as it is now, no file of an earlier plan
+    would stay beside them (a chapter renamed since would be there twice), and no piece that would
+    be written over was changed by him since (review, 19 Dec 2026)."""
+    base, old = book_dir.resolve(), _old_record(book_dir)
+    pieces: dict[str, list[tuple[Path, dict]]] = {}
+    recorded: dict[str, dict] = {}
+    for f in old:
+        path = _recorded_path(base, f)
+        if path is None:
+            continue
+        recorded[os.path.normcase(str(path))] = f
+        if f.get("part"):
+            stem = re.sub(r" - Part \d+$", "", str(path.with_suffix("")))
+            pieces.setdefault(os.path.normcase(stem), []).append((path, f))
+    out, why = [], ""
+    for j in jobs:
+        at = (Path(j.folder) / f"{j.stem}.pdf").resolve()
+        cut = pieces.get(os.path.normcase(str(at.with_suffix(""))), [])
+        if at.is_file():
+            made_from = [recorded.get(os.path.normcase(str(at)), {}).get("recipe")]
+        elif cut and all(p.is_file() for p, _ in cut):
+            made_from = [f.get("recipe") for _, f in cut]
+        else:
+            out.append(j)
+            if any(p.is_file() and not _as_it_wrote(p, f, check_hash) for p, f in cut):
+                why = why or f"you changed a piece of '{j.stem}' that would be written over"
+            continue
+        if any(r != j.recipe for r in made_from):
+            why = why or f"'{at.name}' there was made before your latest changes, or by an older Split+"
+    if out and not why:
+        mine = {os.path.normcase(str((Path(j.folder) / f"{j.stem}.pdf").resolve())) for j in jobs}
+        mine |= {os.path.normcase(str(p)) for m in list(mine) for p, _ in pieces.get(m[:-len(".pdf")], [])}
+        parts = o.subsection_files or any(j.kind == "subsection" for j in jobs)
+        for changed in (False, True):
+            for p in old_files_to_remove(book_dir, old, mine, parts, o.whole_file, False, plan, changed):
+                why = why or f"'{p.name}' there is not a file of this book as it is now"
+    return out, why
+
+
 def old_files_to_remove(book_dir: Path, old: list[dict], keep: set[str], parts: bool, whole: bool,
-                        check_hash: bool = True) -> list[Path]:
+                        check_hash: bool = True, plan: BookPlan | None = None, changed: bool = False) -> list[Path]:
     """The files the PREVIOUS export listed that a Replace export takes away because it does not
     write them again (a chapter renamed, joined or split; a part line moved or removed; a size
     limit changed), so the folder holds this export only (audit 2.9 F2). Only a file that:
     the old record lists, of a kind an export writes, inside the book folder, not in keep
     (normcased paths: what this export writes, the source), still the size (and, with
     check_hash, the sha256) that export wrote: never the source, never anything else, never a
-    file he changed since. Part files only when this export writes parts itself: "Export
-    chapters" keeps the parts an earlier export made (audit 2.9 F1)."""
+    file he changed since. Part files only when parts were asked for: "Export chapters" keeps
+    the parts an earlier export made (audit 2.9 F1). The files of chapters he left unticked
+    stay (`plan`; 19 Dec 2026, his pick): exporting one chapter again must not take the others
+    away. `changed`: the ones he changed since instead, which stay but are out of date."""
     out: list[Path] = []
     base = book_dir.resolve()
     for f in old:
-        name, kind = f.get("name"), f.get("kind")
-        if kind not in _OWN_KINDS or not isinstance(name, str) or not name.strip():
+        path = _recorded_path(base, f)
+        if path is None:
             continue
-        if kind == "subsection" and not parts:
+        if f["kind"] == "subsection" and (not parts or (len(Path(f["name"]).parts) < 2 and not whole)):
             continue
-        rel = Path(name)
-        if rel.is_absolute() or rel.drive or ".." in rel.parts or \
-                (kind == "subsection" and len(rel.parts) < 2 and not whole):
+        if plan is not None and _of_unticked(plan, f):
             continue
-        path = (base / rel).resolve()
-        if base not in path.parents or os.path.normcase(str(path)) in keep or not path.is_file():
-            continue
-        if path.stat().st_size != f.get("size_bytes") or (check_hash and _sha256(path) != f.get("sha256")):
+        if os.path.normcase(str(path)) in keep or not path.is_file() or _as_it_wrote(path, f, check_hash) == changed:
             continue        # changed since that export (his own notes on it?): not Split+'s any more
         out.append(path)
     return out
 
 
-def _prune_old_files(run: _Run, old: list[dict], whole: bool, parts: bool) -> list[Path]:
+def _page_ranges(f: dict) -> list[range]:
+    try:
+        return [range(int(a), int(b) + 1) for a, b in f.get("source_pages") or []]
+    except (TypeError, ValueError):
+        return []
+
+
+def _still_there(run: _Run, old: list[dict], gone: list[Path]) -> list[ExportedFile]:
+    """The old export's files that stay beside the new ones: not written again, not going, not
+    out of date. They stay in the record, so the folder is still known for what it holds; one he
+    changed himself too, with the old size and hash, so no later Replace takes it for Split+'s own
+    (review, 19 Dec 2026: a chapter he had marked up dropped out of the index)."""
+    base = run.book_dir.resolve()
+    skip = {os.path.normcase(str(p.resolve())) for p in (*run.written, *gone)}
+    out: list[ExportedFile] = []
+    for f in old:
+        path = _recorded_path(base, f)
+        if path is None or os.path.normcase(str(path)) in skip:
+            continue
+        try:
+            if path.is_file():
+                out.append(ExportedFile.from_dict(f, base))
+        except (OSError, KeyError, TypeError, ValueError):
+            log.warning("old file not listed again", extra={"file": path.name})
+    return out
+
+
+def _going(run: _Run, old: list[dict], whole: bool, parts: bool, changed: bool = False) -> list[Path]:
+    """The old export's files this Replace will take away (changed: those it would, had he not
+    changed them since); none when that cannot be told."""
+    try:
+        keep = {os.path.normcase(str(p.resolve())) for p in (*run.written, run.source)}
+        return old_files_to_remove(run.book_dir, old, keep, parts, whole, plan=run.plan, changed=changed)
+    except Exception:  # noqa: BLE001  the files themselves are written
+        log.exception("old files not checked")
+        return []
+
+
+def _prune_old_files(run: _Run, gone: list[Path]) -> list[Path]:
     """Replace: after the new files and record are in place, the old export's files this one did
-    not write again go (old_files_to_remove). A folder left empty goes too. Never fails the
-    export: a file that cannot be removed is left where it is."""
+    not write again go (_going). A folder left empty goes too. Never fails the export: a file
+    that cannot be removed is left where it is."""
     removed: list[Path] = []
     try:
         base = run.book_dir.resolve()
-        keep = {os.path.normcase(str(p.resolve())) for p in (*run.written, run.source)}
-        for path in old_files_to_remove(run.book_dir, old, keep, parts, whole):
+        for path in gone:
             try:
                 os.remove(path)
             except OSError:
@@ -1148,7 +1321,8 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
     def finish(status: ExportStatus, message: str, manifest: Path | None = None) -> ExportResult:
         return ExportResult(status, message, run.book_dir if run else None, run.files if run else [],
                             manifest, run.warnings if run else [], round(time.perf_counter() - t0, 3),
-                            list(run.index_paths) if run else [], list(run.removed) if run else [])
+                            list(run.index_paths) if run else [], list(run.removed) if run else [],
+                            len(run.kept) if run else 0)
 
     try:
         # ---- every check happens before anything is written
@@ -1185,17 +1359,32 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             jobs = _plan_jobs(plan, o, book, book_dir)
             if not jobs:
                 raise _Refused("Nothing to export: no sections are ticked for export.")
+            _set_recipes(plan, jobs)
             sources = _check_page_edits(plan, jobs, o)
             if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)
             if o.overwrite and other_book_in(book_dir, fp):
                 raise _Refused(f"{book_dir} holds the files of another PDF. Nothing was written: "
                                "export with Keep both, or choose another folder.")
+            if o.only_missing:
+                if not o.overwrite:          # the record and index of the folder must be written again
+                    raise _Refused("Only the missing files can be written into the folder of the last export only.")
+                jobs, why = missing_jobs(jobs, book_dir, plan, o)
+                if not jobs:
+                    raise _Refused("No file is missing: every file of this export is in its folder.")
+                if why:
+                    raise _Refused(f"The missing files cannot be written alone: {why}. Nothing was written: "
+                                   "use Replace or Keep both.")
             old_files = _old_record(book_dir) if o.overwrite else []
             if o.overwrite:
                 # a file it would write over that another program holds open: refused before
                 # anything is written, never a folder half new and half old (audit 2.9 F9)
                 targets = [Path(j.folder) / f"{j.stem}.pdf" for j in jobs]
+                stems = {os.path.normcase(str((Path(j.folder) / j.stem).resolve())) for j in jobs}
+                for f in old_files:             # ... and the pieces a size limit cut it into
+                    at = _recorded_path(book_dir.resolve(), f) if f.get("part") else None
+                    if at and os.path.normcase(re.sub(r" - Part \d+$", "", str(at.with_suffix("")))) in stems:
+                        targets.append(at)
                 if o.index_file and not o.whole_file:
                     stem = naming.safe_name(f"{book} - {INDEX_SUFFIX}")
                     targets += [book_dir / (stem + ".pdf"), book_dir / (stem + ".csv")]
@@ -1238,17 +1427,26 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
+            gone: list[Path] = []
+            if old_files:
+                stale: list[Path] = []
+                if not o.only_missing:
+                    parts = o.subsection_files or any(j.kind == "subsection" for j in jobs)
+                    gone = _going(run, old_files, o.whole_file, parts)
+                    stale = _going(run, old_files, o.whole_file, parts, changed=True)
+                run.kept = _still_there(run, old_files, gone + stale)
             if o.index_file and run.files and not o.whole_file:
                 _write_index(run, book, o)
             run.current = MANIFEST_NAME
             manifest = _write_manifest(run, ExportStatus.DONE, fp, o)
-            if old_files:
-                _prune_old_files(run, old_files, o.whole_file, any(j.kind == "subsection" for j in jobs))
+            if gone:
+                _prune_old_files(run, gone)
         except _Cancelled:
             run.cleanup()
             manifest = None
             if run.files:
                 try:
+                    run.kept = _still_there(run, old_files, [])     # nothing was taken away
                     manifest = _write_manifest(run, ExportStatus.CANCELLED, fp, o)
                 except Exception:
                     log.exception("manifest not written after cancel")

@@ -305,7 +305,7 @@ def test_the_facts_of_the_old_line_are_still_there(window):
     e.quality_running = False
     b.stateChanged.emit()
     QTest.qWait(50)
-    assert _bar(win, "stepNothing").property("text") == "nothing to answer" and _bar(win, "step1Mark").property("done")
+    assert _bar(win, "stepNothing").property("text") == "no questions" and _bar(win, "step1Mark").property("done")
 
 
 def test_the_blue_button_follows_parts_as_files(window):
@@ -318,11 +318,13 @@ def test_the_blue_button_follows_parts_as_files(window):
     _click(win, parts, LEFT)
     assert parts.property("on") and not chapters.property("on") and tick.property("checked")
     assert Settings.load(b._settings_path).subsection_files is True
-    assert "1 part inside a chapter still needs you" in asked[0] and not b.exporting
+    assert "1 chapter and 1 part are still in Questions" in asked[0] and not b.exporting
     assert _bar(win, "stepQuestions").property("text") == "Questions: 2"     # the bar says step 1 grew
     win.findChild(QObject, "confirmExportDialog").setProperty("visible", False)
     QTest.qWait(300)
     _tab(win, 3)
+    _click(win, win.findChild(QObject, "ribbonMore"), LEFT)
+    QTest.qWait(200)
     _click(win, tick, LEFT)                                 # the other place
     assert chapters.property("on") and not parts.property("on")
     assert Settings.load(b._settings_path).subsection_files is False
@@ -456,6 +458,20 @@ def test_the_output_tab_fits_his_window_and_the_smallest(window):
         note = _bar(win, "stepExport")
         assert note.mapToScene(QPointF(note.property("width"), 0)).x() <= bar.mapToScene(
             QPointF(bar.property("width"), 0)).x(), size
+
+
+def test_the_front_of_the_output_tab_is_where_names_quality_and_size(window):
+    """19 Dec 2026, his pick: what is seldom changed is under More, nothing is gone."""
+    win, b, e = window
+    front = {n for _, n in _tips(win.findChild(QObject, "pane_output"), [])}
+    assert front == {"ribbonOutputFolder", "ribbonBesideBook", "ribbonOpenOutput2", "naming", "layout",
+                     "preset", "compression", "sizeCap", "ribbonMore"}
+    _tab(win, 3)
+    win.resize(1100, 640)
+    _click(win, win.findChild(QObject, "ribbonMore"), LEFT)
+    QTest.qWait(200)
+    more = win.findChild(QObject, "morePanel")
+    assert more.property("x") >= 0 and more.property("x") + more.property("width") <= 1100
 
 
 def test_more_opens_closes_and_saves(window):

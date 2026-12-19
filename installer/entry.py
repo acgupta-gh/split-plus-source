@@ -166,14 +166,17 @@ def selftest(out_path: str | None) -> int:
     else:
         r.fail("winrt-ocr", "skipped: no page to read")
 
-    # A spawn worker: proves freeze_support works in the packaged exe.
+    # A spawn worker that starts one of its own (the part search does): proves freeze_support
+    # works in the packaged exe, two levels down.
     try:
         from concurrent.futures import ProcessPoolExecutor
+
+        from splitplus.workerguard import helper_of_a_helper
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as ex:
-            child = ex.submit(os.getpid).result(timeout=90)
-        if child == os.getpid():
-            raise RuntimeError("worker ran in the main process")
-        r.ok("worker-process", f"spawn worker pid {child}")
+            child, below = ex.submit(helper_of_a_helper).result(timeout=120)
+        if len({os.getpid(), child, below}) != 3:
+            raise RuntimeError("a worker ran in the process that started it")
+        r.ok("worker-process", f"spawn worker pid {child}, its own worker pid {below}")
     except BaseException as e:
         r.fail("worker-process", e)
 

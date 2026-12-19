@@ -16,7 +16,7 @@ helper for this: the uninstaller would otherwise have to carry Python with it.
 |---|---|---|
 | Program folder | `%LOCALAPPDATA%\Programs\SplitPlus\` | `{app}`, removed by default |
 | The uninstaller itself | `unins000.exe` / `.dat` in the program folder | removes itself by default |
-| Data folder's caches only: `cache\`, `joined\`, `updates\` (downloaded installers), `logs\`, `update_pending.json`. **Changed 7 Dec 2026, his decision: his work files STAY** (`settings.json`, `library.json` = History, `chapter_maps.json`, `corrections\`): his own choices with no other copy; a reinstall picks them up | `%LOCALAPPDATA%\SplitPlus\` (`appinfo.data_dir()`) | `[UninstallDelete]` one line per cache folder |
+| Data folder's caches only: `cache\`, `joined\`, `updates\` (downloaded installers), `logs\`, `update_pending.json`. **Changed 7 Dec 2026, his decision: his work files STAY** (`settings.json`, `library.json` = History, `chapter_maps.json`, `corrections\`, `open\` = open books and unfinished changes, 19 Dec 2026): his own choices with no other copy; a reinstall picks them up | `%LOCALAPPDATA%\SplitPlus\` (`appinfo.data_dir()`) | `[UninstallDelete]` one line per cache folder |
 | Scratch folder | `%TEMP%\SplitPlus\` (`appinfo.work_dir()`) | `[UninstallDelete] Type: filesandordirs; Name: "{%TEMP}\SplitPlus"` |
 | Start menu and desktop shortcuts | Start menu folder and shortcut `Split+`, desktop `Split+` (his choice, 6 Dec 2026; 1.5.3 used `Split+ By AC GUPTA` — remove those too if found) | `[Icons]` entries are removed by default |
 | Windows "Installed apps" entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitPlus_is1` | removed by default |

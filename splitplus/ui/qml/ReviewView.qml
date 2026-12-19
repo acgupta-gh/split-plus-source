@@ -77,7 +77,8 @@ Rectangle {
     Keys.onPressed: function(ev) {
         if (ev.modifiers & Qt.ControlModifier) {
             switch (ev.key) {
-            case Qt.Key_Z: app.undoEdit(); break
+            case Qt.Key_Z: if (ev.modifiers & Qt.ShiftModifier) app.redoEdit(); else app.undoEdit(); break
+            case Qt.Key_Y: app.redoEdit(); break
             case Qt.Key_R: root.turn(ev.modifiers & Qt.ShiftModifier ? 270 : 90); break
             case Qt.Key_U: root.turn(180); break
             case Qt.Key_Up: ed.stepChapter(-1); break
@@ -225,8 +226,8 @@ Rectangle {
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
                 verticalAlignment: Text.AlignVCenter
-                text: root.ed.canPart ? "Nothing to answer here. To cut the chapter into parts, click where a part begins, then press 1-9 to name it."
-                                      : "Nothing to answer here. This one is saved whole: only chapters are cut into parts."
+                text: root.ed.canPart ? "No question here. To cut the chapter into parts, click where a part begins, then press 1-9 to name it."
+                                      : "No question here. This one is saved whole: only chapters are cut into parts."
                 elide: Text.ElideRight
                 font.pixelSize: 13
                 color: Theme.subtext
@@ -756,10 +757,10 @@ Rectangle {
         }
         MenuEntry {
             objectName: "partsNoParts"
-            text: "No parts in this chapter"
-            visible: root.ed.canPart && root.ed.lineCount > 0
+            text: root.ed.keptWhole ? "Allow parts in this chapter" : "Keep whole, no parts"
+            visible: root.ed.canPart && !root.ed.wholeFile
             height: visible ? implicitHeight : 0
-            onTriggered: root.ed.noParts(false)
+            onTriggered: root.ed.toggleWhole()
         }
         MenuEntry {
             objectName: "reviewMenuPartsPlan"
@@ -782,6 +783,7 @@ Rectangle {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
     // ---- right-click menus (2.5 B2) ------------------------------------------------
     AppMenu {
@@ -829,6 +831,7 @@ Rectangle {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
     AppMenu {
         id: lineMenu
@@ -852,6 +855,7 @@ Rectangle {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
     AppMenu {
         id: chapterMenu
@@ -881,20 +885,18 @@ Rectangle {
             enabled: app.undoText !== ""
             onTriggered: app.undoEdit()
         }
+        RedoEntry {}
     }
 
-    // Cancel with changes / No parts with his lines: asked first
+    // Cancel with changes: asked first
     AskDialog {
         id: askDialog
         objectName: "partsAskDialog"
         property string kind: ""
-        title: kind === "cancel" ? "Throw away your changes?" : "No parts in this chapter?"
-        acceptText: kind === "cancel" ? "Throw them away" : "No parts"
+        title: "Throw away your changes?"
+        acceptText: "Throw them away"
         rejectText: "Keep going"
-        onAccepted: {
-            if (kind === "cancel") root.ed.throwAway()
-            else root.ed.noParts(true)
-        }
+        onAccepted: root.ed.throwAway()
         onClosed: if (root.visible) root.forceActiveFocus()
     }
 

@@ -100,7 +100,7 @@ def create_app(argv: list[str] | None = None) -> QGuiApplication:
 
 
 def create_engine(app: QGuiApplication, demo: bool = False, backend: Backend | None = None,
-                  lazy: bool = False) -> tuple[QQmlApplicationEngine, Backend]:
+                  lazy: bool = False, open_books_dir: Path | None = None) -> tuple[QQmlApplicationEngine, Backend]:
     """Load Main.qml with a Backend: the given one, the demo (mock books), or the real app's.
 
     lazy=False (tests, screenshots): every place and dialog is built before this returns.
@@ -119,7 +119,7 @@ def create_engine(app: QGuiApplication, demo: bool = False, backend: Backend | N
             from splitplus.ui.mock import build_mock_books, build_mock_library
             backend = Backend(build_mock_books(), demo=True, library=build_mock_library())
         else:
-            backend = Backend()
+            backend = Backend(open_books_dir=open_books_dir)
     backend.provider = PageProvider(backend)  # the engine does not keep Python alive for it
     backend.key_tips = KeyTips(backend)       # Alt key tips for the ribbon
     backend.apply_look()
@@ -306,6 +306,7 @@ def preview_backend(**kw) -> Backend:
     (the installed app clears its folder at start-up, and must not lose it to us)."""
     import tempfile
     from splitplus.ui.models import Backend
+    kw.setdefault("open_books_dir", appinfo.data_dir() / "open-preview")      # never the installed app's own list
     kw.setdefault("joined_dir", tempfile.mkdtemp(prefix="splitplus-preview-joined-"))
     backend = Backend(check_updates=False, **kw)
     backend.preview = True
@@ -341,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         backend = preview_backend() if args.preview and not args.demo else None
-        engine, backend = create_engine(app, demo=args.demo, backend=backend, lazy=True)
+        engine, backend = create_engine(app, demo=args.demo, backend=backend, lazy=True,
+                                        open_books_dir=None if args.demo else appinfo.data_dir() / "open")
     except Exception as e:  # noqa: BLE001
         log.exception("window could not start")
         _message_box(f"Split+ could not start: {e}")
@@ -362,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         note = update.launch_report()
         if note:
             backend.message.emit(note)
+    backend.bring_back_books()          # the open books of last time, with his unfinished changes
     if pdfs:
         backend.add_paths(pdfs)
     app._keep = (engine, backend, server)  # keep alive for the whole run

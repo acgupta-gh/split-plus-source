@@ -5,7 +5,8 @@ import QtQuick.Layouts
 // "Straighten by hand…" (2.10): a page tilted too much for Split+ to straighten by itself.
 // The page large, turned live as he moves the slider (the picture comes from the same
 // straightening the export uses), a faint grid of level lines to judge it by, the angle as a
-// slider (-15..15, steps of 0.1), a number box and -0.1 / +0.1. Straighten / No tilt = ONE
+// slider (-15..15, steps of 0.1), a number box and Left / Right a little. Right of the middle turns
+// the page right, as his hand moves (19 Dec 2026; `angle` itself stays anticlockwise, as the export uses it). Straighten / No tilt = ONE
 // Undo step each (app.straightenPage); Cancel and Esc change nothing. Nothing is overwritten
 // and the book PDF is never written to, so nothing needs asking (EVERY SCREEN check 5).
 Dialog {
@@ -40,7 +41,8 @@ Dialog {
         app.straightenPage(page, a)
         close()
     }
-    onAngleChanged: if (!box.activeFocus) box.text = angle.toFixed(1)
+    readonly property real shown: angle === 0 ? 0 : -angle      // what he sees: + is to the right
+    onShownChanged: if (!box.activeFocus) box.text = shown.toFixed(1)
 
     header: ColumnLayout {
         spacing: 2
@@ -57,8 +59,8 @@ Dialog {
             Layout.leftMargin: 18
             Layout.rightMargin: 18
             Layout.fillWidth: true
-            text: "Turn it until its lines of print run along the grey lines. + turns it to the left "
-                  + "(anticlockwise), - to the right. Only the exported files change; the book PDF does not."
+            text: "Drag the slider: right turns the page right, left turns it left. Stop when its lines of "
+                  + "print run along the level lines. Only the exported files change; the book PDF does not."
                   + (root.note !== "" ? " " + root.note : "")
             wrapMode: Text.WordWrap
             font.pixelSize: 12
@@ -115,19 +117,23 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            Label { text: "Turn"; font.pixelSize: 13; color: Theme.text }
+            ActionButton {
+                objectName: "straightenLeft"
+                text: "Left a little"
+                onClicked: root.setAngle(root.angle + 0.1)
+            }
             Slider {
                 id: slider
                 objectName: "straightenSlider"
                 Layout.fillWidth: true
                 from: -15; to: 15; stepSize: 0.1
                 snapMode: Slider.SnapAlways
-                value: root.angle
-                onMoved: root.setAngle(value)
+                value: root.shown
+                onMoved: root.setAngle(-value)
             }
             ActionButton {
-                objectName: "straightenMinus"
-                text: "-0.1"
+                objectName: "straightenRight"
+                text: "Right a little"
                 onClicked: root.setAngle(root.angle - 0.1)
             }
             TextBox {
@@ -135,17 +141,12 @@ Dialog {
                 objectName: "straightenBox"
                 Layout.preferredWidth: 64
                 horizontalAlignment: Text.AlignRight
-                text: root.angle.toFixed(1)
+                text: root.shown.toFixed(1)
                 validator: DoubleValidator { bottom: -15; top: 15; decimals: 1; notation: DoubleValidator.StandardNotation }
-                onEditingFinished: root.setAngle(parseFloat(text.replace(",", ".")))
-                onActiveFocusChanged: if (!activeFocus) text = root.angle.toFixed(1)
+                onEditingFinished: root.setAngle(-parseFloat(text.replace(",", ".")))
+                onActiveFocusChanged: if (!activeFocus) text = root.shown.toFixed(1)
             }
             Label { text: "°"; font.pixelSize: 13; color: Theme.text }
-            ActionButton {
-                objectName: "straightenPlus"
-                text: "+0.1"
-                onClicked: root.setAngle(root.angle + 0.1)
-            }
         }
     }
 

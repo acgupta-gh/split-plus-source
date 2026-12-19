@@ -2,9 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// A small centred message with up to three plainly-labelled buttons.
-// An empty acceptText, rejectText or otherText hides that button; the
-// third button (otherText) closes the dialog and sends other(). `body` (optional)
+// A small centred message with up to four plainly-labelled buttons.
+// An empty acceptText, rejectText, otherText or secondText hides that button; the
+// third and fourth (otherText, secondText) close the dialog and send other() / second(). `body` (optional)
 // replaces the text with any item, for the few dialogs that need a field.
 Dialog {
     id: root
@@ -12,7 +12,9 @@ Dialog {
     property string acceptText: "OK"
     property string rejectText: "Cancel"
     property string otherText: ""
+    property string secondText: ""
     signal other()
+    signal second()
     property bool acceptEnabled: true
     default property alias body: extra.data
 
@@ -58,6 +60,12 @@ Dialog {
             anchors { fill: parent; leftMargin: 24; rightMargin: 24; bottomMargin: 18; topMargin: 4 }
             spacing: 10
             Item { Layout.fillWidth: true }
+            ActionButton {
+                objectName: "askSecond"
+                visible: root.secondText !== ""
+                text: root.secondText
+                onClicked: { root.close(); root.second() }
+            }
             ActionButton {
                 objectName: "askOther"
                 visible: root.otherText !== ""

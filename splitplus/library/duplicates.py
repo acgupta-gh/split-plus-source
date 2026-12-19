@@ -6,11 +6,12 @@ check_book(path, current_list) answers one of:
   "looks like the same book as <other file> (same pages, different file)"
   "already split on 3 Dec 2026 to <folder>"
   "looks like a book already split on 3 Dec 2026 to <folder>"
-or None. It never alarms on a guess: "looks like" needs equal page counts and
+(with how many of that split's files are not there any more; `gone` when none is) or None. It never alarms on a guess: "looks like" needs equal page counts and
 three matching inner pages (see identity.same_content).
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from enum import Enum
@@ -37,6 +38,8 @@ class DuplicateInfo:
     split_on: str = ""           # ISO date, for the SPLIT kinds
     output_folder: str = ""      # for the SPLIT kinds
     also: str = ""               # a second fact, e.g. "also split on ..." when a list match came first
+    gone: bool = False           # that split's files are all deleted: no reason to hold the book
+    date_words: str = ""         # "3 Dec 2026"
 
     @property
     def is_split_before(self) -> bool:
@@ -62,20 +65,51 @@ def looks_same(a: BookIdentity, b: BookIdentity) -> bool:
     return same_content(a.signature(), b.signature())
 
 
+def split_files(output_folder: str | Path) -> tuple[int, int] | None:
+    """(how many of the files that split's record lists are there, how many it lists). (0, 0) = its
+    folder is gone or empty. None = cannot be told: the drive is not there, or the folder holds
+    files but no record that can be read. Never guesses "deleted" from a drive that is away."""
+    folder = Path(str(output_folder))
+    try:
+        if not folder.is_dir():
+            return (0, 0) if folder.anchor and Path(folder.anchor).is_dir() else None
+        try:
+            data = json.loads((folder / "split_manifest.json").read_text(encoding="utf-8"))
+            names = [f["name"] for f in data["files"]]
+        except FileNotFoundError:
+            return None if any(folder.iterdir()) else (0, 0)
+        except (ValueError, KeyError, TypeError):
+            return None
+        return sum((folder / n).is_file() for n in names), len(names)
+    except OSError:
+        return None
+
+
 def history_match(ident: BookIdentity, library: Library) -> DuplicateInfo | None:
-    rec = library.find_fingerprint(ident.fingerprint) if ident.ok else None
-    if rec:
-        return _split_info(DupKind.SPLIT_BEFORE, "already split on", rec)
+    """The latest split of this book whose files are still there; else the latest one, `gone`."""
+    recs = library.all_fingerprint(ident.fingerprint) if ident.ok else []
+    if recs:
+        return _split_info(DupKind.SPLIT_BEFORE, "already split on", recs)
     if ident.ok and ident.page_count in library.page_counts():
-        rec = library.find_similar(ident.signature())
-        if rec:
-            return _split_info(DupKind.LOOKS_SPLIT_BEFORE, "looks like a book already split on", rec)
+        recs = library.all_similar(ident.signature())
+        if recs:
+            return _split_info(DupKind.LOOKS_SPLIT_BEFORE, "looks like a book already split on", recs)
     return None
 
 
-def _split_info(kind: DupKind, words: str, rec: SplitRecord) -> DuplicateInfo:
-    return DuplicateInfo(kind, f"{words} {rec.date_words} to {rec.output_folder}",
-                         other_path=rec.source_path, split_on=rec.date, output_folder=rec.output_folder)
+def _split_info(kind: DupKind, words: str, recs: list[SplitRecord]) -> DuplicateInfo:
+    rec, there = recs[0], split_files(recs[0].output_folder)
+    for r in recs:
+        n = split_files(r.output_folder)
+        if n is None or n[0] > 0:
+            rec, there = r, n
+            break
+    message = f"{words} {rec.date_words} to {rec.output_folder}"
+    if there is not None and 0 < there[0] < there[1]:
+        message += f" ({there[1] - there[0]} of its {there[1]} files are not there any more)"
+    return DuplicateInfo(kind, message, other_path=rec.source_path, split_on=rec.date,
+                         output_folder=rec.output_folder, gone=there is not None and there[0] == 0,
+                         date_words=rec.date_words)
 
 
 def compare(ident: BookIdentity, others: Iterable[BookIdentity]) -> DuplicateInfo | None:
@@ -122,6 +156,6 @@ def check_book(path: str | Path, current_list: Iterable[str | Path] = (),
     found = compare(ident, others)
     hist = history_match(ident, library or default_library()) if use_history else None
     if found and hist:
-        found.also = hist.message
+        found.also = hist.message if not hist.gone else ""
         return found
     return found or hist

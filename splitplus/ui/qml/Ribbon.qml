@@ -31,6 +31,7 @@ Rectangle {
     signal showShortcuts()
     signal showAbout()
     signal showView(int view)
+    signal pickRescan(bool insert)       // Main asks for the rescan's file
     signal turnPages(int degrees)        // Main turns the picked pages (All pages) or the page in view
     property int view: 0                 // the place in front (6 = All pages)
     readonly property bool turnsPicked: view === 6 && app.pickedCount > 0
@@ -42,6 +43,13 @@ Rectangle {
     function selectTab(i) {
         current = i
         if (collapsed) drop.open()
+    }
+    // All pages brings the Pages tab in front, and leaving it the tab that was there before
+    // (unless he chose another one himself meanwhile). A folded ribbon stays as it is.
+    property int tabBefore: -1
+    onViewChanged: {
+        if (view === 6) { if (current !== 2) { tabBefore = current; current = 2 } }
+        else if (tabBefore >= 0) { if (current === 2) current = tabBefore; tabBefore = -1 }
     }
     function commandDone() { if (drop.opened) drop.close() }
     // "More" on the Output tab. A press outside the panel closes it, its own button included:
@@ -191,6 +199,29 @@ Rectangle {
                 enabled: app.updateState === "available"
                 onClicked: app.installUpdate()
             }
+            // Undo and Redo, always in view whatever tab or place is in front (his pick, 19 Dec 2026:
+            // Undo was on four places' own rows, Redo nowhere)
+            RowLayout {
+                spacing: 2
+                RibbonButton {
+                    objectName: "undoButton"
+                    glyph: "\uE7A7"; text: "Undo"
+                    implicitHeight: 26
+                    shortcut: "Ctrl+Z"
+                    hint: app.undoText !== "" ? app.undoText + "." : "Nothing to undo yet."
+                    enabled: app.undoText !== ""
+                    onClicked: app.undoEdit()
+                }
+                RibbonButton {
+                    objectName: "redoButton"
+                    glyph: "\uE7A6"; text: "Redo"
+                    implicitHeight: 26
+                    shortcut: "Ctrl+Y"
+                    hint: app.redoText !== "" ? app.redoText + "." : "Nothing to redo."
+                    enabled: app.redoText !== ""
+                    onClicked: app.redoEdit()
+                }
+            }
             // the look switch, where Tax+ keeps its own: top right, one click
             ToolButton {
                 objectName: "themeSwitch"
@@ -293,6 +324,27 @@ Rectangle {
             spacing: 12
             RowLayout {
                 spacing: 28
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 6
+                    MoreTitle { text: "What is saved" }
+                    RibbonCheck {
+                        objectName: "subsectionFilesCheck"
+                        text: "Parts as files"
+                        keyTip: "R"
+                        checked: app.subsectionFiles
+                        hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own. The same as the button Export chapters + parts."
+                        onChangedByHim: function(on) { app.setSubsectionFiles(on) }
+                    }
+                    RibbonCheck {
+                        objectName: "frontMatterCheck"
+                        text: "Front matter too"
+                        keyTip: "M"
+                        checked: app.includeFrontMatter
+                        hint: "Also export the cover and contents pages as a file."
+                        onChangedByHim: function(on) { app.setIncludeFrontMatter(on) }
+                    }
+                }
                 ColumnLayout {
                     Layout.alignment: Qt.AlignTop
                     spacing: 6
@@ -466,7 +518,7 @@ Rectangle {
                     }
                     RibbonButton {
                         objectName: "ribbonChapterFile"
-                        large: true; glyph: ""; text: "Chapter file"
+                        large: true; glyph: ""; text: "Cut a chapter file"
                         keyTip: "C"; shortcut: "Ctrl+Shift+P"
                         hint: "A chapter (or part) file you split before: cut it into parts (MCQs, Exercise...). "
                               + "The parts go to a new folder beside it; the file itself is not changed."
@@ -479,7 +531,7 @@ Rectangle {
                         spacing: 1
                         RibbonButton {
                             objectName: "ribbonReanalyse"
-                            glyph: ""; text: "Re-analyse"; compact: ribbon.compact
+                            glyph: ""; text: "Find chapters again"; compact: ribbon.compact
                             keyTip: "R"; shortcut: "F5"
                             hint: app.terms.reanalyse
                             enabled: app.hasBook && !app.exporting && !app.bookHeld
@@ -546,60 +598,11 @@ Rectangle {
             // ------------------------------------------------------ Chapters
             Row {
                 objectName: "pane_chapters"
+                // Start / end earlier or later, the name, "Looks right", leave out and join with the one
+                // before are in the panel beside the list, on right-click and on their keys
+                // (19 Dec 2026, his pick: one place and one name for each job)
                 RibbonGroup {
-                    label: "First page"
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonButton {
-                            objectName: "ribbonStartEarlier"
-                            glyph: ""; text: "Start earlier"; compact: ribbon.compact
-                            hint: "The first page of this chapter moves one page earlier."
-                            keyTip: "1"; shortcut: "Ctrl+Left"
-                            enabled: app.selectedSection >= 0 && !app.isChapterFile
-                            onClicked: app.nudgeStart(-1)
-                        }
-                        RibbonButton {
-                            objectName: "ribbonStartLater"
-                            glyph: ""; text: "Start later"; compact: ribbon.compact
-                            hint: "The first page of this chapter moves one page later."
-                            keyTip: "2"; shortcut: "Ctrl+Right"
-                            enabled: app.selectedSection >= 0 && !app.isChapterFile
-                            onClicked: app.nudgeStart(1)
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Last page"
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonButton {
-                            objectName: "ribbonEndEarlier"
-                            glyph: ""; text: "End earlier"; compact: ribbon.compact
-                            hint: "The last page of this chapter moves one page earlier."
-                            keyTip: "3"; shortcut: "Ctrl+Shift+Left"
-                            enabled: app.selectedSection >= 0 && !app.isChapterFile
-                            onClicked: app.nudgeEnd(-1)
-                        }
-                        RibbonButton {
-                            objectName: "ribbonEndLater"
-                            glyph: ""; text: "End later"; compact: ribbon.compact
-                            hint: "The last page of this chapter moves one page later."
-                            keyTip: "4"; shortcut: "Ctrl+Shift+Right"
-                            enabled: app.selectedSection >= 0 && !app.isChapterFile
-                            onClicked: app.nudgeEnd(1)
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Check"
-                    RibbonButton {
-                        objectName: "ribbonLooksRight"
-                        large: true; glyph: ""; text: "Looks right"
-                        keyTip: "L"; shortcut: "Ctrl+Enter"
-                        hint: "The start of this chapter is right: it leaves Questions."
-                        enabled: app.sectionIsCheck
-                        onClicked: app.markLooksRight()
-                    }
+                    label: "Chapters"
                     RibbonButton {
                         objectName: "ribbonChapterTable"
                         large: true; glyph: "\uE8FD"; text: "Chapter table"
@@ -608,9 +611,6 @@ Rectangle {
                         enabled: app.hasPlan && !app.isChapterFile
                         onClicked: app.chapterTable.open()
                     }
-                }
-                RibbonGroup {
-                    label: "Arrange"
                     ColumnLayout {
                         spacing: 1
                         RibbonButton {
@@ -629,88 +629,26 @@ Rectangle {
                             enabled: app.canMerge
                             onClicked: app.mergeWithNext()
                         }
-                        RibbonButton {
-                            objectName: "ribbonInclude"
-                            glyph: app.sectionIncluded ? "" : ""
-                            text: app.selectedSection >= 0 && !app.sectionIncluded ? "Export this one" : "Leave out of export"
-                            compact: ribbon.compact
-                            keyTip: "X"
-                            enabled: app.selectedSection >= 0 && !app.isChapterFile
-                            onClicked: app.toggleIncluded()
-                        }
                     }
                 }
                 RibbonGroup {
-                    label: "Parts"
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonButton {
-                            objectName: "ribbonPartsEditor"
-                            glyph: ""; text: "Split into parts…"; compact: ribbon.compact
-                            keyTip: "P"; shortcut: "Ctrl+P"
-                            hint: "Cut this chapter into parts (MCQs, exercises…): each part a file of its own, in a folder beside the chapter."
-                            enabled: app.sectionIsChapter
-                            onClicked: app.partsEditor.openSelected()
-                        }
-                        RibbonButton {
-                            objectName: "ribbonPartsPlan"
-                            glyph: "\uE8FD"; text: "Parts plan…"; compact: ribbon.compact
-                            keyTip: "W"
-                            hint: "Every kind of part in the book (MCQs, exercises…) in one list: name each once, and choose which are cut into files."
-                            enabled: app.hasPlan && !app.isChapterFile && app.canMakeParts
-                            onClicked: app.partsPlan.open()
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Change"
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonButton {
-                            objectName: "ribbonRename"
-                            glyph: ""; text: "Rename"; compact: ribbon.compact
-                            keyTip: "N"; shortcut: "F2"
-                            hint: "Type this chapter's name and number (they go into the file name)."
-                            enabled: app.selectedSection >= 0
-                            onClicked: app.requestRename()
-                        }
-                        RibbonButton {
-                            objectName: "ribbonJoinBefore"
-                            glyph: ""; text: "Join with the one before"; compact: ribbon.compact
-                            keyTip: "B"
-                            hint: "This is not a new chapter: its pages go to the end of the one before."
-                            enabled: app.canJoinBefore
-                            onClicked: app.mergeWithPrevious()
-                        }
-                        RibbonButton {
-                            objectName: "ribbonUndo"
-                            glyph: ""; text: "Undo"; compact: ribbon.compact
-                            keyTip: "Z"; shortcut: "Ctrl+Z"
-                            hint: app.undoText !== "" ? app.undoText + "." : "Nothing to undo yet."
-                            enabled: app.undoText !== ""
-                            onClicked: app.undoEdit()
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Go to"
+                    label: "Look through"
                     separator: false
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonButton {
-                            objectName: "ribbonPrevSection"
-                            glyph: ""; text: "Previous"; compact: ribbon.compact
-                            keyTip: "K"; shortcut: "Ctrl+Up"
-                            enabled: app.sectionCount > 0
-                            onClicked: app.selectSectionOffset(-1)
-                        }
-                        RibbonButton {
-                            objectName: "ribbonNextSection"
-                            glyph: ""; text: "Next"; compact: ribbon.compact
-                            keyTip: "M"; shortcut: "Ctrl+Down"
-                            enabled: app.sectionCount > 0
-                            onClicked: app.selectSectionOffset(1)
-                        }
+                    RibbonButton {
+                        objectName: "ribbonReviewChapter"
+                        large: true; glyph: "\uE8A7"; text: words.review
+                        keyTip: "V"; shortcut: "F9"
+                        hint: "Go through every chapter, its pages large: answer its questions (Enter = yes, Delete = no), put its start (← →) or name right, click where its parts begin. Esc = done."
+                        enabled: app.hasPlan
+                        onClicked: app.partsEditor.openSelected()
+                    }
+                    RibbonButton {
+                        objectName: "ribbonPartsPlan"
+                        large: true; glyph: "\uE8FD"; text: "Parts for the whole book"
+                        keyTip: "W"
+                        hint: "Every kind of part in the book (MCQs, exercises…) in one list: name each once, and choose which are cut into files."
+                        enabled: app.hasPlan && !app.isChapterFile && app.canMakeParts
+                        onClicked: app.partsPlan.open()
                     }
                 }
             }
@@ -772,56 +710,86 @@ Rectangle {
                     }
                 }
                 RibbonGroup {
-                    label: "Blank pages"
+                    label: "Order in the file"
+                    ColumnLayout {
+                        spacing: 1
+                        RibbonButton {
+                            objectName: "ribbonMoveEarlier"
+                            glyph: "\uE72B"; text: "Move earlier"; compact: ribbon.compact
+                            keyTip: "E"; shortcut: "Alt+Left"
+                            hint: "This page goes one place earlier in its chapter's file."
+                            enabled: app.currentPage > 0
+                            onClicked: app.movePageBy(-1)
+                        }
+                        RibbonButton {
+                            objectName: "ribbonMoveLater"
+                            glyph: "\uE72A"; text: "Move later"; compact: ribbon.compact
+                            keyTip: "M"; shortcut: "Alt+Right"
+                            hint: "This page goes one place later in its chapter's file."
+                            enabled: app.currentPage > 0
+                            onClicked: app.movePageBy(1)
+                        }
+                    }
+                }
+                RibbonGroup {
+                    label: "Leave out"
                     ColumnLayout {
                         spacing: 1
                         RibbonButton {
                             objectName: "ribbonLeaveOut"
-                            glyph: ""; text: "Leave page out"; compact: ribbon.compact
+                            glyph: "\uE711"; text: ribbon.turnsPicked ? "Leave pages out" : "Leave page out"; compact: ribbon.compact
                             keyTip: "O"
-                            enabled: app.currentPage > 0 && !app.pageLeftOut
-                            onClicked: app.leaveOutPage()
+                            hint: "Not written to any file. The book PDF is not changed."
+                            enabled: ribbon.turnsPicked || (app.currentPage > 0 && !app.pageLeftOut)
+                            onClicked: ribbon.turnsPicked ? app.leaveOutPicked(true) : app.leaveOutPage()
                         }
                         RibbonButton {
                             objectName: "ribbonKeep"
-                            glyph: ""; text: "Keep page"; compact: ribbon.compact
+                            glyph: "\uE73E"; text: ribbon.turnsPicked ? "Keep pages" : "Keep page"; compact: ribbon.compact
                             keyTip: "K"
-                            enabled: app.currentPage > 0 && app.pageLeftOut
-                            onClicked: app.keepPage()
+                            hint: "A page left out goes back into its file."
+                            enabled: ribbon.turnsPicked || (app.currentPage > 0 && app.pageLeftOut)
+                            onClicked: ribbon.turnsPicked ? app.leaveOutPicked(false) : app.keepPage()
                         }
                     }
                 }
+                // these were on a right-click in All pages only (his pick, 19 Dec 2026)
                 RibbonGroup {
-                    label: words.fixed
-                    RibbonButton {
-                        objectName: "ribbonUndoFix"
-                        large: true
-                        glyph: app.selectedFix >= 0 && !app.fixApplied ? "" : ""
-                        text: app.selectedFix >= 0 && !app.fixApplied ? "Redo fix" : "Undo fix"
-                        keyTip: "Z"
-                        hint: app.selectedFix >= 0 ? app.fixLabel : "Pick a fix under " + words.fixed + "."
-                        enabled: app.selectedFix >= 0
-                        onClicked: app.toggleSelectedFix()
-                    }
-                }
-                RibbonGroup {
-                    label: "Suggestion"
+                    label: "Repair"
                     separator: false
+                    RibbonButton {
+                        objectName: "ribbonStraighten"
+                        large: true; glyph: "\uE7A8"; text: "Straighten…"
+                        keyTip: "S"
+                        hint: "Level a page that was scanned at a slant."
+                        enabled: app.currentPage > 0
+                        onClicked: app.straightenOpen(app.currentPage)
+                    }
                     ColumnLayout {
                         spacing: 1
                         RibbonButton {
-                            objectName: "ribbonTakeSuggestion"
-                            glyph: ""; text: "Take the suggestion"; compact: ribbon.compact
-                            keyTip: "T"
-                            enabled: app.pageDoubt >= 0
-                            onClicked: app.acceptDoubtHere()
+                            objectName: "ribbonReplacePage"
+                            glyph: "\uE8AB"; text: "Replace with rescan…"; compact: ribbon.compact
+                            keyTip: "W"
+                            hint: "Pick a better scan of this page: it is used in the files instead."
+                            enabled: app.currentPage > 0
+                            onClicked: ribbon.pickRescan(false)
                         }
                         RibbonButton {
-                            objectName: "ribbonLeaveAsIs"
-                            glyph: ""; text: "Leave as it is"; compact: ribbon.compact
-                            keyTip: "A"
-                            enabled: app.pageDoubt >= 0
-                            onClicked: app.dismissDoubtHere()
+                            objectName: "ribbonInsertPage"
+                            glyph: "\uE710"; text: "Insert page after…"; compact: ribbon.compact
+                            keyTip: "I"
+                            hint: "Pick the scan of a page that is missing after this one."
+                            enabled: app.currentPage > 0
+                            onClicked: ribbon.pickRescan(true)
+                        }
+                        RibbonButton {
+                            objectName: "ribbonTakeOff"
+                            glyph: "\uE894"; text: "Take the rescan off"; compact: ribbon.compact
+                            keyTip: "T"
+                            hint: "The book's own page is used again."
+                            enabled: app.currentHasRescan
+                            onClicked: app.takeRescanOff()
                         }
                     }
                 }
@@ -868,28 +836,6 @@ Rectangle {
                             glyph: ""; text: "Open folder"; compact: ribbon.compact
                             keyTip: "O"
                             onClicked: app.openOutputFolder()
-                        }
-                    }
-                }
-                RibbonGroup {
-                    label: "Files"
-                    ColumnLayout {
-                        spacing: 1
-                        RibbonCheck {
-                            objectName: "subsectionFilesCheck"
-                            text: "Parts as files"
-                            keyTip: "R"
-                            checked: app.subsectionFiles
-                            hint: "Also save each part of a chapter (MCQs, short answers...) as a file of its own. The same as the button Export chapters + parts."
-                            onChangedByHim: function(on) { app.setSubsectionFiles(on) }
-                        }
-                        RibbonCheck {
-                            objectName: "frontMatterCheck"
-                            text: "Front matter too"
-                            keyTip: "M"
-                            checked: app.includeFrontMatter
-                            hint: "Also export the cover and contents pages as a file."
-                            onChangedByHim: function(on) { app.setIncludeFrontMatter(on) }
                         }
                     }
                 }
