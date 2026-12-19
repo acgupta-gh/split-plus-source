@@ -35,6 +35,7 @@ import numpy as np
 import pymupdf
 
 from ..log import get_logger
+from . import standin
 from .options import Compression
 
 log = get_logger("splitplus.export")
@@ -220,9 +221,11 @@ def _toc(doc: pymupdf.Document) -> list:
 
 
 def verify(before: pymupdf.Document, after: pymupdf.Document, resaved: set[int],
-           step: Step | None = None) -> str | None:
+           step: Step | None = None, light: tuple[pymupdf.Document, pymupdf.Document] | None = None) -> str | None:
     """None when `after` shows and reads exactly as `before` (pages in
-    `resaved`: within the look limits); else what differs, in a few words."""
+    `resaved`: within the look limits); else what differs, in a few words.
+    light: the same two files with stand-ins for the pictures they share (standin.py): a page
+    that is the same there is the same; any other is drawn with its real pictures."""
     if before.page_count != after.page_count:
         return f"{after.page_count} pages instead of {before.page_count}"
     if _toc(before) != _toc(after):
@@ -242,6 +245,8 @@ def verify(before: pymupdf.Document, after: pymupdf.Document, resaved: set[int],
             why = _same_look(_look(a), _look(b))
             if why:
                 return f"page {i + 1} {why}"
+        elif light and _render(light[0][i], VERIFY_DPI).samples == _render(light[1][i], VERIFY_DPI).samples:
+            continue
         elif _render(a, VERIFY_DPI).samples != _render(b, VERIFY_DPI).samples:
             return f"page {i + 1} pixels differ"
     return None
@@ -427,8 +432,16 @@ def shrink(plain: bytes, mode: Compression, step: Step | None = None) -> Outcome
         out.pictures_resaved = 0
         return out
     with pymupdf.open(stream=plain, filetype="pdf") as before, \
-            pymupdf.open(stream=small, filetype="pdf") as after:
-        why = verify(before, after, resaved, step)
+            pymupdf.open(stream=small, filetype="pdf") as after, \
+            pymupdf.open(stream=plain, filetype="pdf") as light_before, \
+            pymupdf.open(stream=small, filetype="pdf") as light_after:
+        light = None
+        try:
+            if standin.stand_in(light_before, light_after):
+                light = (light_before, light_after)
+        except Exception:  # noqa: BLE001  only a quicker way to the same answer
+            log.warning("no stand-ins for this file's pictures; every page is drawn in full", exc_info=True)
+        why = verify(before, after, resaved, step, light)
     if why:
         out.reason = f"the smaller file was not the same: {why}"
         out.pictures_resaved = 0

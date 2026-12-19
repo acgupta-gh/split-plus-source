@@ -4,6 +4,13 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.14.2] - 2026-12-19
+- **Scanned books export much faster.** Every smaller file is still checked page
+  by page against the full one, but a scan that is the very same picture in both
+  is no longer unpacked twice for it. A 408-page scan: 4 minutes to 36 seconds;
+  with its parts as files, 8 minutes to about 1. The files are the same as before.
+- Checks: full (tools.checks)
+
 ## [2.14.1] - 2026-12-19
 
 - **Each part is listed once.** When a book you had split before was opened again,
