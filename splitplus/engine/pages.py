@@ -201,6 +201,7 @@ class PageReader:
         self.ocr_error = ""
         self.ocr_pages = 0
         self.ocr_seconds = 0.0
+        self.unread: set[int] = set()   # pages whose picture could not be read (tried again at the end of a round)
         self.watermark = ""           # the repeated text of a watermark-only text layer, if found
 
     # ---- text layer
@@ -320,13 +321,32 @@ class PageReader:
                 self._ocr_threads(rest, whole, phase, label)
         else:
             self._ocr_threads(pages, whole, phase, label)
+        self._read_again(whole)
         self.ocr_seconds += time.perf_counter() - t0
+
+    def _read_again(self, whole: set[int]) -> None:
+        """The pages that failed, once more, here and one at a time: an unread page looks
+        like a page without a heading, and the chapter that begins on it, or on the page
+        after it, would go to another page and still be called sure."""
+        for no in sorted(self.unread):
+            if self.cancelled() or not self.ocr_ok:
+                return
+            try:
+                img, H, W, segs, ink, w = render_strips(self.doc[no - 1], no in whole)
+                rows = [] if img is None else ocr_rows(read_strips(img), H, W, segs)
+            except Exception as ex:
+                from ..ocr import OcrUnavailable
+                if isinstance(ex, OcrUnavailable):
+                    self.ocr_ok, self.ocr_error = False, str(ex)
+                log.warning("page not read, tried again", extra={"page": no, "error": f"{type(ex).__name__}: {ex}"})
+                continue
+            log.info("page read the second time", extra={"page": no})
+            self._store(no, rows, w, img is None, ink)
 
     def peek(self, pages: list[int]) -> dict[int, Page]:
         """What the pictures of these pages say, whole, without changing the
         pages (for a page whose text layer cannot be trusted). {} when text
         recognition is not available."""
-        from ..ocr import ocr_image
         if not pages or not self.ocr_ok:
             return {}
         out: dict[int, Page] = {}
@@ -340,21 +360,25 @@ class PageReader:
                     img, H, W, segs, _, _ = render_strips(self.doc[no - 1], True)
                 except Exception:
                     log.warning("render failed", extra={"page": no}, exc_info=True)
+                    self.unread.add(no)
                     continue
                 if img is not None:
-                    jobs.append((no, pool.submit(ocr_image, img), H, W, segs))
+                    jobs.append((no, pool.submit(read_strips, img), H, W, segs))
             for no, fut, H, W, segs in jobs:
                 try:
                     rows = ocr_rows(fut.result(), H, W, segs)
                 except Exception as ex:
                     log.warning("ocr failed", extra={"page": no, "error": str(ex)})
+                    self.unread.add(no)
                     continue
+                self.unread.discard(no)
                 out[no] = Page(no=no, src="ocr", rows=rows, full=True)
         self.ocr_seconds += time.perf_counter() - t0
         return out
 
     def _store(self, no: int, rows: list[Row], whole: bool, inkless: bool = False, ink: float = -1.0) -> None:
         p = self.pages[no - 1]
+        self.unread.discard(no)
         p.rows = rows
         p.inkless = inkless
         if ink >= 0:
@@ -394,10 +418,10 @@ class PageReader:
                         break
                     for no, rows, w, err, inkless, ink in fut.result():
                         if err:
-                            if err.startswith("OcrUnavailable"):
-                                self.ocr_ok = False
-                                self.ocr_error = err.split(":", 1)[-1].strip()
+                            # (text recognition works in this process, so it is not switched off
+                            # for one helper that could not start it: the page is read again)
                             log.warning("page read failed", extra={"page": no, "error": err})
+                            self.unread.add(no)
                             continue
                         self._store(no, rows, w, inkless, ink)
                         done += 1
@@ -411,8 +435,6 @@ class PageReader:
                     stop_workers(pool)
 
     def _ocr_threads(self, pages: list[int], whole: set[int], phase, label) -> None:
-        from ..ocr import ocr_image
-
         lo, hi = phase
         pending: list[tuple[int, Future, int, int, list, bool]] = []
         with ThreadPoolExecutor(max_workers=OCR_THREADS, thread_name_prefix="splitplus-ocr") as pool:
@@ -427,12 +449,13 @@ class PageReader:
                         job = render_strips(self.doc[no - 1], w)
                     except Exception:
                         log.warning("render failed", extra={"page": no}, exc_info=True)
+                        self.unread.add(no)
                         continue
                     img, H, W, segs, ink, w = job
                     if img is None:
                         self._store(no, [], w, True, ink)   # nothing to read on the page
                         continue
-                    pending.append((no, pool.submit(ocr_image, img), H, W, segs, w, ink))
+                    pending.append((no, pool.submit(read_strips, img), H, W, segs, w, ink))
                     while len(pending) > 48:       # keep memory bounded
                         self._collect(pending.pop(0))
                 while pending:
@@ -449,8 +472,18 @@ class PageReader:
             res = fut.result()
         except Exception as ex:
             log.warning("ocr failed", extra={"page": no, "error": str(ex)})
+            self.unread.add(no)
             return
         self._store(no, ocr_rows(res, H, W, segs), w, False, ink)
+
+
+def read_strips(img: np.ndarray):
+    """What the picture says. There is print in it (render_strips gives no picture of an
+    empty page), so an answer without a word is asked for once more."""
+    from ..ocr import ocr_image
+
+    res = ocr_image(img)
+    return res if res.lines else ocr_image(img)
 
 
 def render_strips(pg: pymupdf.Page, whole: bool):
@@ -546,7 +579,7 @@ def _worker_init(path: str) -> None:
 
 
 def _worker_read(chunk: list[tuple[int, bool]]) -> list[tuple[int, list[Row], bool, str, bool, float]]:
-    from ..ocr import OcrUnavailable, ocr_image
+    from ..ocr import OcrUnavailable
 
     out = []
     for no, whole in chunk:
@@ -555,7 +588,7 @@ def _worker_read(chunk: list[tuple[int, bool]]) -> list[tuple[int, list[Row], bo
             if img is None:
                 out.append((no, [], w, "", True, ink))
                 continue
-            out.append((no, ocr_rows(ocr_image(img), H, W, segs), w, "", False, ink))
+            out.append((no, ocr_rows(read_strips(img), H, W, segs), w, "", False, ink))
         except OcrUnavailable as ex:
             out.append((no, [], whole, f"OcrUnavailable: {ex}", False, -1.0))
         except Exception as ex:  # one bad page must not stop the book

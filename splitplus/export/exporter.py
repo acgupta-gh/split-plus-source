@@ -29,7 +29,7 @@ from ..fingerprint import fingerprint
 from ..log import get_logger
 from ..models import BookPlan, FixKind, Section, SectionKind, SubSection
 from ..pageedits import PageEdits, open_source
-from . import compress, index, naming, pages, safewrite, textlayer
+from . import asbook, compress, index, naming, pages, safewrite, textlayer
 from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
                       MidPage, PaperLayout, Preset)
 
@@ -666,6 +666,8 @@ class _Run:
         self.current = ""  # name of the file being written, for messages
         self.written: list[Path] = []      # never replaced by a later file of the same run
         self.ocr: _OcrPool | None = None
+        self.asbook = asbook.AsBook(source)
+        self.unlike: list[int] = []        # book pages that look different in their file
         self.ocr_failed = ""               # Windows OCR not there: said once, not tried again
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
@@ -709,6 +711,7 @@ class _Run:
                 with open(tmp, "w+b") as f:
                     _save_pdf(doc, _Sink(f))
                     size, sha = safewrite.flush_and_hash(f)
+                self._look_at(items, tmp.read_bytes())
                 return tmp, size, sha, marks
             buf = io.BytesIO()
             _save_pdf(doc, buf)
@@ -731,7 +734,20 @@ class _Run:
         with open(tmp, "w+b") as f:   # the uncompressed file when the smaller one was not the same
             f.write(got.data if got.data is not None else plain)
             size, sha = safewrite.flush_and_hash(f)
+        self._look_at(items, got.data if got.data is not None else plain)
         return tmp, size, sha, marks
+
+    def _look_at(self, items: list[pages.PageItem], data: bytes) -> None:
+        """Do the pages of the finished file look as they do in the book (asbook.py)? A page that
+        does not is said in the result; the file is written all the same."""
+        copied = [(k, it.page, it.rotate) for k, it in enumerate(items)
+                  if it.image is None and it.doc is None and not it.cut]
+        try:
+            self.unlike += self.asbook.differ(data, copied, self._check_cancel)
+        except _Cancelled:
+            raise
+        except Exception:  # noqa: BLE001  a check only: the file is written
+            log.exception("pages not compared with the book")
 
     def _shrink_step(self, title: str, k: int, n: int) -> None:
         self._check_cancel()
@@ -884,6 +900,7 @@ class _Run:
             except Exception:  # noqa: BLE001  read only: nothing to lose
                 pass
         self.sources.clear()
+        self.asbook.close()
         for t in list(self.temps):
             safewrite.remove_quietly(t)
             self.temps.discard(t)
@@ -1163,6 +1180,74 @@ def _as_it_wrote(path: Path, f: dict, check_hash: bool = True) -> bool:
         and (not check_hash or _sha256(path) == f.get("sha256"))
 
 
+def _stem_key(path: Path, piece: bool = False) -> str:
+    """A file's place without its ending, as Windows compares names; a piece the size limit cut
+    ("X - Part 2") has the place of the whole ("X")."""
+    stem = str(path.with_suffix(""))
+    return os.path.normcase(re.sub(r" - Part \d+$", "", stem) if piece else stem)
+
+
+def _written_over(jobs: list[_Job], book_dir: Path, old: list[dict]) -> list[tuple[Path, dict]]:
+    """The files of the last export's record that these jobs write over, each with its entry."""
+    base = book_dir.resolve()
+    mine = {_stem_key((Path(j.folder) / f"{j.stem}.pdf").resolve()) for j in jobs}
+    out = []
+    for f in old:
+        path = _recorded_path(base, f)
+        if path is not None and _stem_key(path, bool(f.get("part"))) in mine:
+            out.append((path, f))
+    return out
+
+
+def changed_by_him(jobs: list[_Job], book_dir: Path) -> list[Path]:
+    """The files a Replace would write over that he changed since they were exported (his notes in
+    a chapter). Told by size at once; the whole file is read only when it was saved again since
+    the record was written."""
+    out = []
+    try:
+        recorded = (book_dir / MANIFEST_NAME).stat().st_mtime
+    except OSError:
+        return []
+    for path, f in _written_over(jobs, book_dir, _old_record(book_dir)):
+        try:
+            if path.is_file() and not _as_it_wrote(path, f, check_hash=path.stat().st_mtime > recorded):
+                out.append(path)
+        except OSError:                 # held by another program: the export itself says so
+            continue
+    return out
+
+
+def _mark_being_replaced(jobs: list[_Job], book_dir: Path, old: list[dict]) -> bytes | None:
+    """Before a Replace writes its first file, the folder's record says that the files it is about
+    to write over are of no known plan. If the export then stops where nothing more can be written
+    (the disk is full, the power goes), "Only the missing files" cannot take a new file for an
+    old one and leave pages in no file (review of 2.14.2). Returns the record as it was."""
+    over = {id(f) for _, f in _written_over(jobs, book_dir, old)}
+    if not over:
+        return None
+    path = book_dir / MANIFEST_NAME
+    was = path.read_bytes()
+    data = _old_manifest(book_dir)
+    data["files"] = [{k: v for k, v in f.items() if k != "recipe"} if id(f) in over else f for f in old]
+    safewrite.atomic_write_bytes(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"), True)
+    return was
+
+
+def _record_stopped(run: _Run, status: ExportStatus, fp: str, o: ExportOptions, old: list[dict],
+                    was: bytes | None) -> Path | None:
+    """The export stopped half-way: the record says which files are new and which are the last
+    export's. Never raises: the reason it stopped is what he must read."""
+    try:
+        if run.files and (status is ExportStatus.CANCELLED or o.overwrite):
+            run.kept = _still_there(run, old, [])            # nothing was taken away
+            return _write_manifest(run, status, fp, o)
+        if was is not None:                                  # nothing written: as it was
+            safewrite.atomic_write_bytes(run.book_dir / MANIFEST_NAME, was, True)
+    except Exception:  # noqa: BLE001
+        log.exception("record not written after the export stopped", extra={"book": run.source.name})
+    return None
+
+
 def missing_jobs(jobs: list[_Job], book_dir: Path, plan: BookPlan, o: ExportOptions,
                  check_hash: bool = True) -> tuple[list[_Job], str]:
     """(the files of this export that are not in the folder, why they cannot be written alone or "").
@@ -1408,6 +1493,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
         run = _Run(src, source, book_dir, plan, o, fixes, cleaner, progress, cancel, total_pages)
         run.book = book
         run.sources = sources
+        was: bytes | None = None            # the folder's record before a Replace began
         log.info("export started", extra={"book": source.name, "files": len(jobs),
                                           "pages": len(exported), "preset": Preset(o.preset).value})
         try:
@@ -1420,6 +1506,9 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 if todo:
                     run.ocr = _OcrPool(source, todo)
             book_dir.mkdir(parents=True, exist_ok=True)
+            if old_files and not o.only_missing:
+                run.current = MANIFEST_NAME
+                was = _mark_being_replaced(jobs, book_dir, old_files)
             for job in jobs:
                 run.write_job(job)
             if run.ocr is not None:
@@ -1427,6 +1516,11 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
+            if run.unlike:
+                ps = sorted(set(run.unlike))
+                log.warning("pages look different from the book", extra={"pages": ps[:50], "count": len(ps)})
+                run.warnings.append(f"Some pages do not look quite as they do in the book ({_pp(ps[:8])}"
+                                    f"{' ...' if len(ps) > 8 else ''}): check their colours, buttons and notes.")
             gone: list[Path] = []
             if old_files:
                 stale: list[Path] = []
@@ -1443,13 +1537,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 _prune_old_files(run, gone)
         except _Cancelled:
             run.cleanup()
-            manifest = None
-            if run.files:
-                try:
-                    run.kept = _still_there(run, old_files, [])     # nothing was taken away
-                    manifest = _write_manifest(run, ExportStatus.CANCELLED, fp, o)
-                except Exception:
-                    log.exception("manifest not written after cancel")
+            manifest = _record_stopped(run, ExportStatus.CANCELLED, fp, o, old_files, was)
             log.info("export cancelled", extra={"book": source.name, "files_kept": len(run.files)})
             return finish(ExportStatus.CANCELLED,
                           f"Export cancelled. {len(run.files)} finished file(s) kept; "
@@ -1458,16 +1546,19 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             run.cleanup()
             log.error("export failed writing a file", exc_info=True,
                       extra={"book": source.name, "file": run.current})
+            _record_stopped(run, ExportStatus.FAILED, fp, o, old_files, was)
             return finish(ExportStatus.FAILED,
                           f"Could not write '{run.current}': {_why(e)}. {len(run.files)} finished file(s) "
                           "kept; nothing half-written was left behind.")
         except pages.CleanerError as e:
             run.cleanup()
             log.error("cleaner returned a bad image", extra={"book": source.name, "file": run.current})
+            _record_stopped(run, ExportStatus.FAILED, fp, o, old_files, was)
             return finish(ExportStatus.FAILED, f"Could not write '{run.current}': {e}.")
         except Exception as e:
             run.cleanup()
             log.exception("export failed", extra={"book": source.name, "file": run.current})
+            _record_stopped(run, ExportStatus.FAILED, fp, o, old_files, was)
             return finish(ExportStatus.FAILED,
                           f"Unexpected problem while writing '{run.current}': {e}. "
                           f"{len(run.files)} finished file(s) kept; nothing half-written was left behind.")

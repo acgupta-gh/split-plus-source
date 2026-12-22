@@ -182,7 +182,7 @@ class ChapterFolders(QObject):
                     note = ""
                     if not b.chapters:
                         note = "No chapters in this split"
-                    elif b.status == "cancelled":
+                    elif b.status in ("cancelled", "failed"):
                         note = "This split was stopped part-way: some chapters are missing"
                     out.append((b, note))
                 except BookReadError as e:

@@ -14,7 +14,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Callable
@@ -43,14 +43,23 @@ class SubsectionScan:
     pages_ocr: int = 0
     ocr_seconds: float = 0.0     # summed over threads
     failed_pages: int = 0
+    read: dict = field(default_factory=dict)    # what was read now: (page, turn) -> PageLines
 
 
 def find_subsections(pdf_path, plan: BookPlan, progress: Callable[[float, str], None] | None = None,
-                     cancel: Callable[[], bool] | None = None) -> BookPlan:
+                     cancel: Callable[[], bool] | None = None,
+                     known: dict[tuple[int, int], PageLines] | None = None) -> BookPlan:
     """A copy of plan with each chapter's sub-sections filled in (replacing any
     it had) and with start_y / end_y set where a section's heading sits
-    part-way down its first page. Doubtful ones carry Certainty.CHECK."""
-    return scan_subsections(pdf_path, plan, progress, cancel).plan
+    part-way down its first page. Doubtful ones carry Certainty.CHECK.
+
+    known: the pages read before, by (page, turn); they are not read again, and those read now
+    are added. Reading is all but a second of a search (22 Dec 2026: 128 s of 129 on a book of
+    638 pages), and what a page says does not depend on the chapters."""
+    scan = scan_subsections(pdf_path, plan, progress, cancel, known=known)
+    if known is not None:
+        known.update(scan.read)
+    return scan.plan
 
 
 # ------------------------------------------------------------ reading pages
@@ -66,6 +75,23 @@ def _pages_to_read(plan: BookPlan, dropped: set[int]) -> list[int]:
         if i and _adjacent(order[i - 1], s):
             want.add(s.start_page)
     return sorted(p for p in want if 1 <= p <= plan.page_count and p not in dropped)
+
+
+def _turns_and_dropped(plan: BookPlan) -> tuple[dict[int, int], set[int]]:
+    rot: dict[int, int] = {}
+    dropped: set[int] = set()
+    for f in plan.fixes:
+        if f.applied and f.kind == FixKind.ROTATE:
+            rot[f.page] = (rot.get(f.page, 0) + f.rotate_degrees) % 360
+        elif f.applied and f.kind == FixKind.DROP_BLANK:
+            dropped.add(f.page)
+    return rot, dropped
+
+
+def unread(plan: BookPlan, known: dict[tuple[int, int], PageLines]) -> int:
+    """How many pages a search of this plan would still have to read."""
+    rot, dropped = _turns_and_dropped(plan)
+    return sum((p, rot.get(p, 0)) not in known for p in _pages_to_read(plan, dropped))
 
 
 def _adjacent(prev: Section, s: Section) -> bool:
@@ -112,18 +138,13 @@ def _read_in_helpers(path: str, todo: list[tuple[int, int]], helpers: int) -> di
 
 
 def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
-                     threads: int = THREADS, helpers: int = 0) -> SubsectionScan:
+                     threads: int = THREADS, helpers: int = 0, known: dict | None = None) -> SubsectionScan:
     """helpers > 1: the pages are read by that many processes first (no progress or cancel
-    meanwhile: apart.py runs this in a process of its own and stops that one)."""
+    meanwhile: apart.py runs this in a process of its own and stops that one). known: see
+    find_subsections; the pages read now come back in .read."""
     t0 = time.perf_counter()
     out = copy.deepcopy(plan)
-    rot: dict[int, int] = {}
-    dropped: set[int] = set()
-    for f in plan.fixes:
-        if f.applied and f.kind == FixKind.ROTATE:
-            rot[f.page] = (rot.get(f.page, 0) + f.rotate_degrees) % 360
-        elif f.applied and f.kind == FixKind.DROP_BLANK:
-            dropped.add(f.page)
+    rot, dropped = _turns_and_dropped(plan)
     todo = _pages_to_read(plan, dropped)
     scan = SubsectionScan(out)
     local = threading.local()
@@ -139,14 +160,17 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
                 docs.append(d)
         return read_page(d[p - 1], p, rot.get(p, 0))
 
-    pages: dict[int, PageLines] = {}
+    pages: dict[int, PageLines] = {p: known[p, rot.get(p, 0)] for p in todo if (p, rot.get(p, 0)) in known} \
+        if known else {}
+    todo = [p for p in todo if p not in pages]
+    remembered = len(pages)
     stop = False
 
     def take(p: int, pl: PageLines | None) -> None:
         if pl is None:
             scan.failed_pages += 1
             return
-        pages[p] = pl
+        pages[p] = scan.read[p, rot.get(p, 0)] = pl
         if pl.method == "ocr":
             scan.pages_ocr += 1
             scan.ocr_seconds += pl.ocr_seconds
@@ -180,13 +204,13 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
         ex.shutdown(wait=True, cancel_futures=True)
         for d in docs:
             d.close()
-    scan.pages_read = len(pages)
+    scan.pages_read = len(pages) - remembered
     if stop:
         scan.plan = copy.deepcopy(plan)
         scan.plan.notes.append(CANCEL_NOTE)
         scan.cancelled = True
         scan.seconds = round(time.perf_counter() - t0, 2)
-        log.info("subsections cancelled", extra={"pages_read": len(pages)})
+        log.info("subsections cancelled", extra={"pages_read": scan.pages_read})
         return scan
 
     _refine_starts(out, pages)
@@ -198,7 +222,7 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
     scan.seconds = round(time.perf_counter() - t0, 2)
     if progress:
         progress(1.0, "Parts of chapters found")
-    log.info("subsections done", extra={"pages_read": scan.pages_read, "pages_ocr": scan.pages_ocr,
+    log.info("subsections done", extra={"pages_read": scan.pages_read, "remembered": remembered, "pages_ocr": scan.pages_ocr,
                                         "seconds": scan.seconds,
                                         "parts": sum(len(s.subsections) for s in out.sections)})
     return scan
@@ -321,13 +345,42 @@ def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
 PART_WAY = "starts part-way down page"
 
 
+CHECK_CUT = ": check the cut"
+
+
+def part_way_text(page: int, cut: float, doubt: bool) -> str:
+    return f"{PART_WAY} {page} (cut at {round(cut * 100)}% of the page)" + (CHECK_CUT if doubt else "")
+
+
+def mark_start(s: Section, text: str, ask: bool) -> None:
+    """Say on the section where its start was measured, and ask about it when that is a doubt.
+    (Never makes a doubtful section sure.)"""
+    if ask:
+        s.certainty = Certainty.CHECK
+        s.why = "; ".join(x for x in (s.why, text) if x)
+    elif not s.why:
+        s.why = text
+
+
 def refine_start(prev: Section, s: Section, pl: PageLines) -> bool:
-    """Where `s` (a whole-page start right after `prev`) really begins on its first page,
-    read as `pl`: part-way down when its heading sits below the end of `prev`. Moves the
-    boundary and returns True then. Also used when that page is turned later
-    (ui.turnedparts.remeasure_starts)."""
-    if pl.method == "empty":
+    """`s` (a whole-page start right after `prev`) begins where its heading is on its first
+    page, read as `pl`. Moves the boundary and returns True when that is part-way down."""
+    got = measure_start(s, pl)
+    if got is None:
         return False
+    cut, doubt = got
+    s.start_y = cut
+    prev.end_page, prev.end_y = s.start_page, cut
+    mark_start(s, part_way_text(s.start_page, cut, doubt), doubt)
+    return True
+
+
+def measure_start(s: Section, pl: PageLines) -> tuple[float, bool] | None:
+    """(cut, is it a doubt) where `s`, which starts with its first page, really begins on it:
+    part-way down when its heading sits below the end of the section before. None = with the
+    page. Also used when that page is turned later (ui.turnedparts.remeasure_starts)."""
+    if pl.method == "empty":
+        return None
     best: tuple[float, Line] | None = None
     for ln in pl.lines:
         if ln.y0 < HEADER_ZONE or not (ln.featured or ln.big):
@@ -337,30 +390,22 @@ def refine_start(prev: Section, s: Section, pl: PageLines) -> bool:
             best = (sc, ln)
             break   # the first heading-like line that names the section
     if best is None:
-        return False
+        return None
     sc, ln = best
     top = _opener_top(pl, _title_above(pl, s, ln) or ln)
     body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
     if len(body_above) < 2:
-        return False   # nothing of the previous section on this page
+        return None   # nothing of the previous section on this page
     cut = _cut_above(pl, top)
     if not 0.05 < cut < 0.95:
-        return False
+        return None
     doubt = sc < 0.95 or len(body_above) < 3
     if doubt and cut < TOP_CUT:
         # two or three lines at the very top above a heading that may be the
         # chapter's (a header, print showing through from the back): the
         # chapter starts with the page and nothing is asked (DEF p141, 8 Dec 2026)
-        return False
-    s.start_y = cut
-    prev.end_page, prev.end_y = s.start_page, cut
-    what = f"{PART_WAY} {s.start_page} (cut at {round(cut * 100)}% of the page)"
-    if doubt:
-        s.certainty = Certainty.CHECK
-        s.why = (s.why + "; " if s.why else "") + what + ": check the cut"
-    elif not s.why:
-        s.why = what
-    return True
+        return None
+    return cut, doubt
 
 
 # ------------------------------------------------------------ chapter parts

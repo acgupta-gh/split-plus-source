@@ -12,6 +12,28 @@ from splitplus.export.options import Compression
 from tests.test_compress import _png
 
 
+@pytest.fixture(autouse=True)
+def _small_pictures_too(monkeypatch):
+    """The made-up pictures here are small; a real scan is 20 times this limit."""
+    monkeypatch.setattr(standin, "WORTH_IT", 1)
+
+
+def test_little_pictures_are_drawn_as_they_are():
+    """Two books of thousands of little pictures: changing them took minutes a file, drawing them
+    seconds (22 Dec 2026)."""
+    standin.WORTH_IT = 250_000          # put back by the fixture
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    for k, side in enumerate((60, 400, 600)):
+        pix = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, side, side), False)
+        pix.clear_with(40 + 60 * k)
+        pg.insert_image((20, 20 + 200 * k, 200, 200 + 200 * k), pixmap=pix)
+    data = doc.tobytes(garbage=3, deflate=True)
+    a, b = (pymupdf.open(stream=data) for _ in range(2))
+    assert standin.stand_in(a, b) == 1
+
+
+
 def _scan(pages=3) -> bytes:
     """Pages as scanners save them: paper, and the print over it through a mask; page 3 also
     has text and a stencil."""

@@ -236,10 +236,17 @@ class KeepOpen(QObject):
             e.restoring = None
             b.removeBook(b._entries.index(e))
             if row.get("unfinished"):
-                if not row.get("away") and row["file"] not in self._claimed:
-                    b.message.emit(f"'{e.name}' could not be opened: its PDF is not at {Path(row['path']).parent} any "
-                                   "more, or its drive is not connected. Your unfinished changes to it are kept, and "
-                                   "come back when the PDF is there again.")
+                if not row.get("away"):
+                    text = (f"'{e.name}' could not be opened: its PDF is not at {Path(row['path']).parent} any "
+                            "more, or its drive is not connected. Your unfinished changes to it are kept, and "
+                            "come back when the PDF is there again.")
+                    # said only after the PDFs already added are looked at (one at a time, in order): one of
+                    # them may be this book under another name, and then it does come back
+
+                    def say() -> None:
+                        if row["file"] not in self._claimed and not b._shut:
+                            b.message.emit(text)
+                    b._intake.submit(lambda: b._post(say))
                 self.away.append({**row, "away": row.get("away") or time.time()})
                 self._gone = [r for r in self._gone if r is not row]
             log.info("kept book not there", extra={"book": row["path"], "why": why})
@@ -298,8 +305,7 @@ class KeepOpen(QObject):
         gen = e.generation
         if not careful:
             if not e.parts_done and not e.parts_failed:
-                e.parts_running = True
-                b._parts_lane.submit(lambda: b._parts_job(e, gen))
+                b._look_for_parts(e)
             if not e.quality_done and not e.whole_file:
                 e.quality_running = True
                 b._quality_lane.submit(lambda: b._quality_job(e, gen))

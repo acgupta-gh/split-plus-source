@@ -20,6 +20,7 @@ import numpy as np
 import pymupdf
 
 from ..log import get_logger
+from ..pagecopy import copy_pages
 from . import textlayer
 from .options import PresetSpec
 
@@ -253,7 +254,7 @@ def estimate(items: list[PageItem]) -> float:
 
 
 def build(doc: pymupdf.Document, items: list[PageItem]) -> pymupdf.Document:
-    """A new PDF from the items: runs of copied pages in one insert_pdf call."""
+    """A new PDF from the items: runs of copied pages in one copy_pages call."""
     out = pymupdf.open()
 
     def where(it: PageItem) -> tuple[Any, int]:      # the document and 1-based page the picture is
@@ -268,7 +269,7 @@ def build(doc: pymupdf.Document, items: list[PageItem]) -> pymupdf.Document:
             while (j + 1 < len(items) and items[j + 1].image is None
                    and where(items[j + 1])[0] is d and where(items[j + 1])[1] == where(items[j])[1] + 1):
                 j += 1
-            out.insert_pdf(d, from_page=first - 1, to_page=where(items[j])[1] - 1)
+            copy_pages(out, d, first - 1, where(items[j])[1] - 1)
             base = len(out) - (j - i + 1)
             for k in range(i, j + 1):
                 p = out[base + (k - i)]

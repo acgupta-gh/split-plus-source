@@ -149,6 +149,21 @@ def _shrink_to_fit(img: np.ndarray, limit: int) -> tuple[np.ndarray, float]:
     return small, f
 
 
+AGAIN = (0.1, 0.5)      # seconds to wait before the second and the third try
+
+
+def _recognize(eng, img: np.ndarray):
+    """Windows can fail to read a picture it reads well a moment later (a busy PC):
+    tried three times before the failure counts."""
+    for wait in AGAIN:
+        try:
+            return eng.recognize_async(_to_bitmap(img)).get()
+        except Exception as ex:
+            log.warning("ocr failed; trying again", extra={"error": f"{type(ex).__name__}: {ex}"})
+            time.sleep(wait)
+    return eng.recognize_async(_to_bitmap(img)).get()
+
+
 def ocr_image(img: np.ndarray, lang: str | None = None) -> OcrResult:
     """Read the text in a uint8 gray or BGR image. Boxes are in img's pixels.
 
@@ -164,7 +179,7 @@ def ocr_image(img: np.ndarray, lang: str | None = None) -> OcrResult:
 
     work, f = _shrink_to_fit(img, max_image_dimension())
     t0 = time.perf_counter()
-    res = eng.recognize_async(_to_bitmap(work)).get()
+    res = _recognize(eng, work)
     back = 1.0 / f
 
     lines = []

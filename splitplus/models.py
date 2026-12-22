@@ -182,6 +182,7 @@ class BookPlan:
     suggestions: list[Suggestion] = field(default_factory=list)   # possible starts he decides on
     listed: list[ListedChapter] = field(default_factory=list)     # the book's contents page, chapter by chapter
     mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
+    unread: list[int] = field(default_factory=list)   # pages whose picture could not be read, after trying again
     # his moves, replaced and inserted pages (2.10): applied only when files are written
     page_edits: PageEdits = field(default_factory=PageEdits)
     # names / cut of each kind of part from his last export of this book: given to guesses

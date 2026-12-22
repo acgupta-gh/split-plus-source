@@ -62,6 +62,43 @@ def test_the_table_keeps_the_names_the_screen_shows():
                                           "Multi-disciplinary Questions", "Not in the plan"]
 
 
+def test_a_number_he_corrected_is_not_put_back_by_the_table():
+    """Review of 2.14.2, point 4: he typed 5 where the contents page (and Split+) read 3; opening the
+    table and pressing "Use these pages" made it 3 again. A number Split+ gave is still the list's."""
+    plan = BookPlan("x.pdf", "fp", 30)
+    plan.listed = _listed()
+    found = [_sec(1, 2, kind=SectionKind.FRONT_MATTER), _sec(3, 12, "l", "One thing"),
+             _sec(13, 22, "2", "Two things"), _sec(23, 30, "3", "Three things")]
+    plan.listed[1].page = 13
+    plan.sections = copy.deepcopy(found)
+    plan.sections[3].number = "5"                       # his correction
+    plan.sections[2].number = ""                        # and one he cleared
+    rows = rows_of(plan, found)
+    assert [r.number for r in rows] == ["1", "", "5"]   # "l" was Split+'s misreading: the list's 1
+    assert [s.number for s in sections_from(rows, plan.sections, 30)[1:]] == ["1", "", "5"]
+    # ... also when he had moved that chapter's start, three pages from where the list puts it
+    plan.sections[2].end_page, plan.sections[3].start_page = 25, 26
+    rows = rows_of(plan, found)
+    assert [(r.number, r.text) for r in rows] == [("1", "3"), ("", "13"), ("5", "26")]
+
+
+def test_a_left_out_chapter_given_another_page_stays_left_out():
+    """Point 4: its row kept the name but the chapter was made new, so its tick came back."""
+    plan = BookPlan("x.pdf", "fp", 30)
+    plan.sections = [_sec(1, 2, kind=SectionKind.FRONT_MATTER), _sec(3, 12, "1", "One thing"),
+                     _sec(13, 22, "2", "Two things", included=False, part="Part B", keep_whole=True),
+                     _sec(23, 30, "", "Project work", kind=SectionKind.APPENDIX)]
+    rows = rows_of(plan)
+    rows[1].text, rows[2].text = "15", "24"
+    out = sections_from(rows, plan.sections, 30)
+    assert [(s.start_page, s.included, s.kind) for s in out[1:]] == [
+        (3, True, SectionKind.CHAPTER), (15, False, SectionKind.CHAPTER), (24, True, SectionKind.APPENDIX)]
+    assert out[2].part == "Part B" and out[2].keep_whole is True
+    # a row he adds is a new chapter: nothing of the others goes with it
+    rows.insert(2, Row("", "New", text="20"))
+    assert [s.included for s in sections_from(rows, plan.sections, 30)[1:]] == [True, False, True, True]
+
+
 def test_each_row_says_what_does_not_add_up():
     rows = [Row("1", "a", "", 10, "3"), Row("2", "b", "", 10, "3"), Row("3", "c", "", 8, "x"), Row("4", "d", "", 8, "99"),
             Row("5", "e", "", 8, "")]
@@ -232,3 +269,16 @@ def test_rows_he_left_empty_do_not_bring_the_warning_back(opened):
     b.chapterTable.nudge(0, 1)
     assert b.chapterTable.use()
     assert [s.number for s in e.plan.sections] == ["", "1", "3"] and b.mismatchText == ""      # his word
+
+
+def test_in_the_app_the_table_keeps_his_number(make_backend, tmp_path):  # noqa: F811
+    b = make_backend()
+    e = _sure_book(b, tmp_path / "a.pdf")
+    e.plan.listed = [ListedChapter(str(i + 1), s.title, "", s.start_page, s.page_count)
+                     for i, s in enumerate(e.plan.sections)]
+    b.selectSection(1)
+    b.renameSection(e.plan.sections[1].title, "12")
+    table = b.chapterTable
+    table.open()
+    assert table.use()
+    assert e.plan.sections[1].number == "12"

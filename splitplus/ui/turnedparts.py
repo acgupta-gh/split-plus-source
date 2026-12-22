@@ -80,17 +80,23 @@ def stale_pages(plan: BookPlan, measured: dict[int, int]) -> list[int]:
 
 
 def read_pages(pdf_path: str | Path, pages: list[int], turns: dict[int, int],
-               cancel=None) -> tuple[dict[int, PageLines], set[int]]:
+               cancel=None, known: dict[tuple[int, int], PageLines] | None = None,
+               ) -> tuple[dict[int, PageLines], set[int]]:
     """Worker thread: these pages read as the finder reads them, each with its turn.
-    Returns (pages read, pages that could not be read)."""
-    got: dict[int, PageLines] = {}
+    Returns (pages read, pages that could not be read). known: what was read before, by
+    (page, turn) (a turn undone is not read again); what is read now is added."""
+    known = {} if known is None else known
+    got = {p: known[p, turns.get(p, 0)] for p in pages if (p, turns.get(p, 0)) in known}
     failed: set[int] = set()
+    todo = [p for p in pages if p not in got]
+    if not todo:
+        return got, failed
     with pymupdf.open(str(pdf_path)) as doc:
-        for p in pages:
+        for p in todo:
             if cancel and cancel():
                 break
             try:
-                got[p] = read_page(doc[p - 1], p, turns.get(p, 0))
+                got[p] = known[p, turns.get(p, 0)] = read_page(doc[p - 1], p, turns.get(p, 0))
             except Exception:  # noqa: BLE001  one unreadable page must not stop the others
                 log.warning("turned page not read again", exc_info=True, extra={"page": p})
                 failed.add(p)
@@ -185,8 +191,8 @@ class StartMove:
     page: int
     old: float          # where it began on the page before the turn (0 = with the page)
     new: float
-    certainty: Certainty
-    why: str
+    ask: bool           # it is a doubt: he is asked about it
+    text: str           # what was measured, for the section's "why"
     title: str = ""
     lost: bool = False  # the cut was not found again: it starts with the page now
 
@@ -218,34 +224,47 @@ def remeasure_starts(plan: BookPlan, pages: dict[int, PageLines],
                 s.why = (s.why + "; " if s.why else "") + why
             continue
         old = s.start_y
-        a, b = copy.copy(prev), copy.copy(s)      # (refine_start sets fields only, no lists)
-        a.end_page, a.end_y, b.start_y = p - 1, 1.0, 0.0
-        b.why = _without_part_way(s.why, p)
-        if p in pages:
-            finder.refine_start(a, b, pages[p])
-        new = b.start_y
+        new, doubt = (finder.measure_start(s, pages[p]) if p in pages else None) or (0.0, False)
         if abs(new - old) < SAME:
             continue
         lost = old > 0.0 and new == 0.0
-        why, cert = b.why, b.certainty
-        if lost:
-            cert = Certainty.CHECK
-            why = (why + "; " if why else "") + LOST.format(p=p)
-        move = StartMove(p, old, new, cert, why, s.title, lost)
+        text = LOST.format(p=p) if lost else finder.part_way_text(p, new, doubt)
+        move = StartMove(p, old, new, lost or doubt, text, s.title, lost)
         _move_start(prev, s, move)
         moves.append(move)
     return moves
 
 
-def apply_moves(sections: list[Section], moves: list[StartMove]) -> None:
-    """The same moves on a copy of the plan Undo keeps, where that section still begins
-    where it did before the turn (the turn stays when an edit is undone)."""
+def apply_moves(sections: list[Section], moves: list[StartMove], his_follow: bool = False) -> None:
+    """These moves on the sections, where a section still begins where it did before: the plan
+    itself (the part search's answer), or a copy of it that Undo or Review keeps (the turn stays
+    when an edit is undone). What each says about its own certainty stays its own.
+
+    his_follow: a line HE drew on the page goes with the print it is on (the part search
+    measured the start on the same page he drew it on). Without it a start with such a line on
+    its page is not moved (a turned page: remeasure_starts asks about it instead)."""
     for m in moves:
         for prev, s in _pairs(sections):
-            if (s.start_page == m.page and abs(s.start_y - m.old) < SAME and _joined_at(prev, s)
-                    and not _his_line_on(prev, s, m.page)):
+            if s.start_page == m.page and abs(s.start_y - m.old) < SAME and _joined_at(prev, s):
+                if his_follow:
+                    _his_lines_follow(prev, s, m)
+                elif _his_line_on(prev, s, m.page):
+                    break
                 _move_start(prev, s, m)
                 break
+
+
+def _his_lines_follow(prev: Section, s: Section, m: StartMove) -> None:
+    """The start of `s` goes down its page: his lines above it are now in the section before, one
+    right at it is the start itself."""
+    above = [x for x in s.subsections if x.by_hand and x.start_page == m.page
+             and m.old + SAME <= x.start_y < m.new - 1e-6]
+    for x in above:
+        if m.new - x.start_y <= partnames.DROP_NEAR:
+            x.start_y = m.new
+        else:
+            s.subsections = [o for o in s.subsections if o is not x]
+            prev.subsections = prev.subsections + [x]
 
 
 def _move_start(prev: Section, s: Section, m: StartMove) -> None:
@@ -254,12 +273,13 @@ def _move_start(prev: Section, s: Section, m: StartMove) -> None:
         if x.start_page == p and abs(x.start_y - m.old) < SAME:
             x.start_y = y               # the chapter's opening part begins with it
     s.start_y = y
-    s.certainty, s.why = m.certainty, m.why
+    s.why = _without_part_way(s.why, p)
+    finder.mark_start(s, m.text, m.ask)
     if y > 0.0:
         prev.end_page, prev.end_y = p, y
     else:
         prev.end_page, prev.end_y = p - 1, 1.0
-    # guesses now outside their chapter go (his lines never: see _his_line_on); the
+    # guesses now outside their chapter go (his lines never: see apply_moves); the
     # turned page's own guesses are looked for again by merge
     prev.subsections = [x for x in prev.subsections if x.by_hand or x.start_page < p
                         or (x.start_page == p and y > 0.0 and x.start_y < y - 1e-6)]

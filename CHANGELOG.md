@@ -4,6 +4,31 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.14.3] - 2026-12-22
+
+- **What you do while Split+ looks for parts is kept.** Names, numbers, ticks and
+  removed chapters changed during the search, and Undo and Review's Cancel after it,
+  no longer lose the parts found or your changes. Pages are read once: a change to
+  the chapters no longer starts the long search again.
+- **Chapter table:** a number you typed or cleared stays, and a chapter whose pages
+  you change keeps its tick, its Part and its own part lines. Your numbers come back
+  when the same book is opened again.
+- **Replace is safer.** An export that stops half-way is recorded, so "Only the
+  missing files" cannot mix old and new. If you changed an exported file yourself
+  (your own notes), Split+ says so and asks before replacing it.
+- **Colours stay as in the book.** On some books tints and watermarks came out paler
+  or darker, a hidden layer could show, and buttons and fill-in boxes were in the
+  first file only. The same for joined PDFs and "One PDF per chapter".
+- Each export is now also compared with the book itself; a page that does not look
+  the same is named in the result.
+- **A scanned page Windows fails to read is read again.** Before, it was taken for an
+  empty page, and a chapter could go to the wrong page and still be called sure. If a
+  page stays unread, the chapters near it are under Questions and Split+ names the page.
+- A renamed PDF opened just as Split+ starts is no longer called missing for a moment.
+- Books made of thousands of little pictures export in seconds, not minutes, and
+  reading pages for parts takes about a fifth less work.
+- Checks: full (tools.checks)
+
 ## [2.14.2] - 2026-12-19
 - **Scanned books export much faster.** Every smaller file is still checked page
   by page against the full one, but a scan that is the very same picture in both

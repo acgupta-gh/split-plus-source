@@ -34,6 +34,7 @@ class Row:
     pages: int | None = None       # how long that makes it
     text: str = ""                 # the first page, as typed
     guess: bool = False            # not typed or confirmed by him: worked out
+    start: int | None = None       # the page its chapter starts on in the plan now; None = not in the plan
 
     @property
     def page(self) -> int | None:
@@ -41,12 +42,24 @@ class Row:
         return int(t) if t.isdecimal() and len(t) < 6 else None
 
 
-def rows_of(plan: BookPlan) -> list[Row]:
-    """The table as it opens: what is known is filled in."""
+def _number_is_his(s: Section, engine: list[Section] | None) -> bool:
+    """He typed this number (or cleared it): Split+ itself gave the chapter another one. A start
+    that was not Split+'s own has his number when it has one."""
+    if engine is None:
+        return False
+    theirs = [x for x in engine if x.start_page == s.start_page] \
+        or [x for x in engine if letters(x.title) and letters(x.title) == letters(s.title)]
+    mine = (s.number or "").strip()
+    return all((x.number or "").strip() != mine for x in theirs) if theirs else bool(mine)
+
+
+def rows_of(plan: BookPlan, engine: list[Section] | None = None) -> list[Row]:
+    """The table as it opens: what is known is filled in. engine: the chapters as Split+ found
+    them, to tell a number he corrected from one the contents page may put right."""
     parts = [s for s in plan.sections if s.kind != SectionKind.FRONT_MATTER]
     if len(plan.listed) < 3:
-        return [Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK)
-                for s in parts]
+        return [Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK,
+                    s.start_page) for s in parts]
     at = {s.start_page: s for s in parts}
     out: list[Row] = []
     for c in plan.listed:
@@ -54,9 +67,14 @@ def rows_of(plan: BookPlan) -> list[Row]:
         if s is None:
             s = next((x for x in parts if x.number and x.number == c.number
                       and similar(letters(x.title), letters(c.title), 0.7)), None)
+        if s is None:       # moved, and its number corrected by him: by its name alone
+            s = next((x for x in parts if _number_is_his(x, engine) and letters(x.title)
+                      and letters(x.title) == letters(c.title)), None)
         row = Row(c.number, c.title, c.printed, c.pages)
         if s is not None:
-            row.text, row.guess = str(s.start_page), s.certainty == Certainty.CHECK
+            row.text, row.guess, row.start = str(s.start_page), s.certainty == Certainty.CHECK, s.start_page
+            if _number_is_his(s, engine):
+                row.number = (s.number or "").strip()     # his correction, not the contents page's again
             if s.title:
                 # the name the screen shows wins: his own, or the engine's repaired one. The
                 # contents page's text can run words together or misread a dash ('Price
@@ -70,7 +88,7 @@ def rows_of(plan: BookPlan) -> list[Row]:
     last = 0
     for r in out:
         if r.page is not None and r.page <= last:
-            r.text, r.guess = "", False
+            r.text, r.guess, r.start = "", False, None
         last = r.page or last
     # sections of the plan the list does not name (Appendix, Project Work, Answers, papers, a
     # back section after the last listed chapter) get a row of their own: never folded into
@@ -80,7 +98,7 @@ def rows_of(plan: BookPlan) -> list[Row]:
     for s in parts:
         if s.start_page in taken or not (s.kind != SectionKind.CHAPTER or (last and s.start_page > last)):
             continue
-        row = Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK)
+        row = Row(s.number or "", s.title, "", None, str(s.start_page), s.certainty == Certainty.CHECK, s.start_page)
         at = next((i for i, r in enumerate(out) if r.page and r.page > s.start_page), len(out))
         out.insert(at, row)
         taken.add(s.start_page)
@@ -149,7 +167,8 @@ def fill(rows: list[Row], n: int) -> int:
 
 def sections_from(rows: list[Row], old: list[Section], n: int) -> list[Section]:
     """The plan the table describes: each row with a page runs to the next one. A chapter
-    that stays where it was keeps all it had (kind, Part, a cut part-way down the page)."""
+    that stays where it was keeps all it had (kind, Part, a cut part-way down the page); one
+    given another page is still that chapter: what it is, and whether he left it out, go with it."""
     was = {s.start_page: s for s in old if s.kind != SectionKind.FRONT_MATTER}
     subs = sorted((x for s in old for x in s.subsections), key=lambda x: (x.start_page, x.start_y))
     out: list[Section] = []
@@ -162,6 +181,10 @@ def sections_from(rows: list[Row], old: list[Section], n: int) -> list[Section]:
             kind = SectionKind.APPENDIX if not r.number.strip() and letters(r.title).startswith("appendix") \
                 else SectionKind.CHAPTER
             new = Section(r.page, n, kind, part=around.part if around is not None else "", source="manual")
+        moved = was.get(r.start) if r.start is not None and r.start != r.page else None
+        if moved is not None:
+            new.kind, new.part, new.included = moved.kind, moved.part, moved.included
+            new.keep_whole, new.hand_only = moved.keep_whole, moved.hand_only
         new.title, new.number, new.paired_with = r.title.strip(), r.number.strip(), None
         new.certainty, new.why = (Certainty.CHECK, FILLED_WHY) if r.guess else (Certainty.SURE, "")
         out.append(new)
@@ -249,7 +272,7 @@ class ChapterTable(QObject):
             return
         self._uid, self._n, self._edits = e.uid, e.plan.page_count, e.edits
         self._listed = len(e.plan.listed) >= 3
-        self._rows = rows_of(e.plan)
+        self._rows = rows_of(e.plan, e.engine_plan[0] if e.engine_plan else None)
         self._start = copy.deepcopy(self._rows)
         self._cur = next((i for i, r in enumerate(self._rows) if not r.page), 0 if self._rows else -1)
         self._push()

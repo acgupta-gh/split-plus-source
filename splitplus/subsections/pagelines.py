@@ -202,7 +202,7 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         return
     pl.ocr_seconds += time.perf_counter() - t0
     # 2) still unread: find the heading-like ink lines and read those
-    pic = read_picture(page, pl.page, extra_rot)
+    pic = read_picture(page, pl.page, extra_rot, img=img)
     pl.ocr_seconds += pic.ocr_seconds
     added = False
     for ln in pic.lines:
@@ -458,8 +458,10 @@ def _mark_layout(lines: list[Line], rules_y: list[float] | None = None) -> None:
 
 
 def read_picture(page: pymupdf.Page, page_no: int, extra_rot: int = 0,
-                 dpi: int = OCR_DPI) -> PageLines:
-    img = render_gray(page, dpi, extra_rot)
+                 dpi: int = OCR_DPI, img: np.ndarray | None = None) -> PageLines:
+    """img: the page as render_gray draws it at dpi, when the caller has it already."""
+    if img is None:
+        img = render_gray(page, dpi, extra_rot)
     H, W = img.shape
     lines, rules = ink_lines(img, dpi)
     if not lines:

@@ -46,6 +46,7 @@ from .. import appinfo
 from ..export import naming, safewrite
 from ..export.exporter import MANIFEST_NAME
 from ..log import get_logger
+from ..pagecopy import copy_pages
 from .coc import CocInfo, parse_coc_name
 from .coc import sort_key as coc_sort_key
 
@@ -96,7 +97,7 @@ class SplitBook:
     fingerprint: str
     source_name: str             # the source PDF's file name
     chapters: list[BookChapter] = field(default_factory=list)
-    status: str = "done"         # the manifest's status ("cancelled": some chapters missing)
+    status: str = "done"         # the manifest's status ("cancelled", "failed": some chapters missing)
 
     @property
     def coc(self) -> CocInfo | None:
@@ -1146,7 +1147,8 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
                 if progress:
                     progress(min(0.95, (k - 1) / max(1, total)), ch.label)
                 first = merged.page_count + 1
-                merged.insert_pdf(d)
+                if d.page_count:
+                    copy_pages(merged, d, 0, d.page_count - 1)
                 sub.extend(_level_safe(d.get_toc(simple=False), first - 1, first, merged.page_count))
             toc.append([1, ch.label, start])
             toc.extend(sub)

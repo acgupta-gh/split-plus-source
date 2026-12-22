@@ -21,7 +21,7 @@ from ..engine import pages as engine_pages
 from ..log import get_logger
 from ..models import BookPlan
 from ..workerguard import exit_with_parent, stop_workers
-from .finder import CANCEL_NOTE, find_subsections, scan_subsections
+from .finder import CANCEL_NOTE, find_subsections, scan_subsections, unread
 
 log = get_logger(__name__)
 SMALL = 40            # up to this many pages: quicker here than starting a helper
@@ -33,27 +33,34 @@ def reading_helpers(cpus: int | None = None) -> int:
     return min(4, (cpus or os.cpu_count() or 2) // 4)
 
 
-def _work(path: str, plan: BookPlan) -> BookPlan:
-    return scan_subsections(path, plan, helpers=reading_helpers()).plan
+def _work(path: str, plan: BookPlan, known: dict | None = None) -> tuple[BookPlan, dict]:
+    scan = scan_subsections(path, plan, helpers=reading_helpers(), known=known)
+    return scan.plan, ({} if known is None else scan.read)
 
 
 def find_subsections_apart(pdf_path, plan: BookPlan, progress: Callable[[float, str], None] | None = None,
-                           cancel: Callable[[], bool] | None = None) -> BookPlan:
-    """find_subsections in a helper process. Same answer; an error in it is raised here."""
-    if not engine_pages.ALLOW_PROCESSES or plan.page_count <= SMALL:
-        return find_subsections(pdf_path, plan, progress, cancel)
+                           cancel: Callable[[], bool] | None = None, known: dict | None = None) -> BookPlan:
+    """find_subsections in a helper process. Same answer; an error in it is raised here.
+    With few pages left to read (known holds the others) it is quicker here."""
+    if not engine_pages.ALLOW_PROCESSES or plan.page_count <= SMALL or (known and unread(plan, known) <= SMALL):
+        return find_subsections(pdf_path, plan, progress, cancel, known)
+
+    def answer(got: tuple[BookPlan, dict]) -> BookPlan:
+        if known is not None:
+            known.update(got[1])
+        return got[0]
     finished = False
     ex = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"), initializer=exit_with_parent)
     try:
-        fut = ex.submit(_work, str(pdf_path), plan)
+        fut = ex.submit(_work, str(pdf_path), plan, known)
         while True:
             try:
-                found = fut.result(timeout=0.25)
+                found = answer(fut.result(timeout=0.25))
                 finished = True
                 return found
             except NotYet:
                 if fut.done():          # finished just now, or the search itself raised a time-out error
-                    found = fut.result()
+                    found = answer(fut.result())
                     finished = True
                     return found
                 if cancel and cancel():

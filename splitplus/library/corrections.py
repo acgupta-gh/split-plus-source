@@ -38,6 +38,7 @@ class Start:
     y: float = 0.0
     certainty: str = "sure"
     source: str = ""
+    number: str | None = None          # its printed number; None = recorded before 2.14.3, not known
 
     @classmethod
     def of(cls, section: Any) -> "Start":
@@ -45,7 +46,7 @@ class Start:
         cert = getattr(section.certainty, "value", section.certainty)
         return cls(int(section.start_page), str(kind), str(section.title or ""),
                    round(float(getattr(section, "start_y", 0.0) or 0.0), 3), str(cert),
-                   str(getattr(section, "source", "") or ""))
+                   str(getattr(section, "source", "") or ""), str(getattr(section, "number", "") or "").strip())
 
 
 def starts_of(sections: Iterable[Any], included_only: bool = False) -> list[Start]:
@@ -59,14 +60,21 @@ class Diff:
     moved: list[dict] = field(default_factory=list)      # {"from": p, "to": q, "kind", "title"}
     retitled: list[dict] = field(default_factory=list)   # {"page", "from", "to"}
     rekinded: list[dict] = field(default_factory=list)   # {"page", "from", "to"}
+    renumbered: list[dict] = field(default_factory=list)  # {"page", "from", "to"}: numbers he typed or cleared
     left_out: list[int] = field(default_factory=list)    # start pages he unticked for export
 
     def empty(self) -> bool:
-        return not (self.added or self.removed or self.moved or self.retitled or self.rekinded or self.left_out)
+        return not (self.added or self.removed or self.moved or self.retitled or self.rekinded
+                    or self.renumbered or self.left_out)
 
     def count(self) -> int:
         return (len(self.added) + len(self.removed) + len(self.moved) + len(self.retitled)
-                + len(self.rekinded) + len(self.left_out))
+                + len(self.rekinded) + len(self.renumbered) + len(self.left_out))
+
+
+def _number(d: Diff, page: int, was: Start, now: Start) -> None:
+    if was.number is not None and now.number is not None and was.number != now.number:
+        d.renumbered.append({"page": page, "from": was.number, "to": now.number})
 
 
 def diff_starts(engine: list[Start], final: list[Start], left_out: Iterable[int] = ()) -> Diff:
@@ -83,6 +91,7 @@ def diff_starts(engine: list[Start], final: list[Start], left_out: Iterable[int]
             d.retitled.append({"page": p, "from": a.title, "to": b.title})
         if a.kind != b.kind:
             d.rekinded.append({"page": p, "from": a.kind, "to": b.kind})
+        _number(d, p, a, b)
     pairs = sorted(((abs(g - n), g, n) for g in gone for n in new
                     if abs(g - n) <= MOVE_REACH and eng[g].kind == fin[n].kind))
     used_g, used_n = set(), set()
@@ -93,6 +102,8 @@ def diff_starts(engine: list[Start], final: list[Start], left_out: Iterable[int]
         used_n.add(n)
         d.moved.append({"from": g, "to": n, "kind": fin[n].kind, "title": fin[n].title,
                         "engine_certainty": eng[g].certainty})
+        _number(d, n, eng[g], fin[n])
+    d.renumbered.sort(key=lambda m: m["page"])
     d.moved.sort(key=lambda m: m["to"])
     d.removed = [asdict(eng[g]) for g in gone if g not in used_g]
     d.added = [asdict(fin[n]) for n in new if n not in used_n]
@@ -184,13 +195,13 @@ def all_records(base: Path | None = None) -> list[dict]:
 def summary(records: list[dict]) -> dict:
     """Totals across books, for tools/corrections_report.py: how often each kind of fix was needed."""
     t = {"books": len(records), "books_corrected": 0, "added": 0, "removed": 0, "moved": 0,
-         "retitled": 0, "rekinded": 0, "left_out": 0, "suggestions_taken": 0, "suggestions_dismissed": 0,
+         "retitled": 0, "rekinded": 0, "renumbered": 0, "left_out": 0, "suggestions_taken": 0, "suggestions_dismissed": 0,
          "turned_by_you": 0, "turns_unknown": 0}
     for r in records:
         last = (r.get("sessions") or [{}])[-1]
         if last.get("changes") or last.get("turned_by_you"):
             t["books_corrected"] += 1
-        for k in ("added", "removed", "moved", "retitled", "rekinded", "left_out",
+        for k in ("added", "removed", "moved", "retitled", "rekinded", "renumbered", "left_out",
                   "suggestions_taken", "suggestions_dismissed", "turned_by_you"):
             t[k] += len(last.get(k) or [])
         if "turned_by_you" not in last and last.get("turns"):

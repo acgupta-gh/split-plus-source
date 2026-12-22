@@ -140,6 +140,17 @@ def compact(text: str) -> str:
     return re.sub(r"[^A-Z]", "", (text or "").translate(_OCR_FIX).upper())
 
 
+@lru_cache(maxsize=None)
+def _letters(form: str) -> tuple[tuple[str, int], ...]:
+    return tuple((c, form.count(c)) for c in dict.fromkeys(form))
+
+
+def _at_most(form: str, line: str) -> int:
+    """No more of form's letters than this can be found in line, in any order. Costs next to
+    nothing beside contained(), which most lines of a page need not go through."""
+    return sum(min(n, line.count(c)) for c, n in _letters(form))
+
+
 def contained(form: str, line: str) -> tuple[float, int]:
     """(share of form's letters found in order in line, letters of line left over)."""
     if not form or not line:
@@ -245,6 +256,9 @@ def _match(line: str, text: str) -> Match | None:
         for form in h.forms:
             if abs(len(line) - len(form)) > max(8, len(form)):
                 continue
+            most = _at_most(form, line)
+            if most / len(form) < _needed(form) or len(line) - most > max(5, int(0.6 * len(form))):
+                continue   # the same two refusals as below, before the slow comparison
             score, extra = contained(form, line)
             if score < _needed(form):
                 continue
@@ -272,6 +286,8 @@ def starts_like(text: str, forms: tuple[str, ...], max_extra: int = 40) -> float
     best = 0.0
     for form in forms:
         head = line[: len(form) + 3]
+        if _at_most(form, head) / len(form) < _needed(form):
+            continue
         score, _ = contained(form, head)
         if score >= _needed(form) and len(line) - len(form) <= max_extra:
             best = max(best, score)

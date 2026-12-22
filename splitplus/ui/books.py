@@ -42,6 +42,14 @@ class BookEntry:
     # since (by him or the page checks) is read again and its guesses replaced (turnedparts)
     guess_turns: dict = field(default_factory=dict)
     turns_checking: bool = False   # turned pages are being read again for their parts
+    # (page, turn) -> what the part search read on it (22 Dec 2026): a search after an edit reads
+    # only pages it has not read yet. Not kept when the window closes
+    part_pages: dict = field(default_factory=dict)
+    # copies of the sections (Undo, Redo, Review's Cancel): those there when the running search
+    # began, which it does not change, and those it could not answer for (their chapters stood
+    # elsewhere): looked at when one becomes the plan again (Backend._look_if_unanswered)
+    answered: list = field(default_factory=list)
+    unanswered: list = field(default_factory=list)
     uid: int = field(default_factory=lambda: next(_ids))
     analyse_cancel: threading.Event = field(default_factory=threading.Event)
     quality_cancel: threading.Event = field(default_factory=threading.Event)

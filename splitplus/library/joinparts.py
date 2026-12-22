@@ -32,6 +32,7 @@ from splitplus import appinfo
 from splitplus.export import safewrite
 from splitplus.fingerprint import FINGERPRINT_BYTES
 from splitplus.log import get_logger
+from splitplus.pagecopy import copy_pages
 
 log = get_logger(__name__)
 
@@ -403,7 +404,7 @@ def join_parts(paths, out_path, drop=(), progress: Progress = None,
             for a, b in _runs(keep):
                 if stopped():
                     raise JoinError("Stopped")
-                out.insert_pdf(src, from_page=a, to_page=b)
+                copy_pages(out, src, a, b)
             toc.append([1, f"Part {i + 1}", joined + 1])
             prev_level = 1
             for entry in src.get_toc(simple=True):

@@ -221,7 +221,8 @@ def test_cancel_leaves_what_the_checks_found_meanwhile(make_backend, tmp_path): 
     ed = b.partsVm
     ed.openFor(0)
     e.plan.sections[0].subsections = [SubSection(2, 0.5, SubKind.OBJECTIVE, "MCQs", Certainty.SURE, "", "MCQs")]
-    ed.guesses_found(e)
+    from splitplus.ui import partanswer
+    partanswer.into_copy(ed.kept_sections(e), e.plan.sections)    # as Backend._parts_done does
     e.plan.fixes.append(PageFix(6, FixKind.ROTATE, 90, "Turned a quarter turn clockwise", True))
     e.page_doubts.append(NeedsYou(7, "Very faint page: it may be blank."))
     b._refresh_plan()

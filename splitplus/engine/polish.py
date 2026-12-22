@@ -729,6 +729,20 @@ def _same_name(a: str, b: str) -> bool:
     return la in lb or lb in la or difflib.SequenceMatcher(None, la, lb, autojunk=False).ratio() >= 0.85
 
 
+UNREAD_NEAR = 3     # pages: how far from an unread page a start is still in doubt
+
+
+def doubt_near_unread(sections: list[Section], unread: list[int]) -> None:
+    """A start with an unread page close by is never SURE: the heading that belongs there,
+    or the one that would have put the start on another page, may be on the unread page."""
+    for s in sections:
+        q = min(unread, key=lambda p: abs(p - s.start_page))
+        if abs(q - s.start_page) <= UNREAD_NEAR:
+            s.certainty = Certainty.CHECK
+            s.why = (f"Page {q} could not be read, so this section may begin on another page. "
+                     f"Check which page is its first. {s.why}").strip()
+
+
 def doubt_against_print(book: Book, sections: list[Section]) -> None:
     """A start may be SURE only when the book's own print agrees with it. When
     the c.k page numbers on the pages after it put the chapter's page 1

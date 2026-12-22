@@ -214,6 +214,18 @@ def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
                 if r["page"] in joined and r["page"] not in moved_from]
     changes += [f"p. {a['page']}: '{a['title']}' starts here" for a in diff.added
                 if a["page"] in cut and a["page"] not in moved_to]
+    # numbers: a start he made has the one he exported; elsewhere only one he typed or cleared
+    # himself is put back, so a number Split+ reads better now is not made worse
+    for p, s in made.items():
+        if p not in moved_to and isinstance(target[p].get("number"), str):
+            s.number = target[p]["number"].strip()
+    his = {r.get("page"): r.get("to") for r in last.get("renumbered") or [] if isinstance(r, dict)}
+    for s in secs:
+        no = his.get(s.start_page)
+        if isinstance(no, str) and no.strip() != (s.number or "").strip():
+            changes.append(f"p. {s.start_page}: " + (f"number '{no.strip()}'" if no.strip() else "no number"))
+            s.number = no.strip()
+            _mark(s, WHY_BOOK)
     # titles, kinds and left-out choices on starts both have
     for s in secs:
         d = target.get(s.start_page)

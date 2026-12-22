@@ -195,6 +195,10 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     fit.doubt_lengths(book, starts)
     sections, mode = build_sections(book, starts, mode_hint)
     tidy.polish(book, sections)
+    plan.unread = sorted(reader.unread)
+    if plan.unread:
+        plan.notes.append(f"Pages that could not be read: {', '.join(map(str, plan.unread))}.")
+        tidy.doubt_near_unread(sections, plan.unread)
     try:
         toc = doc.get_toc()
     except Exception:

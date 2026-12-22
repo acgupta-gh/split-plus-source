@@ -49,13 +49,14 @@ from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, 
 from splitplus.ui.keepopen import Busy, KeepOpen
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.reviewvm import Review
-from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
+from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS, WORDS
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane, Latest
 from splitplus.ui import needs as needwords
-from splitplus.ui import turnedparts
+from splitplus.ui import partanswer, turnedparts
+from splitplus.ui.partanswer import keep_hand_parts as _keep_hand_parts, plan_shape as _plan_shape  # noqa: F401
 from splitplus.ui import pagefix
 from splitplus.pageedits import PageEdits, tilt_value
 from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
@@ -114,41 +115,26 @@ def _default_inspector(path: str, progress, cancel):
     return inspect_book(path, progress=progress, cancel=cancel)
 
 
-def _default_part_finder(path: str, plan: BookPlan, progress, cancel) -> BookPlan:
+def _unread_text(name: str, pages: list[int]) -> str:
+    """Said once when the chapters are found: which pages could not be read."""
+    some = ", ".join(map(str, pages[:8])) + (f" and {len(pages) - 8} more" if len(pages) > 8 else "")
+    one = len(pages) == 1
+    return (f"{'Page' if one else 'Pages'} {some} of '{name}' could not be read, though Split+ tried again. "
+            f"Chapters that begin near {'it' if one else 'them'} are under {WORDS['needs']}. "
+            "“Find chapters again” (F5) tries once more.")
+
+
+def _default_part_finder(path: str, plan: BookPlan, progress, cancel, known=None) -> BookPlan:
     from splitplus.subsections import find_subsections_apart
-    return find_subsections_apart(path, plan, progress, cancel)
+    return find_subsections_apart(path, plan, progress, cancel, known)
+
+
+_default_part_finder.remembers = True      # takes the pages read before (BookEntry.part_pages)
 
 
 SUB_KIND_LABEL = {SubKind.THEORY: "Theory", SubKind.REVISION: "Revision", SubKind.OBJECTIVE: "Objective questions",
                   SubKind.EXERCISES: "Exercises", SubKind.CASE_STUDY: "Case study", SubKind.ANSWERS: "Answers",
                   SubKind.PROJECT: "Project"}
-
-
-def _plan_shape(plan: BookPlan) -> list[tuple]:
-    """What a part search depends on: if this changed while it ran, its answer is stale."""
-    return [(s.start_page, s.end_page, s.kind, s.included, s.certainty, s.start_y, s.end_y, s.title, s.source)
-            for s in plan.sections]
-
-
-def _keep_hand_parts(current: list[Section], found: list[Section], rules: dict | None = None) -> None:
-    """The part search's answer replaces each chapter's parts; the lines HE drew in the parts
-    editor while it ran (by_hand) are carried over, and a guess that is the same part gives way
-    to his (partnames.give_way). (found and current have the same shape: _plan_shape checked it.)
-    And what he decided about parts stays (18 Dec 2026): a guess where he removed a line
-    stays away, a chapter where only his lines cut keeps that, and the new guesses take the
-    names and "cut" of their kind as the book has them now (rules: from his last export,
-    under what the parts carry now)."""
-    now = {**(rules or {}), **partnames.rules_of(current)}
-    for cur, new in zip(current, found):
-        new.hand_only, new.dropped_parts = cur.hand_only, list(cur.dropped_parts or [])
-        new.keep_whole = cur.keep_whole
-        hand = [x for x in cur.subsections if x.by_hand]
-        at = {(x.start_page, round(x.start_y, 4)) for x in hand}
-        rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at
-                and (partnames.at_top(new, x) or not partnames.is_dropped(new, x))]
-        partnames.apply_rules(rest, {**now, **partnames.chapter_rules(cur)})
-        new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))
-        partnames.give_way(new)
 
 
 def whole_file_plan(pdf_path: str, fp: str, pages: int, info=None) -> BookPlan:
@@ -434,6 +420,9 @@ class Backend(QObject):
             pages = f"{pages} · chapter file"
         if e.repaired and pages:      # audit #11: never silent
             pages = f"{pages} · damaged file, repaired"
+        if e.plan.unread and pages:
+            k = len(e.plan.unread)
+            pages = f"{pages} · {k} page{'s' if k > 1 else ''} not read"
         if e.join is not None:
             pages = f"{pages} · joined from {len(e.join.parts)} parts" if pages else f"Joined from {len(e.join.parts)} parts"
         if e.uid == self._export_uid:
@@ -1781,6 +1770,7 @@ class Backend(QObject):
         e.page_doubts = []
         e.report, e.parts_running, e.parts_done = None, False, False
         e.guess_turns, e.turns_checking = {}, False
+        e.part_pages, e.answered, e.unanswered = {}, [], []
         e.exported_to = ""
         e.table_used = e.table_kept = False       # found again: the contents page counts again (audit 2.9 B8)
         e.parts_failed = False
@@ -1991,10 +1981,12 @@ class Backend(QObject):
             self._sel = -1
             self.selectedSectionChanged.emit()
         self._refresh_plan()
-        if e.learned is not None:
-            self.message.emit(e.learned.message(e.name))
+        say = ([_unread_text(e.name, plan.unread)] if plan.unread else []) \
+            + ([e.learned.message(e.name)] if e.learned is not None else [])
+        if say:         # (one message: a second one would take the first one's place)
+            self.message.emit(" ".join(say))
         # the parts inside chapters come first (quick, and they decide what Needs you shows), then the page checks
-        self._parts_lane.submit(lambda: self._parts_job(e, gen))
+        self._look_for_parts(e)
         if not e.whole_file:
             self._quality_lane.submit(lambda: self._quality_job(e, gen))
         elif self._entry() is e or (gen == 1 and e.batch not in self._screen_batches):
@@ -2007,17 +1999,39 @@ class Backend(QObject):
                 self.selectBook(self._entries.index(e))
             self.wholeFileReady.emit(e.uid)
 
+    def _look_for_parts(self, e: BookEntry) -> None:
+        """Look for the parts inside e's chapters, and where chapters begin part-way down a page."""
+        e.parts_running, e.parts_done = True, False
+        e.answered = [c for c in self._plan_copies(e) if not any(c is u for u in e.unanswered)]
+        gen = e.generation
+        self._parts_lane.submit(lambda: self._parts_job(e, gen))
+
+    def _plan_copies(self, e: BookEntry) -> list[list[Section]]:
+        """Every copy of the sections that can become the plan again: Undo's, Redo's, Review's Cancel."""
+        snap = self.partsVm.kept_sections(e)
+        return [step[0] for step in self._kept_steps(e) if step[0] is not None] + ([snap] if snap is not None else [])
+
+    def _look_if_unanswered(self, e: BookEntry) -> None:
+        """The plan is a copy from before the part search answered, whose chapters stood elsewhere:
+        nothing has measured their starts or looked for their parts. Quick: its pages are remembered."""
+        if any(e.plan.sections is c for c in e.unanswered):
+            e.unanswered = [c for c in e.unanswered if c is not e.plan.sections]
+            if not e.parts_running:
+                self._look_for_parts(e)
+
     def _parts_job(self, e: BookEntry, gen: int) -> None:
         """Worker thread: find MCQs, exercises, answers... inside each chapter, and part-page cuts."""
-        cancel = e.quality_cancel
+        cancel, known = e.quality_cancel, e.part_pages
         if cancel.is_set() or e.generation != gen:
             self._post(lambda: self._parts_done(e, gen, None, None, ""))
             return
-        shape = _plan_shape(e.plan)
         work = copy.deepcopy(e.plan)       # the screen keeps editing e.plan; the search gets its own copy
         t0 = time.perf_counter()
         try:
-            found = self._find_parts(work.pdf_path, work, None, cancel.is_set)
+            if getattr(self._find_parts, "remembers", False):
+                found = self._find_parts(work.pdf_path, work, None, cancel.is_set, known)
+            else:
+                found = self._find_parts(work.pdf_path, work, None, cancel.is_set)
         except Exception as ex:  # noqa: BLE001  the parts are a bonus; the chapters stay usable
             log.exception("sub-section search failed", extra={"book": work.pdf_path})
             msg = f"The parts inside the chapters of '{e.name}' could not be found ({ex}); the chapters are fine."
@@ -2026,9 +2040,9 @@ class Backend(QObject):
         log.info("sub-sections found", extra={"book": work.pdf_path, "seconds": round(time.perf_counter() - t0, 2),
                                               "parts": sum(len(s.subsections) for s in found.sections)})
         turns = turnedparts.turns_of(work)      # what each page was read under (a later turn: read again)
-        self._post(lambda: self._parts_done(e, gen, found, shape, "", turns))
+        self._post(lambda: self._parts_done(e, gen, found, work, "", turns))
 
-    def _parts_done(self, e: BookEntry, gen: int, found: BookPlan | None, shape: list | None, msg: str,
+    def _parts_done(self, e: BookEntry, gen: int, found: BookPlan | None, searched: BookPlan | None, msg: str,
                     turns: dict | None = None) -> None:
         if not self._alive(e, gen):
             return
@@ -2039,15 +2053,22 @@ class Backend(QObject):
                 self.message.emit(msg)
             self._refresh_plan()
             return
-        if _plan_shape(e.plan) != shape:
-            # he moved a boundary or confirmed a start while the search ran: its answer no longer fits; ask again
+        if _plan_shape(e.plan) != _plan_shape(searched):
+            # he moved, joined, split or ticked a chapter while the search ran: its answer no longer
+            # fits. Asked again, it reads only the pages it has not read yet
             self._parts_lane.submit(lambda: self._parts_job(e, gen))
             return
-        _keep_hand_parts(e.plan.sections, found.sections, e.plan.parts_rules)
+        # the answer goes INTO the plan as it stands now: a name, a number or a "looks right" he
+        # gave meanwhile stays (22 Dec 2026)
+        moves = partanswer.take(e.plan.sections, found.sections, searched.sections, e.plan.parts_rules)
         e.parts_failed = False
-        e.plan.sections = found.sections
-        self.partsVm.guesses_found(e)
-        self._guesses_into_undo(e)
+        # ... and into the copies made since the search began
+        todo = [c for c in self._plan_copies(e) if not any(c is a for a in e.answered)]
+        for c in todo:
+            partanswer.into_copy(c, e.plan.sections, moves)
+        now = partanswer.shape_of(e.plan.sections)
+        e.unanswered = [c for c in todo if partanswer.shape_of(c) != now]
+        e.answered = []
         e.parts_running, e.parts_done = False, True
         e.guess_turns = dict(turns or {})
         self._check_turned_parts(e)        # a page turned while the search ran
@@ -2066,13 +2087,13 @@ class Backend(QObject):
         if not pages:
             return
         e.turns_checking = True
-        gen, path, shape = e.generation, e.plan.pdf_path, _plan_shape(e.plan)
+        gen, path, shape, known = e.generation, e.plan.pdf_path, _plan_shape(e.plan), e.part_pages
         turns = {p: turnedparts.turns_of(e.plan).get(p, 0) for p in pages}
         cancel = e.quality_cancel
 
         def job() -> None:
             try:
-                got, failed = turnedparts.read_pages(path, pages, turns, cancel.is_set)
+                got, failed = turnedparts.read_pages(path, pages, turns, cancel.is_set, known)
             except Exception:  # noqa: BLE001  the file went away: nothing is changed
                 log.exception("turned pages not read again", extra={"book": path})
                 got, failed = {}, set(pages)
@@ -2093,21 +2114,19 @@ class Backend(QObject):
         # where a chapter begins part-way down a turned page is measured again first: the
         # parts are then looked for between its new start and end (16 Dec 2026)
         moves = turnedparts.remeasure_starts(e.plan, {p: pl for p, pl in got.items() if p in same}, failed & same)
-        if moves:
-            for step in self._kept_steps(e):
-                if step[0]:
-                    turnedparts.apply_moves(step[0], moves)
+        copies = self._plan_copies(e)
+        for c in copies if moves else []:
+            turnedparts.apply_moves(c, moves)
         changed = turnedparts.merge(e.plan, {p: pl for p, pl in got.items() if p in same}, failed & same)
         for p in same:
             if turns[p]:
                 e.guess_turns[p] = turns[p]
             else:
                 e.guess_turns.pop(p, None)
-        if same:
-            self._guesses_into_undo(e, same)
+        for c in copies if same else []:
+            partanswer.into_copy(c, e.plan.sections, pages=same)
         notes = [self._moves_text(moves)] if moves else []   # one notice: a second hides the first
         if changed:
-            self.partsVm.guesses_found(e)
             self.partsVm.guesses_changed(e.uid)
             gone = sorted(failed & same)
             pp = ", ".join(map(str, changed))
@@ -2137,29 +2156,6 @@ class Backend(QObject):
                 out.append(f"Page {m.page} was turned, so where '{m.title}' begins on it was measured "
                            f"again (now {round(m.new * 100)}% down the page).")
         return " ".join(out)
-
-    def _guesses_into_undo(self, e: BookEntry, pages: set[int] | None = None) -> None:
-        """The part search (pages None) or a turned page's read (those pages) answered: the
-        copies of the plan Undo keeps get the same guesses on the chapters that are still where
-        they were. Else Ctrl+Z of an edit made before the answer brought back no guesses at all
-        (they were lost for good), or guesses measured on a page as it was before it was turned
-        (audit 2.9 B3). His own lines in those copies stay; nobody's choice is changed."""
-        def key(s: Section) -> tuple:
-            return s.kind, s.start_page, round(s.start_y, 4), s.end_page, round(s.end_y, 4)
-        live = {key(s): s for s in e.plan.sections if s.kind == SectionKind.CHAPTER}
-        if not live:
-            return
-        for step in self._kept_steps(e):
-            for old in step[0] or []:
-                now = live.get(key(old))
-                if now is None:
-                    continue
-                here = (lambda x: True) if pages is None else (lambda x: x.start_page in pages)
-                keep = [x for x in old.subsections if x.by_hand or not here(x)]
-                at = {(x.start_page, round(x.start_y, 4)) for x in keep}
-                new = [copy.copy(x) for x in now.subsections if not x.by_hand and here(x)
-                       and (x.start_page, round(x.start_y, 4)) not in at]
-                old.subsections = sorted(keep + new, key=lambda x: (x.start_page, x.start_y))
 
     def _quality_job(self, e: BookEntry, gen: int) -> None:
         cancel = e.quality_cancel
@@ -2384,6 +2380,7 @@ class Backend(QObject):
         e.edits += 1
         if what == TABLE_STEP:             # his table's word stands only while a table step does (B8)
             e.table_used = e.table_kept or any(st[3] == TABLE_STEP for st in self._undo.get(e.uid, []))
+        self._look_if_unanswered(e)
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         self.message.emit(f"{word}: {what}.")
@@ -2651,9 +2648,7 @@ class Backend(QObject):
         e.plan.sections, e.plan.suggestions = sections, []
         self._sel = -1
         if not e.parts_running:      # a search still running sees the plan changed and starts over
-            e.parts_running, e.parts_done = True, False
-            gen = e.generation
-            self._parts_lane.submit(lambda: self._parts_job(e, gen))
+            self._look_for_parts(e)
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         count = sum(1 for s in sections if s.kind != SectionKind.FRONT_MATTER)
@@ -2689,9 +2684,7 @@ class Backend(QObject):
         if not e.parts_running:
             # the engine's copy was kept before the parts search: look for the parts again
             # (a search still running sees the plan changed and starts over by itself)
-            e.parts_running, e.parts_done = True, False
-            gen = e.generation
-            self._parts_lane.submit(lambda: self._parts_job(e, gen))
+            self._look_for_parts(e)
         log.info("learned fixes undone", extra={"book": e.name})
         self._refresh_plan()
         self.selectedSectionChanged.emit()
@@ -3818,14 +3811,16 @@ class Backend(QObject):
             self.message.emit(why)
             return
         e = self._entry()
-        choice, self._existing_choice = self._existing_choice or self.settings.if_split, ""
+        said, self._existing_choice = self._existing_choice, ""
+        choice = said or self.settings.if_split
         book_dir = self._book_dir_for(e.plan.pdf_path, self._options())
         if choice in ("ask", "replace", "missing") and other_book_in(book_dir, e.plan.fingerprint):
             # another PDF's export is there: never asked "Replace?", never written over (audit 2.9 F3)
             self._start_export(e, "keep")
             return
-        if choice == "ask" and _has_files(book_dir):
-            self._ask_existing(e, book_dir)
+        if _has_files(book_dir) and (choice == "ask" or (choice == "replace" and not said
+                                                         and self._changed_by_him(e))):
+            self._ask_existing(e, book_dir)     # "Already split: Replace" is no yes to losing his notes
             return
         self._start_export(e, choice)
 
@@ -3943,6 +3938,8 @@ class Backend(QObject):
             elif self.settings.if_split == "ask" and _has_files(
                     self._book_dir_for(e.plan.pdf_path, self.settings.export_options())):
                 skipped.append(f"{name} (already split here)")
+            elif self.settings.if_split == "replace" and self._changed_by_him(e):
+                skipped.append(f"{name} (you changed files there: export it by itself)")
             else:
                 todo.append(e.uid)
         if not todo:
@@ -4014,6 +4011,10 @@ class Backend(QObject):
                             f"overwritten:\n{listed(over)}")
             else:
                 text.append("Replace: no file is overwritten.")
+            mine = self._changed_by_him(e)
+            if mine:
+                text.append(f"You changed {_plural(len(mine), 'file')} there since the last export (your own "
+                            f"notes?). Replace loses those changes; Keep both leaves them:\n{listed(mine)}")
             if gone:
                 # what the last export wrote and this one does not (a renamed chapter, old parts):
                 # removed, so the folder holds this export only (audit 2.9 F1, F2)
@@ -4037,6 +4038,16 @@ class Backend(QObject):
         jobs = _plan_jobs(copy.deepcopy(e.plan), o, book, book_dir)
         _set_recipes(e.plan, jobs)
         return book_dir, jobs, o
+
+    def _changed_by_him(self, e: BookEntry) -> list[Path]:
+        """The files in this book's folder that Replace would write over and he changed since."""
+        from splitplus.export.exporter import changed_by_him
+        try:
+            book_dir, jobs, _o = self._replace_jobs(e)
+            return changed_by_him(jobs, book_dir)
+        except Exception:  # noqa: BLE001  said by the export itself, with the reason
+            log.exception("his changes to the exported files not looked for")
+            return []
 
     def _replace_lists(self, e: BookEntry) -> tuple[list[Path], list[Path], list[Path], int, str]:
         """(files a Replace writes over, the old export's files it takes away, this export's files

@@ -15,7 +15,8 @@ Two rules keep it as strict as drawing the real thing:
 - it can only say "the same". A page that differs in any way is drawn again with its real
   pictures, and that answer counts (compress.verify).
 A stencil (a 1-bit picture painted in the colour of the moment) cannot be see-through: it is
-left as it is, and so is every picture that is not the same bytes in both files.
+left as it is, and so is every picture that is not the same bytes in both files, and every small
+one: drawing it costs less than changing it (a book of 5,000 little pictures took minutes a file).
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import numpy as np
 import pymupdf
 
 SIDE = 128                  # the stand-in's pixels a side
+WORTH_IT = 250_000          # pixels: a smaller picture is drawn as it is
 _REF = re.compile(r"\b(\d+) 0 R\b")
 _DEVICE = {"/DeviceGray": 1, "/DeviceRGB": 3, "/DeviceCMYK": 4}
 
@@ -54,12 +56,18 @@ def _by_content(doc: pymupdf.Document, text: str, seen: dict[int, str]) -> str:
     return _REF.sub(lambda m: "<" + _digest(doc, int(m.group(1)), seen) + ">", text)
 
 
-def pictures(doc: pymupdf.Document) -> dict[int, str]:
-    """The file's pictures that can have a stand-in: {object number: what it holds}."""
-    seen: dict[int, str] = {}
-    return {x: _digest(doc, x, seen) for x in range(1, doc.xref_length())
+def pictures(doc: pymupdf.Document, only=None, seen: dict[int, str] | None = None) -> dict[int, str]:
+    """The file's pictures that can have a stand-in: {object number: what it holds}. only: of these
+    object numbers. seen: what was worked out before for this file (kept up)."""
+    seen = {} if seen is None else seen
+    return {x: _digest(doc, x, seen) for x in (range(1, doc.xref_length()) if only is None else sorted(only))
             if doc.xref_is_stream(x) and doc.xref_get_key(x, "Subtype") == ("name", "/Image")
-            and doc.xref_get_key(x, "ImageMask")[1] != "true"}
+            and doc.xref_get_key(x, "ImageMask")[1] != "true" and _pixels(doc, x) >= WORTH_IT}
+
+
+def _pixels(doc: pymupdf.Document, xref: int) -> int:
+    w, h = (doc.xref_get_key(xref, k) for k in ("Width", "Height"))
+    return int(w[1]) * int(h[1]) if w[0] == h[0] == "int" else WORTH_IT
 
 
 def _put(doc: pymupdf.Document, xref: int, what: str, veil: int) -> None:
@@ -84,15 +92,19 @@ def _veil(doc: pymupdf.Document) -> int:
     return x
 
 
+def put_all(doc: pymupdf.Document, pics: dict[int, str]) -> None:
+    """Stand-ins for these pictures of doc ({object number: what it holds}). doc is changed."""
+    if pics:
+        veil = _veil(doc)
+        for x, what in pics.items():
+            _put(doc, x, what, veil)
+
+
 def stand_in(before: pymupdf.Document, after: pymupdf.Document) -> int:
     """Put stand-ins for the pictures both files hold byte for byte. Both must be copies opened
     only to be compared: they are changed. Returns how many different pictures were proven equal."""
     a, b = pictures(before), pictures(after)
     both = set(a.values()) & set(b.values())
-    if both:
-        for doc, pics in ((before, a), (after, b)):
-            veil = _veil(doc)
-            for x, what in pics.items():
-                if what in both:
-                    _put(doc, x, what, veil)
+    for doc, pics in ((before, a), (after, b)):
+        put_all(doc, {x: what for x, what in pics.items() if what in both})
     return len(both)

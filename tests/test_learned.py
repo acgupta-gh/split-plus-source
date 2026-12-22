@@ -217,3 +217,50 @@ def test_a_publisher_rule_does_not_clear_the_engines_doubt(tmp_path):
     assert [s.certainty for s in moved] == [was[7], was[14], was[21]]
     assert Certainty.CHECK in [s.certainty for s in moved]          # 15 was CHECK in plan_of
     assert all(s.source == learned.SOURCE for s in moved)
+
+
+def test_a_number_he_typed_comes_back_with_the_book(tmp_path):
+    """Review of 2.14.2, point 7: the record had no number, so the file names lost it."""
+    base = tmp_path / "corr"
+
+    def numbered(starts, numbers):
+        plan = plan_of(starts, 25)
+        for s, n in zip(plan.sections, numbers):
+            s.number = n
+        return plan
+    first = engine(numbered([1, 5, 10, 15], ["", "1", "2", "8"]))
+    # 3 typed for a misread 8; chapter 1 moved a page and numbered 11; a new start with a number; 2 kept
+    mine = numbered([1, 4, 10, 15, 20], ["", "11", "2", "3", "4"])
+    d = export(BookPlan(first.pdf_path, first.fingerprint, 25, sections=mine.sections), base, "ABC")
+    assert d.renumbered == [{"page": 4, "from": "1", "to": "11"}, {"page": 15, "from": "8", "to": "3"}]
+    again = numbered([1, 5, 10, 15], ["", "1", "II", "8"])          # Split+ reads chapter 2's another way now
+    got = learned.apply_learned(again, "ABC", base=base, records=[])
+    assert [(s.start_page, s.number) for s in again.sections] == [
+        (1, ""), (4, "11"), (10, "II"), (15, "3"), (20, "4")]
+    assert any("number '3'" in c for c in got.changes)
+
+
+def test_a_number_he_cleared_stays_cleared_and_an_old_record_changes_none(tmp_path):
+    import json
+    base = tmp_path / "corr"
+    first = engine(plan_of([1, 5, 10], 20))
+    first.sections[1].number, first.sections[2].number = "1", "2"
+    engine(first)
+    mine = copy.deepcopy(first)
+    mine.sections[2].number = ""
+    export(mine, base, "ABC")
+    again = copy.deepcopy(first)
+    learned.apply_learned(again, "ABC", base=base, records=[])
+    assert [s.number for s in again.sections] == ["", "1", ""]
+    # recorded before 2.14.3: no numbers in it at all
+    (path,) = base.glob("*.json")
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    for group in [*rec["engine_starts"].values(), *(x["final_starts"] for x in rec["sessions"])]:
+        for start in group:
+            del start["number"]
+    for x in rec["sessions"]:
+        del x["renumbered"]
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    old = copy.deepcopy(first)
+    assert learned.apply_learned(old, "ABC", base=base, records=[]).count == 0
+    assert [s.number for s in old.sections] == ["", "1", "2"]

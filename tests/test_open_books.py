@@ -127,8 +127,13 @@ def test_kept_a_moment_after_each_change_so_a_crash_loses_nothing(session, tmp_p
     _sure_book(b, tmp_path / "a.pdf")
     b.selectSection(0)
     b.renameSection("Kept", "1")
-    names = lambda: (session.folder / "list.json").exists() and any(  # noqa: E731
-        '"Kept"' in p.read_text(encoding="utf-8") for p in session.folder.glob("*.json"))
+
+    def names() -> bool:
+        try:
+            return (session.folder / "list.json").exists() and any(
+                '"Kept"' in p.read_text(encoding="utf-8") for p in session.folder.glob("*.json"))
+        except PermissionError:         # looked at in the instant it is written over
+            return False
     assert wait_until(names, 10)                                   # no closing: as if it had crashed
     c = session()
     assert c._entries[0].plan.sections[0].title == "Kept" and c.unexportedCount == 1
@@ -534,6 +539,23 @@ def test_a_renamed_pdf_opened_from_explorer_as_split_plus_starts(session, tmp_pa
     time.sleep(waits)
     assert wait_until(lambda: len(c._entries) == 1 and ready(c, c._entries[0]))
     assert "My own name" in _names(c) and not any("could not be opened" in s for s in c.said)
+
+
+def test_a_renamed_pdf_is_not_called_missing_on_a_busy_pc(session, tmp_path, monkeypatch):
+    """The renamed PDF is already added, but its turn to be looked at comes late."""
+    path = _unfinished(session, tmp_path)
+    shutil.move(path, tmp_path / "renamed.pdf")
+    c = session(back=False)
+    real = c._keep.waiting
+
+    def late(fp):
+        time.sleep(1.0)
+        return real(fp)
+    monkeypatch.setattr(c._keep, "waiting", late)
+    c.bring_back_books()
+    c.add_paths([tmp_path / "renamed.pdf"])
+    assert wait_until(lambda: len(c._entries) == 1 and ready(c, c._entries[0]) and any("are back" in s for s in c.said))
+    assert "My own name" in _names(c) and not any("could not be opened" in s for s in c.said), c.said
 
 
 def test_closing_during_the_page_checks_is_not_a_crash(session, tmp_path):

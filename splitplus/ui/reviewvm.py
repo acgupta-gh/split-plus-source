@@ -476,18 +476,11 @@ class Review(PartsEditor):
                       "taken": list(e.suggestions_taken), "dismissed": list(e.suggestions_dismissed),
                       "pages": self._page_states(e), "doubts": list(e.page_doubts)}
 
-    def guesses_found(self, e: "BookEntry") -> None:
-        """The part search (or a turned page's) answered while the screen is open: the new
-        guesses are nobody's change, so Cancel must not take them away again."""
-        if not self._open or e.uid != self._uid or not self._snap:
-            return
-        live = {(s.start_page, round(s.start_y, 4)): s for s in e.plan.sections}
-        for old in self._snap["sections"]:
-            now = live.get((old.start_page, round(old.start_y, 4)))
-            if now is not None:
-                hand = [x for x in old.subsections if x.by_hand]
-                guesses = [copy.copy(x) for x in now.subsections if not x.by_hand]
-                old.subsections = sorted(hand + guesses, key=lambda x: (x.start_page, x.start_y))
+    def kept_sections(self, e: "BookEntry") -> list[Section] | None:
+        """The chapters Cancel would put back. What the part search (or a turned page's) finds
+        while the screen is open goes into them as well: it is nobody's change, so it is not
+        counted as one, and Cancel must not take it away again."""
+        return self._snap["sections"] if self._open and e.uid == self._uid and self._snap else None
 
     def _changed_pages(self, e: "BookEntry") -> list[tuple[int, FixKind]]:
         """Pages he turned, left out or answered about since the screen opened. A fix the page
@@ -558,6 +551,7 @@ class Review(PartsEditor):
         e.suggestions_taken, e.suggestions_dismissed = snap["taken"], snap["dismissed"]
         self.close()
         b._sel = b._sel if b._sel < len(e.plan.sections) else -1
+        b._look_if_unanswered(e)
         b._refresh_plan()
         b.selectedSectionChanged.emit()
         b.message.emit("Your changes in Review were thrown away. Ctrl+Z brings them back.")
