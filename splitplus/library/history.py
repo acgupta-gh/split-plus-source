@@ -5,7 +5,9 @@ output folder, date, number of files, app version. Writes go to a temp file
 in the same folder and are then renamed over the old one (the previous good
 copy is kept as library.json.bak). A damaged file is never fatal: it is kept
 aside as library.json.corrupt-<time>, the .bak is used if it is good,
-otherwise the history starts empty; either way it is logged.
+otherwise the history starts empty; either way it is logged. A file another
+program holds is not damaged (held.py): it is left alone, a split recorded
+meanwhile is kept beside it, and the history is read as soon as it can be.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from pathlib import Path
 
 from .. import appinfo
 from ..log import get_logger
+from . import held
 from .identity import Signature, identify, same_content
 
 log = get_logger(__name__)
@@ -60,6 +63,8 @@ class SplitRecord:
 class Library:
     path: Path
     records: list[SplitRecord] = field(default_factory=list)
+    busy: bool = False      # held by another program when it was opened: records lacks what it holds
+    _waiting: list[Path] = field(default_factory=list, repr=False)     # kept beside it meanwhile (held.py)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # ------------------------------------------------------------ load / save
@@ -67,11 +72,53 @@ class Library:
     @classmethod
     def open(cls, path: str | Path | None = None) -> "Library":
         lib = cls(Path(path) if path else appinfo.data_dir() / FILE_NAME)
-        lib.records = lib._load()
+        try:
+            old = lib._load()
+        except held.Busy as e:
+            lib.busy, old = True, []
+            log.warning("library file held by another program; not read yet",
+                        extra={"path": str(lib.path), "error": repr(e)})
+        lib.records = lib._with_waiting(old)
         return lib
 
-    def _read(self, p: Path) -> list[SplitRecord]:
-        data = json.loads(p.read_text(encoding="utf-8"))
+    @staticmethod
+    def _key(r: SplitRecord) -> tuple:
+        return (r.fingerprint, r.date, r.output_folder, r.source_path)
+
+    def _with_waiting(self, records: list[SplitRecord]) -> list[SplitRecord]:
+        """... and the splits kept beside the file while it was held."""
+        for p in held.waiting(self.path):
+            try:
+                got = self._read(p)
+            except Exception as e:  # noqa: BLE001  left where it is
+                log.warning("a split kept beside the library was not read", extra={"path": str(p), "error": repr(e)})
+                continue
+            self._waiting.append(p)
+            known = {self._key(r) for r in records}
+            records = records + [r for r in got if self._key(r) not in known]
+        return records
+
+    def catch_up(self) -> bool:
+        """Held when it was opened: read it now, if it can be read at once. True = it came back."""
+        if not self.busy or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._catch_up(0)
+            return True
+        except held.Busy:
+            return False
+        finally:
+            self._lock.release()
+
+    def _catch_up(self, tries: int | None = None) -> None:
+        old = self._load(tries)
+        known = {self._key(r) for r in old}
+        self.records = old + [r for r in self.records if self._key(r) not in known]
+        self.busy = False
+        log.info("library file read after it was held", extra={"records": len(self.records)})
+
+    def _read(self, p: Path, tries: int | None = None) -> list[SplitRecord]:
+        data = json.loads(held.read_text(p, tries))
         if not isinstance(data, dict) or not isinstance(data.get("splits"), list):
             raise ValueError("not a Split+ library file")
         out = []
@@ -83,11 +130,14 @@ class Library:
                 signature=d.get("signature") if isinstance(d.get("signature"), dict) else None))
         return out
 
-    def _load(self) -> list[SplitRecord]:
+    def _load(self, tries: int | None = None) -> list[SplitRecord]:
+        """The file's entries. Raises held.Busy when another program holds it."""
         if not self.path.exists():
             return []
         try:
-            return self._read(self.path)
+            return self._read(self.path, tries)
+        except held.Busy:
+            raise
         except Exception as e:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             kept = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
@@ -114,6 +164,8 @@ class Library:
             self._save_locked()
 
     def _save_locked(self) -> None:
+        if self.busy:                  # never written from what was not read: raises while it is held
+            self._catch_up()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data = {"schema": SCHEMA, "app_version": appinfo.VERSION,
                 "splits": [asdict(r) for r in self.records[-MAX_ENTRIES:]]}
@@ -131,6 +183,7 @@ class Library:
                 except Exception:
                     pass
             _replace(tmp, self.path)
+            self._waiting = held.done_waiting(self._waiting)
         finally:
             if tmp.exists():
                 try:
@@ -159,7 +212,12 @@ class Library:
             signature=signature.to_dict() if signature else None)
         with self._lock:
             self.records.append(rec)
-            self._save_locked()
+            try:
+                self._save_locked()
+            except OSError as e:       # held by another program: beside it, so that closing loses nothing
+                self._waiting.append(held.put_waiting(self.path, {"schema": SCHEMA, "splits": [asdict(rec)]}))
+                log.warning("library file held by another program; the split is kept beside it",
+                            extra={"path": str(self.path), "error": repr(e)})
         log.info("split recorded", extra={"source": str(source_pdf), "files": files})
         return rec
 

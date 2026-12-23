@@ -47,6 +47,7 @@ from ..export import naming, safewrite
 from ..export.exporter import MANIFEST_NAME
 from ..log import get_logger
 from ..pagecopy import copy_pages
+from . import held
 from .coc import CocInfo, parse_coc_name
 from .coc import sort_key as coc_sort_key
 
@@ -779,15 +780,18 @@ MADE_FILE = "chapter_files_made.json"
 @dataclass
 class MadeFiles:
     """The chapter-folder copies and "All books" PDFs Split+ itself wrote:
-    %LOCALAPPDATA%\\SplitPlus\\chapter_files_made.json, path -> size + sha256.
+    %LOCALAPPDATA%\\SplitPlus\\chapter_files_made.json, path -> size + sha256 + owners.
 
     Such a file may be replaced by a newer one of the same name (temp then rename), but
     only while its bytes are still exactly the ones Split+ wrote. A file it did not make,
-    or one changed since, is never touched (the new one gets ' (2)'). A damaged record is
-    set aside and the record starts empty, which only means nothing is replaced."""
+    or one changed since, is never touched (the new one gets ' (2)'). `owners` says which
+    book's chapter a copy is (its fingerprint, chapter and piece): two books of one name have
+    files of one name, and each replaces only its own (review of 2.14, point 18). A copy with
+    no owner on record (made before 2.14.4) is not replaced. A damaged record is set aside and the record starts empty, which only means nothing is replaced."""
     path: Path
     files: dict[str, dict] = field(default_factory=dict)
-    _fresh: set = field(default_factory=set, repr=False)     # written in this run
+    unread: bool = False     # held by another program: nothing is replaced, and it is not written over
+    _fresh: set = field(default_factory=set, repr=False)     # written, or found the same, in this run
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @classmethod
@@ -804,13 +808,15 @@ class MadeFiles:
         if not self.path.exists():
             return {}
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(held.read_text(self.path))
             files = data.get("files") if isinstance(data, dict) else None
             if not isinstance(files, dict):
                 raise ValueError("not a Split+ record")
-            return {str(k): {"size": int(v["size"]), "sha256": str(v["sha256"])}
+            return {str(k): {"size": int(v["size"]), "sha256": str(v["sha256"]),
+                             "owners": [str(x) for x in v.get("owners") or []]}
                     for k, v in files.items()}
         except OSError as e:
+            self.unread = True
             log.warning("record of made chapter files could not be read; nothing will be replaced",
                         extra={"path": str(self.path), "error": repr(e)})
             return {}
@@ -826,13 +832,15 @@ class MadeFiles:
                         extra={"path": str(self.path), "kept_as": str(kept or ""), "error": repr(e)})
             return {}
 
-    def may_replace(self, p: Path) -> bool:
-        """True when p is a file Split+ wrote in an EARLIER run and it still holds exactly
-        those bytes. A file written in this run is never replaced (two chapters given one
+    def may_replace(self, p: Path, owner: str = "") -> bool:
+        """True when p is a file Split+ wrote in an EARLIER run, for this owner and no other
+        ("" = a joined PDF, which has none), and it still holds exactly those bytes. A file written in this run is never replaced (two chapters given one
         name keep both, as ' (2)')."""
         key = self._key(p)
         rec = self.files.get(key)
         if rec is None or key in self._fresh or not Path(p).is_file():
+            return False
+        if rec.get("owners", []) != ([owner] if owner else []):
             return False
         try:
             if Path(p).stat().st_size != rec["size"]:
@@ -841,15 +849,28 @@ class MadeFiles:
         except OSError:
             return False
 
-    def add(self, p: Path, size: int, sha: str) -> None:
+    def add(self, p: Path, size: int, sha: str, owner: str = "") -> None:
         with self._lock:
             key = self._key(p)
-            self.files[key] = {"size": int(size), "sha256": str(sha)}
+            self.files[key] = {"size": int(size), "sha256": str(sha), "owners": [owner] if owner else []}
             self._fresh.add(key)
+
+    def claim(self, p: Path, owner: str) -> None:
+        """This owner's file is there already, the very same bytes: it counts on it too, so
+        nobody else may replace it (in this run or later)."""
+        with self._lock:
+            key = self._key(p)
+            self._fresh.add(key)
+            rec = self.files.get(key)
+            if rec is not None and owner and owner not in rec.setdefault("owners", []):
+                rec["owners"].append(owner)
 
     def save(self) -> None:
         """Atomic (temp then rename). A failure is logged, never fatal: a file left out
         of the record only means it is not replaced next time."""
+        if self.unread:
+            log.warning("record of made chapter files was held; left as it is", extra={"path": str(self.path)})
+            return
         with self._lock:
             # files no longer there are forgotten, so the record does not grow for ever
             self.files = {k: v for k, v in self.files.items() if os.path.isfile(k)}
@@ -927,9 +948,9 @@ def _same_copy_there(final: Path, size: int, sha: str) -> Path | None:
     return None
 
 
-def _replaceable(final: Path, made: "MadeFiles | None") -> Path | None:
-    """The file to write over: 'final' or the first 'final (n)' that Split+ made in an
-    earlier run and that is unchanged since, looking only up to the first free name. None
+def _replaceable(final: Path, made: "MadeFiles | None", owner: str = "") -> Path | None:
+    """The file to write over: 'final' or the first 'final (n)' that Split+ made for this
+    owner in an earlier run and that is unchanged since, looking only up to the first free name. None
     = write to a new name as before (a file he made or changed is never touched)."""
     if made is None:
         return None
@@ -937,21 +958,23 @@ def _replaceable(final: Path, made: "MadeFiles | None") -> Path | None:
         cand = final if n == 1 else final.with_name(f"{final.stem} ({n}){final.suffix}")
         if not os.path.lexists(cand):
             return None
-        if made.may_replace(cand):
+        if made.may_replace(cand, owner):
             return cand
     return None
 
 
 def _copy(src: Path, final: Path, cancel: Cancel | None,
-          made: "MadeFiles | None" = None) -> tuple[Path | None, int, str]:
+          made: "MadeFiles | None" = None, owner: str = "") -> tuple[Path | None, int, str]:
     """Copy src to final via a temp file. (path written or None if an identical
     copy is already there, size, sha256). Never replaces an existing file, except
-    one that `made` says Split+ wrote and that is unchanged since (audit F6)."""
+    one that `made` says Split+ wrote for this owner and that is unchanged since (audit F6)."""
     size, sha = _hash(src)
     same = _same_copy_there(final, size, sha)
     if same is not None:
+        if made is not None:
+            made.claim(same, owner)
         return None, size, sha
-    old = _replaceable(final, made)
+    old = _replaceable(final, made, owner)
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = safewrite.temp_path_in(final.parent)
     try:
@@ -968,7 +991,7 @@ def _copy(src: Path, final: Path, cancel: Cancel | None,
         else:
             written = safewrite.finalize(tmp, final, overwrite=False, protect=(src,))
         if made is not None:
-            made.add(written, size, sha)
+            made.add(written, size, sha, owner)
         return written, size, sha
     finally:
         if tmp.exists():
@@ -1042,7 +1065,7 @@ def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Pa
                     continue
                 final = folder / (stem + ".pdf")
                 try:
-                    written, _, _ = _copy(src, final, cancel, made)
+                    written, _, _ = _copy(src, final, cancel, made, f"{ch.fingerprint}|{ch.key}|{k}")
                 except OSError as e:
                     log.warning("chapter copy failed", exc_info=True,
                                 extra={"source": str(src), "target": str(final)})

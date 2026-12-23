@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from splitplus.library import corrections
+from splitplus.library import corrections, held
 from splitplus.library.coc import parse_coc_name
 from splitplus.log import get_logger
 from splitplus.models import BookPlan, Certainty, Section, SectionKind, SubKind, SubSection
@@ -58,6 +58,7 @@ class Learned:
     rules: list[ShiftRule] = field(default_factory=list)
     turns: dict[int, int] = field(default_factory=dict)  # same book: page -> degrees he exported (2.4)
     page_edits: object = None   # same book: his moved / replaced / inserted pages (2.10), a PageEdits
+    busy: bool = False          # his record of this book is held by another program: nothing was applied
 
     @property
     def count(self) -> int:
@@ -495,6 +496,9 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
                                                      "changes": len(out.changes)})
         elif out.origin == "book":
             out.origin = ""
+    except held.Busy:                # there is a record: not the publisher's rules in its place
+        log.warning("his earlier fixes could not be read just now", extra={"book": book})
+        return Learned(busy=True)
     except Exception:  # noqa: BLE001  learning is a bonus: never cost him the engine's plan
         log.exception("learned fixes failed; the engine's plan is kept", extra={"book": book})
         plan.sections, plan.suggestions = before, before_sugg

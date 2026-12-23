@@ -302,7 +302,8 @@ class PartsEditor(QObject):
             return
         files = self._as_files()
         top_sub = self._sub_at_top()
-        numbered = chapter_parts(s, only_hand=True if self._only_hand() else None) if files and not s.whole else []
+        numbered = chapter_parts(s, only_hand=True if self._only_hand() else None,
+                                 rescans=self._b._entry().plan.page_edits.replaced) if files and not s.whole else []
         number_of: dict[tuple[int, float], int] = {(p0, round(y0, 6)): n
                                                    for n, (p0, y0, *_x) in enumerate(numbered, start=1)}
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -422,7 +423,7 @@ class PartsEditor(QObject):
         if s is None or not s.start_page <= page <= s.end_page:
             return None, ""
         try:
-            sy, why = cutline.snap(self.gaps(page), y)
+            sy, why = (0.0, "") if self._rescanned(page) else cutline.snap(self.gaps(page), y)
         except Exception as e:  # noqa: BLE001
             log.exception("page gaps could not be measured", extra={"page": page})
             return None, f"Page {page} could not be read to find the white space between lines ({e})."
@@ -435,6 +436,15 @@ class PartsEditor(QObject):
             return None, "Nothing of this chapter is below that line."
         return at, ""
 
+    def _rescanned(self, page: int) -> bool:
+        """His rescan stands for this page: it is saved whole, so a part can only begin at its top."""
+        e = self._b._entry()
+        return bool(e and e.has_plan and page in e.plan.page_edits.replaced)
+
+    def _say_rescan(self, page: int) -> None:
+        if self._rescanned(page):
+            self._b.message.emit(f"Page {page} is your rescan, which is saved whole: the part begins at its top.")
+
     def _existing(self, at: tuple[int, float], but: SubSection | None = None) -> SubSection | None:
         s = self._section
         return next((x for x in s.subsections if x is not but and x.start_page == at[0]
@@ -443,7 +453,7 @@ class PartsEditor(QObject):
     def _edit(self, what: str) -> bool:
         b = self._b
         e = b._entry()
-        if not self._open or not e or e.uid != self._uid or e.uid == b._export_uid:
+        if not self._open or not e or e.uid != self._uid or b._exporting_now(e):
             return False
         b._remember(what)
         return True
@@ -474,6 +484,7 @@ class PartsEditor(QObject):
         self._wants_parts()
         self._sel, self._sel_top = sub, False
         self._b._refresh_plan()
+        self._say_rescan(at[0])
 
     @Slot(int, int, float)
     def move(self, k: int, page: int, y: float) -> None:
@@ -507,6 +518,7 @@ class PartsEditor(QObject):
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._sel, self._sel_top = sub, False
         self._b._refresh_plan()
+        self._say_rescan(at[0])
 
     @Slot(int)
     def select(self, key: int) -> None:
@@ -562,6 +574,10 @@ class PartsEditor(QObject):
             s.subsections.insert(0, sub)
         else:
             partnames.set_name(sub, name)
+            if self._rescanned(sub.start_page) and 0.0 < sub.start_y and not self._sel_top \
+                    and self._existing((sub.start_page, 0.0), but=sub) is None:
+                sub.start_y = 0.0          # his line now, on a page saved whole (as keep puts it)
+                s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
             sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         self._b._refresh_plan()
 
@@ -608,6 +624,7 @@ class PartsEditor(QObject):
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         self._b._refresh_plan()
+        self._say_rescan(at[0])
 
     @Slot()
     def remove(self) -> None:

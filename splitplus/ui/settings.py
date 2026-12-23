@@ -3,7 +3,9 @@
 The same file holds the updater's `update_feed_url` (splitplus.update.config
 reads it), so saving keeps every key this module does not know about.
 Writes are atomic: a temp file in the same folder, then os.replace, so a
-crash mid-save never leaves a half-written settings file.
+crash mid-save never leaves a half-written settings file. A file another program
+holds (library/held.py) is not damaged and not missing: the usual settings stand in
+until it can be read, and they are never written over his.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from typing import Any, ClassVar
 
 from ..export import ExportOptions, PaperLayout, Preset
 from ..export.options import COMPRESSIONS, Compression, MidPage
+from ..library import held
 from ..log import get_logger
 from ..subsections import partnames
 from ..update.config import CONFIG_KEY as FEED_KEY
@@ -125,21 +128,28 @@ class Settings:
     # Not saved (a ClassVar is not a field): set by load() when the file was damaged and set
     # aside, so the screen can tell him ONCE that his settings went back to the defaults.
     reset_reason: ClassVar[str] = ""
+    # Not saved: his file is there but another program held it, so these are the usual settings
+    # standing in for his (`_base`: as they were then). save() never writes them over his.
+    unread: ClassVar[bool] = False
+    _base: ClassVar[dict] = {}
 
     # ---- file -----------------------------------------------------------
     @classmethod
-    def load(cls, path: Path | None) -> "Settings":
+    def load(cls, path: Path | None, tries: int | None = None) -> "Settings":
         s = cls()
         if path is None:
             return s
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            data = json.loads(held.read_text(Path(path), tries))
         except FileNotFoundError:
             return s
         except ValueError:            # cut short or garbled (e.g. the PC switched off mid-save)
             return cls._damaged(Path(path))
-        except OSError:               # locked or no access: not damaged, leave it alone
-            log.warning("settings unreadable; using defaults", extra={"path": str(path)})
+        except OSError as e:          # held by another program, or no access: not damaged, leave it alone
+            log.warning("settings held by another program; the usual ones for now",
+                        extra={"path": str(path), "error": repr(e)})
+            s.welcome_seen = True     # someone with a settings file is not new
+            s.unread, s._base = True, asdict(s)
             return s
         if not isinstance(data, dict):
             return cls._damaged(Path(path))
@@ -187,21 +197,35 @@ class Settings:
                     extra={"path": str(path), "kept_as": str(kept) if kept else ""})
         return s
 
+    def catch_up(self, path: Path, tries: int | None = None) -> bool:
+        """His file was held when Split+ started: read it now, keeping what he changed since.
+        False = still held."""
+        his = Settings.load(path, tries)
+        if his.unread:
+            return False
+        for name, now in asdict(self).items():
+            if now == self._base.get(name):
+                setattr(self, name, getattr(his, name))
+        self.unread, self.reset_reason = False, his.reset_reason
+        log.info("settings read after they were held")
+        return True
+
     def save(self, path: Path | None) -> None:
-        """Atomic write; keeps keys written by other parts (and newer versions)."""
+        """Atomic write; keeps keys written by other parts (and newer versions). Raises OSError
+        when another program holds the file; nothing is written then."""
         if path is None:
             return
         path = Path(path)
+        if self.unread and not self.catch_up(path, 1):
+            raise held.Busy("the settings file is held by another program")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(held.read_text(path, 1))
             if not isinstance(data, dict):
                 raise ValueError("not a settings object")
         except FileNotFoundError:
             data = {}
         except ValueError:            # damaged: keep a copy before it is written over
             set_aside(path)
-            data = {}
-        except OSError:
             data = {}
         mine = asdict(self)
         feed = mine.pop("update_feed_url")

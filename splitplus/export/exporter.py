@@ -20,7 +20,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 import pymupdf
 
@@ -384,7 +384,8 @@ def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> l
             # lines he drew make files
             jobs.extend(_sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
                                   book, num, title or stem, crop, part,
-                                  only_hand=None if o.subsection_files else True))
+                                  only_hand=None if o.subsection_files else True,
+                                  rescans=plan.page_edits.replaced))
     _unique_stems(jobs, reserved={naming.safe_name(f"{book} - {INDEX_SUFFIX}").lower()}, book_dir=book_dir)
     return jobs
 
@@ -403,7 +404,19 @@ def _seg(s: Section, crop: bool, label: str) -> _Seg:
     return _Seg(s, s.start_page, y0, s.end_page, y1, label, subs)
 
 
-def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, float, int, float, SubSection | None]]:
+def rescanned_guesses(s: Section, rescans: Collection[int]) -> list[SubSection]:
+    """The guesses that would cut this chapter part-way down a page he replaced by a rescan. Each
+    was measured on the book's page, and a rescan is saved whole: its part begins with that page
+    (chapter_parts), and he is told (review of 2.14, point 14)."""
+    if s.whole or s.kind != SectionKind.CHAPTER or getattr(s, "hand_only", False):
+        return []
+    return [x for x in s.subsections if not x.by_hand and getattr(x, "cut", True) and x.start_page in rescans
+            and 1e-6 < x.start_y < 1 - 1e-6 and (s.start_page, s.start_y) < (x.start_page, x.start_y)
+            < (s.end_page, s.end_y)]
+
+
+def chapter_parts(s: Section, only_hand: bool | None = None, rescans: Collection[int] = (),
+                  ) -> list[tuple[int, float, int, float, SubSection | None]]:
     """The parts a chapter is cut into, in order: (p0, y0, p1, y1, its sub-section).
 
     Which lines cut (18 Dec 2026, his pick: guesses KEEP cutting when he touches one):
@@ -420,7 +433,11 @@ def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, 
     ("Theory"), a guess or not, as the parts editor shows it; with none there it
     has no sub-section (None) and so no name. A sub-section that begins at the
     very foot of a page begins at the top of the next. Parts with nothing in them
-    are left out. Fewer than two parts = the chapter is one piece."""
+    are left out. Fewer than two parts = the chapter is one piece.
+
+    rescans: the pages he replaced by a rescan, which is saved whole. A guess part-way down
+    one begins with that page (the last one there, when there are several), unless a line of
+    his begins there: his wins. A line of HIS part-way down one is left: the export refuses it."""
     def at(page: int, y: float) -> tuple[int, float]:
         return (page + 1, 0.0) if y >= 1.0 - 1e-6 else (page, max(0.0, y))
 
@@ -435,6 +452,10 @@ def chapter_parts(s: Section, only_hand: bool | None = None) -> list[tuple[int, 
         if not sub.by_hand and (only_hand or not getattr(sub, "cut", True)):
             continue
         a = at(sub.start_page, sub.start_y)
+        if not sub.by_hand and a[0] in rescans and start <= a < end and a[1] > 0.0:
+            a = max(start, (a[0], 0.0))
+            if any(m == a and x is not None and x.by_hand for m, x in marks):
+                continue
         if start <= a < end:
             marks.append((a, sub))
     if not marks or marks[0][0] > start:
@@ -468,10 +489,11 @@ def _part_folder(folder: Path, pattern: str, book: str, num: int, title: str) ->
 
 def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_pattern: str,
               book: str, num: int, title: str, crop: bool, part: str = "",
-              pfolder: Path | None = None, only_hand: bool | None = None) -> list[_Job]:
+              pfolder: Path | None = None, only_hand: bool | None = None,
+              rescans: Collection[int] = ()) -> list[_Job]:
     """One extra file per part of a chapter, in a folder named like the chapter
     (or in pfolder when given: a chapter file split later)."""
-    parts = chapter_parts(s, only_hand=only_hand)
+    parts = chapter_parts(s, only_hand=only_hand, rescans=rescans if crop else ())
     if len(parts) < 2:
         return []
     out: list[_Job] = []
@@ -1516,6 +1538,11 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
+            if o.subsection_files and MidPage(o.mid_page) == MidPage.CROP and not o.whole_file:
+                for s in plan.sections:
+                    for x in rescanned_guesses(s, plan.page_edits.replaced) if s.included else ():
+                        run.warnings.append(f"“{x.label}” begins at the top of page {x.start_page}: "
+                                            "that page is your rescan, which is saved whole.")
             if run.unlike:
                 ps = sorted(set(run.unlike))
                 log.warning("pages look different from the book", extra={"pages": ps[:50], "count": len(ps)})

@@ -27,12 +27,12 @@ from PySide6.QtQuick import QQuickImageProvider
 from splitplus import appinfo
 from splitplus.engine.ranges import check_plan
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
-from splitplus.export.exporter import chapter_parts, other_book_in
+from splitplus.export.exporter import chapter_parts, other_book_in, rescanned_guesses
 from splitplus.export.options import COMPRESSIONS, Compression, ExportOptions
 from splitplus.subsections import partnames
 from splitplus.fingerprint import fingerprint
 from splitplus.library import DupKind, Library, check_book, coc_export_target, default_library, parse_coc_name
-from splitplus.library import corrections, joinparts, learned
+from splitplus.library import corrections, held, joinparts, learned
 from splitplus.library.identity import identify
 from splitplus.library.splitfile import exported_info
 from splitplus.log import get_logger
@@ -267,6 +267,7 @@ class Backend(QObject):
         self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
         self._entries: list[BookEntry] = list(entries or [])
         self._demo = demo
+        self._history_waits = False     # held by another program: read again until it can be
         self._lib = library             # None: the real history, opened when first needed (not in demo)
         if analyzer is None:
             analyzer, real = get_analyzer()
@@ -282,6 +283,10 @@ class Backend(QObject):
         self.settings = Settings.load(self._settings_path)
         if self.settings.reset_reason:      # a damaged settings file was set aside: say so once (F5)
             QTimer.singleShot(2000, lambda: self.message.emit(self.settings.reset_reason))
+        self._settings_unsaved = self._settings_waits = False
+        if self.settings.unread:            # held by another program: his come back when they can be read
+            self._settings_waits = True
+            QTimer.singleShot(self.HISTORY_SAY_MS, self._settings_held)
         self._book = -1
         self._sel = -1
         self._fix = -1                   # selected row of Fixed for you
@@ -386,7 +391,34 @@ class Backend(QObject):
             except Exception:  # noqa: BLE001  a broken history must not stop the window
                 log.exception("split history could not be opened")
                 return None
+        if self._lib is not None and self._lib.busy and not self._history_waits:
+            self._history_waits = True
+            self._post(lambda: QTimer.singleShot(self.HISTORY_SAY_MS, self._history_held))
         return self._lib
+
+    HISTORY_SAY_MS = 2000          # opened at start-up: said once the window is there to show it
+    HISTORY_AGAIN_MS = 3000
+
+    def _history_held(self) -> None:
+        """Another program holds the history file (a virus scan, a backup): say so once and go on
+        trying; what is exported meanwhile is kept beside it (review of 2.14, point 19). A hold
+        that is over by now is not worth a word."""
+        if self._shut:
+            return
+        if self._lib.busy and not self._lib.catch_up():
+            self.message.emit("Your split history could not be read just now: another program is using it. "
+                              "Nothing is lost, and it comes back by itself. Until then Split+ cannot tell "
+                              "which books were split before.")
+        self._history_again()
+
+    def _history_again(self) -> None:
+        if self._shut:
+            return
+        if self._lib.busy and not self._lib.catch_up():
+            QTimer.singleShot(self.HISTORY_AGAIN_MS, self._history_again)
+            return
+        self._history_waits = False
+        self.historyVm.refresh()
 
     def listed_paths(self) -> list[str]:
         return [e.plan.pdf_path for e in self._entries]
@@ -1200,7 +1232,7 @@ class Backend(QObject):
         n = 0
         for s in e.plan.sections:
             if s.included and s.kind == SectionKind.CHAPTER and (on or any(x.by_hand for x in s.subsections)):
-                k = len(chapter_parts(s, only_hand=None if on else True))
+                k = len(chapter_parts(s, only_hand=None if on else True, rescans=e.plan.page_edits.replaced))
                 n += k if k >= 2 else 0
         return n
 
@@ -1743,7 +1775,7 @@ class Backend(QObject):
     def confirmReanalyse(self, uid: int) -> None:
         """He answered Analyse again: that book (found by uid) is analysed again, changes dropped."""
         for i, e in enumerate(self._entries):
-            if e.uid == uid and e.uid != self._export_uid:
+            if e.uid == uid and not self._exporting_now(e):
                 if self._book != i:
                     self.selectBook(i)
                 self._reanalyse_now(e)
@@ -1949,6 +1981,7 @@ class Backend(QObject):
                      None)
         # engine_starts: what his fixes are measured against (the engine's own, before anything learned)
         e.engine_starts, e.engine_plan, e.learned = extra
+        unread_fixes = e.learned is not None and getattr(e.learned, "busy", False)
         if e.learned is not None and not e.learned.count:
             e.learned = None
         e.learned_turns = {}
@@ -1982,7 +2015,10 @@ class Backend(QObject):
             self.selectedSectionChanged.emit()
         self._refresh_plan()
         say = ([_unread_text(e.name, plan.unread)] if plan.unread else []) \
-            + ([e.learned.message(e.name)] if e.learned is not None else [])
+            + ([e.learned.message(e.name)] if e.learned is not None else []) \
+            + ([f"What you changed in '{e.name}' before could not be read just now: another program is using "
+                "that file. It is not lost: press F5 (Analyse again) in a moment to bring it back."]
+               if unread_fixes else [])
         if say:         # (one message: a second one would take the first one's place)
             self.message.emit(" ".join(say))
         # the parts inside chapters come first (quick, and they decide what Needs you shows), then the page checks
@@ -2351,7 +2387,7 @@ class Backend(QObject):
         """Put the plan back as it was before his last edit."""
         e = self._entry()
         stack = self._undo.get(e.uid) if e else None
-        if not stack or e.uid == self._export_uid or not e.has_plan:
+        if not stack or not e.has_plan or self._exporting_now(e):
             return
         step = stack.pop()
         taken, dismissed = list(e.suggestions_taken), list(e.suggestions_dismissed)
@@ -2368,7 +2404,7 @@ class Backend(QObject):
         """Make the edit he undid last once more (until he makes another one)."""
         e = self._entry()
         steps = self._redo.get(e.uid) if e else None
-        if not steps or e.uid == self._export_uid or not e.has_plan:
+        if not steps or not e.has_plan or self._exporting_now(e):
             return
         step, taken, dismissed = steps.pop()
         self._undo.setdefault(e.uid, []).append(self._apply_step(e, step))
@@ -2431,6 +2467,14 @@ class Backend(QObject):
     def _name_of(self, s: Section) -> str:
         return s.title or (f"Chapter {s.number}" if s.number else "This section")
 
+    def _exporting_now(self, e: BookEntry | None) -> bool:
+        """This book's files are being written, so an edit waits: said every time, or it looks
+        as if the click did nothing (review of 2.14, point 15)."""
+        if e is None or not self._export_uid or e.uid != self._export_uid:
+            return False
+        self.message.emit("This book is being exported; it can be changed when that ends.")
+        return True
+
     def _chapter_file_refuses(self) -> bool:
         """A chapter file is one chapter covering the whole file (its export refuses anything
         else): edits that would move, cut, join or leave out that chapter are refused here,
@@ -2460,7 +2504,7 @@ class Backend(QObject):
         """The selected section starts on `page` (typed, or a page earlier/later);
         the one before ends on the page before. Says what changed, or why not."""
         e, s = self._entry(), self._section()
-        if not e or not s or e.uid == self._export_uid or page == s.start_page or self._chapter_file_refuses():
+        if not e or not s or page == s.start_page or self._exporting_now(e) or self._chapter_file_refuses():
             return
         secs = e.plan.sections
         prev = secs[self._sel - 1] if self._sel > 0 else None
@@ -2487,7 +2531,7 @@ class Backend(QObject):
     def moveEndTo(self, page: int) -> None:
         """The selected section ends on `page`; the one after starts on the page after."""
         e, s = self._entry(), self._section()
-        if not e or not s or e.uid == self._export_uid or page == s.end_page or self._chapter_file_refuses():
+        if not e or not s or page == s.end_page or self._exporting_now(e) or self._chapter_file_refuses():
             return
         secs = e.plan.sections
         nxt = secs[self._sel + 1] if self._sel + 1 < len(secs) else None
@@ -2515,7 +2559,7 @@ class Backend(QObject):
         """His name (and, for a chapter, its number) for the selected section.
         The file names come from these."""
         e, s = self._entry(), self._section()
-        if not e or not s or e.uid == self._export_uid:
+        if not e or not s:
             return
         title = re.sub(r"\s+", " ", title or "").strip()
         number = (number or "").strip()
@@ -2529,6 +2573,9 @@ class Backend(QObject):
             return
         title = title[:110]
         if title == s.title and number == (s.number or ""):
+            return
+        if self._exporting_now(e):
+            self.selectedSectionChanged.emit()          # the box shows the old name again
             return
         self._remember(f"renaming “{self._name_of(s)}”")
         s.title = title
@@ -2544,7 +2591,7 @@ class Backend(QObject):
         e = self._entry()
         if self._chapter_file_refuses():
             return
-        if not e or self._sel <= 0 or e.uid == self._export_uid:
+        if not e or self._sel <= 0 or self._exporting_now(e):
             if e and self._sel == 0:
                 self.message.emit("This is the first section; there is nothing before it to join.")
             return
@@ -2640,7 +2687,7 @@ class Backend(QObject):
         """The plan as the chapter table has it, in one Undo step. The parts of its chapters are
         looked for again (the lines he drew stay)."""
         e = self._entry()
-        if not e or not e.has_plan or e.uid == self._export_uid:
+        if not e or not e.has_plan or self._exporting_now(e):
             return
         self._remember(TABLE_STEP)
         partnames.carry_over(partnames.snapshot(e.plan.sections), sections)
@@ -2658,7 +2705,8 @@ class Backend(QObject):
     def undoLearned(self) -> None:
         """Put back the plan exactly as the engine made it (his earlier fixes no longer applied)."""
         e = self._entry()
-        if not e or not e.has_plan or e.learned is None or e.engine_plan is None or e.uid == self._export_uid:
+        if not e or not e.has_plan or e.learned is None or e.engine_plan is None \
+                or self._exporting_now(e):
             return
         secs, sugg = e.engine_plan
         learned = getattr(e, "learned_turns", None) or {}
@@ -2705,7 +2753,7 @@ class Backend(QObject):
     def toggleIncluded(self) -> None:
         """Leave the selected section out of the export, or put it back."""
         e, s = self._entry(), self._section()
-        if s and e.uid != self._export_uid and not self._chapter_file_refuses():
+        if s and not self._exporting_now(e) and not self._chapter_file_refuses():
             self._remember(f"{'leaving out' if s.included else 'putting back'} “{self._name_of(s)}”")
             s.included = not s.included
             self._refresh_plan()
@@ -2716,7 +2764,7 @@ class Backend(QObject):
         """"Keep whole, no parts" for the selected chapter, or parts allowed in it again. Its part
         lines are kept, unused, so nothing is lost either way. One Undo step."""
         e, s = self._entry(), self._section()
-        if not s or s.kind != SectionKind.CHAPTER or e.uid == self._export_uid or self._chapter_file_refuses():
+        if not s or s.kind != SectionKind.CHAPTER or self._exporting_now(e) or self._chapter_file_refuses():
             return
         on, name = not s.whole, self._name_of(s)
         self._remember(f"{'keeping' if on else 'allowing parts in'} “{name}”" + (" whole" if on else ""))
@@ -2754,7 +2802,7 @@ class Backend(QObject):
             return
         why = self._merge_blocker()
         e = self._entry()
-        if why or e.uid == self._export_uid:
+        if why or self._exporting_now(e):
             if why:
                 self.message.emit(why)
             return
@@ -2780,7 +2828,7 @@ class Backend(QObject):
     def splitSectionAt(self, page: int) -> None:
         """Cut the selected section in two; the second part starts on `page`."""
         e, s = self._entry(), self._section()
-        if not s or e.uid == self._export_uid or self._chapter_file_refuses():
+        if not s or self._exporting_now(e) or self._chapter_file_refuses():
             return
         if s.paired_with is not None:
             self.message.emit("Papers and marking schemes stay in pairs; splitting is for chapters.")
@@ -2810,7 +2858,7 @@ class Backend(QObject):
     # ---- page fixes he makes himself (the Pages tab) ----------------------
     def _page_edit_ok(self) -> BookEntry | None:
         e = self._entry()
-        if not e or not e.has_plan or not self._page or e.uid == self._export_uid:
+        if not e or not e.has_plan or not self._page or self._exporting_now(e):
             if e and e.has_plan and not self._page:
                 self.message.emit("Click a page picture first.")
             return None
@@ -3148,14 +3196,22 @@ class Backend(QObject):
             self.message.emit(f"A chapter line cuts page {page} part-way down; a rescan of the whole page "
                               "cannot be split there. Move the line to the page's top or foot first.")
             return
+        if self._hand_lines_on(e, [page]):
+            self.message.emit(f"A part line of yours cuts page {page} part-way down; a rescan of the whole page "
+                              "cannot be split there. Move the line to the page's top, or take it out, in "
+                              "Review (F9) first.")
+            return
         src = got[0]
+        names = [f"“{x.label}”" for s in e.plan.sections if s.included for x in rescanned_guesses(s, {page})]
+        note = (f" A rescan is saved whole, so with parts as files {names[-1]} begins at the top of page {page}."
+                if names else "")
 
         def change(ed: PageEdits) -> None:
             ed.replaced[page] = src
             ed.tilt.pop(page, None)      # his straightening was of the old picture (review #4)
         self._edit_pages(e, f"replace page {page} with a rescan", change,
                          f"Page {page} will come from '{src.name}'. Its old turns are taken off; turn the "
-                         "rescan in All pages if it needs it. The book PDF is not changed.", clear=[page])
+                         f"rescan in All pages if it needs it. The book PDF is not changed.{note}", clear=[page])
 
     def _take_rescan_off(self, e: BookEntry, page: int) -> None:
         ed = e.plan.page_edits
@@ -3372,8 +3428,8 @@ class Backend(QObject):
         """A possible start from Needs you becomes a real start: the section that holds its
         page is cut there, and the new piece takes the suggestion's name."""
         e = self._entry()
-        if not e or not e.has_plan or e.uid == self._export_uid or not 0 <= i < len(e.plan.suggestions) \
-                or self._chapter_file_refuses():
+        if not e or not e.has_plan or not 0 <= i < len(e.plan.suggestions) \
+                or self._exporting_now(e) or self._chapter_file_refuses():
             return
         g = e.plan.suggestions[i]
         sec = self._section_of(e.plan, g.page) if g.page else -1
@@ -3681,7 +3737,7 @@ class Backend(QObject):
     def _part_at(self, si: int, k: int):
         """The chapter and its k-th part, or (None, None); never while this book exports."""
         e = self._entry()
-        if not e or not e.has_plan or e.uid == self._export_uid:
+        if not e or not e.has_plan or self._exporting_now(e):
             return None, None
         if not 0 <= si < len(e.plan.sections) or not 0 <= k < len(e.plan.sections[si].subsections):
             return None, None
@@ -4129,13 +4185,63 @@ class Backend(QObject):
 
     # ---- settings --------------------------------------------------------
     def _save_settings(self) -> None:
+        unread = self.settings.unread
         try:
             self.settings.save(self._settings_path)
+            self._settings_unsaved = False
+        except (held.Busy, PermissionError):      # another program holds the file: again in a moment
+            log.warning("settings held by another program; not saved yet")
+            if not self._settings_unsaved:
+                self.message.emit("This setting is in use now, but could not be saved yet: another program is "
+                                  "using the settings file. Split+ goes on trying.")
+            self._settings_unsaved = True
+            if not self._settings_waits:
+                self._settings_waits = True
+                QTimer.singleShot(self.HISTORY_AGAIN_MS, self._settings_again)
         except OSError as ex:
             log.exception("settings not saved")
             self.message.emit(f"Settings could not be saved: {ex}")
+        if unread and not self.settings.unread:
+            self._settings_back()
         self.settingsChanged.emit()
         self.stateChanged.emit()          # the export target shown on the Output tab
+
+    def _settings_held(self) -> None:
+        """At start-up his settings were held by another program (a virus scan, a backup)."""
+        if self._shut:
+            return
+        if self.settings.unread and self.settings.catch_up(self._settings_path, 0):
+            self._settings_back()
+        elif self.settings.unread:
+            self.message.emit("Your settings could not be read just now: another program is using the file. "
+                              "Nothing is lost, and they come back by themselves. Until then Split+ uses the "
+                              "usual settings: check the Output tab before you export.")
+        self._settings_again()
+
+    def _settings_again(self) -> None:
+        if self._shut:
+            return
+        s = self.settings
+        if s.unread and s.catch_up(self._settings_path, 0):
+            self._settings_back()
+        if not s.unread and self._settings_unsaved:
+            try:
+                s.save(self._settings_path)
+                self._settings_unsaved = False
+            except OSError:
+                log.warning("settings still not saved")
+        self._settings_waits = s.unread or self._settings_unsaved
+        if self._settings_waits:
+            QTimer.singleShot(self.HISTORY_AGAIN_MS, self._settings_again)
+
+    def _settings_back(self) -> None:
+        """His own settings are in force again: the whole window follows them."""
+        if self.settings.reset_reason:
+            self.message.emit(self.settings.reset_reason)
+        self.apply_look()
+        self._refresh_plan()
+        self.settingsChanged.emit()
+        self.stateChanged.emit()
 
     def _sp(fn, t, sig=settingsChanged):  # noqa: N805
         return Property(t, fn, notify=sig)
@@ -4599,6 +4705,11 @@ class Backend(QObject):
             self._keep.save()
             self._keep.closing()
         self._shut = True
+        if self._settings_unsaved:         # the last chance for a setting he changed while the file was held
+            try:
+                self.settings.save(self._settings_path)
+            except OSError:
+                log.warning("settings still held at closing; the last change is not saved")
         for e in self._entries:
             e.analyse_cancel.set()
             e.quality_cancel.set()

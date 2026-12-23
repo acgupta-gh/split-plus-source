@@ -4,6 +4,23 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.14.4] - 2026-12-23
+
+- **By chapter: two books of the same name keep their own copies.** Copying one book's
+  chapters no longer replaces the other book's file of the same name.
+- **Your split history and earlier fixes are not lost when another program holds the
+  file** (a virus scan, a backup). Split+ waits for it, says so, and keeps what you
+  export meanwhile. A damaged record of your fixes is set aside, not written over.
+- **Your settings no longer go back to the usual ones** when another program holds the
+  settings file as Split+ starts. Yours come back by themselves, and a setting you
+  change meanwhile is kept.
+- **A page you replaced by a rescan no longer stops "Export chapters + parts".** A
+  rescan is saved whole, so a part Split+ found part-way down that page begins at its
+  top, and Split+ tells you.
+- **Changes made while a book is being exported say why they wait**, instead of doing
+  nothing. The chapter table and the parts plan stay open, so nothing you typed is lost.
+- Checks: full (tools.checks)
+
 ## [2.14.3] - 2026-12-22
 
 - **What you do while Split+ looks for parts is kept.** Names, numbers, ticks and

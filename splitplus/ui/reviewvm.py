@@ -529,7 +529,7 @@ class Review(PartsEditor):
         Undo step, and the screen closes."""
         b = self._b
         e = b._entry()
-        if not self._open or not e or e.uid != self._uid or not e.has_plan or e.uid == b._export_uid:
+        if not self._open or not e or e.uid != self._uid or not e.has_plan or b._exporting_now(e):
             return
         snap, now = self._snap, self._page_states(e)
         keys = self._changed_pages(e)

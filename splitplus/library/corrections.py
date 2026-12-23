@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
 from splitplus import appinfo
 from splitplus.export import safewrite
+from splitplus.library import held
 from splitplus.log import get_logger
 
 log = get_logger(__name__)
@@ -120,16 +123,51 @@ def _path(fp: str, base: Path | None) -> Path:
 
 
 def load(fp: str, base: Path | None = None) -> dict:
-    """The saved record for a book, or {} when there is none or it cannot be read."""
-    p = _path(fp, base)
+    """The saved record for a book, or {} when there is none or it is damaged (then it is set
+    aside). Raises held.Busy when another program holds it: there is one, unread."""
+    return _load(_path(fp, base))[0]
+
+
+def _load(p: Path, aside: bool = True, tries: int | None = None) -> tuple[dict, list[Path]]:
+    """The record with the exports kept beside it while it was held, and those files."""
+    data: dict = {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        data = json.loads(held.read_text(p, tries))
+        if not isinstance(data, dict):
+            raise ValueError("not a corrections record")
     except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        log.warning("corrections record unreadable; starting it again", extra={"path": str(p)})
-        return {}
+        pass
+    except ValueError as e:
+        data, kept = {}, None
+        if aside:                    # kept, never written over
+            kept = p.with_name(f"{p.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+            try:
+                os.replace(p, kept)
+            except OSError:
+                kept = None
+        log.warning("corrections record damaged; starting it again",
+                    extra={"path": str(p), "kept_as": str(kept or ""), "error": repr(e)})
+    used: list[Path] = []
+    for w in held.waiting(p):
+        try:
+            more = json.loads(held.read_text(w, tries))
+            sessions = [s for s in more["sessions"] if s not in (data.get("sessions") or [])]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log.warning("an export kept beside a corrections record was not read",
+                        extra={"path": str(w), "error": repr(e)})
+            continue
+        _merge(data, more, sessions)
+        used.append(w)
+    return data, used
+
+
+def _merge(data: dict, more: dict, sessions: list[dict]) -> dict:
+    """Put the later record `more`, of which `sessions` are new, into `data`."""
+    engine = {**(data.get("engine_starts") or {}), **(more.get("engine_starts") or {})}
+    data.update({k: v for k, v in more.items() if k not in ("engine_starts", "sessions")})
+    data["engine_starts"] = engine
+    data["sessions"] = (list(data.get("sessions") or []) + sessions)[-KEEP_SESSIONS:]
+    return data
 
 
 def record(fp: str, book: str, page_count: int, engine: list[Start], final: list[Start],
@@ -149,10 +187,6 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
     (parts_of: rule, the names / cut of each kind, lines he removed, chapters where only
     his lines cut), put back the same way (18 Dec 2026)."""
     d = diff_starts(engine, final, left_out)
-    data = load(fp, base)
-    data.update({"fingerprint": fp, "book": book, "page_count": int(page_count),
-                 "app_version": appinfo.VERSION})
-    data.setdefault("engine_starts", {})[appinfo.VERSION] = [asdict(s) for s in engine]
     session = {"when": when or _dt.datetime.now().isoformat(timespec="seconds"),
                "app_version": appinfo.VERSION, "changes": d.count(), **asdict(d),
                "suggestions_taken": sorted(set(suggestions_taken)),
@@ -165,11 +199,20 @@ def record(fp: str, book: str, page_count: int, engine: list[Start], final: list
         session["page_edits"] = page_edits
     if parts:
         session["parts"] = parts
-    data["sessions"] = (list(data.get("sessions") or []) + [session])[-KEEP_SESSIONS:]
+    new = {"fingerprint": fp, "book": book, "page_count": int(page_count), "app_version": appinfo.VERSION,
+           "engine_starts": {appinfo.VERSION: [asdict(s) for s in engine]}, "sessions": [session]}
     p = _path(fp, base)
     p.parent.mkdir(parents=True, exist_ok=True)
-    safewrite.atomic_write_bytes(p, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"),
-                                 overwrite=True)
+    try:
+        data, used = _load(p)
+        _merge(data, new, [session])
+        safewrite.atomic_write_bytes(p, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"),
+                                     overwrite=True)
+        held.done_waiting(used)
+    except OSError as e:             # held by another program: this export is kept beside it
+        held.put_waiting(p, new)
+        log.warning("corrections record held by another program; this export is kept beside it",
+                    extra={"path": str(p), "error": repr(e)})
     log.info("corrections recorded", extra={"book": book, "changes": d.count(), "added": len(d.added),
                                             "removed": len(d.removed), "moved": len(d.moved)})
     return d
@@ -181,13 +224,15 @@ def all_records(base: Path | None = None) -> list[dict]:
     root = folder(base)
     if not root.is_dir():
         return out
-    for p in sorted(root.glob("*.json")):
+    names = {p.name for p in root.glob("*.json")} | {
+        p.name.split(held.WAITING)[0] for p in root.glob(f"*.json{held.WAITING}*")}
+    for name in sorted(names):
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            log.warning("corrections record skipped", extra={"path": str(p)})
+            data, _ = _load(root / name, aside=False, tries=1)
+        except OSError:
+            log.warning("corrections record skipped", extra={"path": str(root / name)})
             continue
-        if isinstance(data, dict):
+        if data:
             out.append(data)
     return out
 

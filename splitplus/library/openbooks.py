@@ -26,7 +26,9 @@ from ..log import get_logger
 from ..pageedits import PageEdits, Source
 from ..quality.book import NeedsYou, QualityReport, RescanItem
 from ..quality.page import PageMetrics
+from . import held
 from .corrections import Start
+from .held import Busy
 from .joinparts import JoinedBook
 from .learned import Learned, ShiftRule
 from .splitfile import SplitFileInfo
@@ -45,10 +47,6 @@ ENUMS = {c.__name__: c for c in (
 
 class Unreadable(Exception):
     """A saved book this version cannot bring back."""
-
-
-class Busy(OSError):
-    """A kept file another program holds just now: not damaged, never written over."""
 
 
 def pack(o: Any) -> Any:
@@ -116,18 +114,8 @@ def text_of(o: Any) -> str:
 
 
 def _read(path: Path) -> str:
-    """The file's text. Another program (a virus scan, a backup) may hold it for a moment: tried
-    again for a second, then Busy. Busy is not damaged: such a file is never written over."""
-    for left in range(TRIES, -1, -1):
-        try:
-            return path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raise
-        except OSError as ex:
-            if not left:
-                raise Busy(str(ex)) from ex
-            time.sleep(0.1)
-    raise AssertionError
+    """The file's text; Busy (not damaged, never written over) when another program holds it."""
+    return held.read_text(path, TRIES)
 
 
 def _write(path: Path, text: str) -> None:

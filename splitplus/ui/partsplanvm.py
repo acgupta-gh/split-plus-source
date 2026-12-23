@@ -205,8 +205,10 @@ class PartsPlan(QObject):
     @Slot()
     def open(self) -> None:
         e = self._b._entry()
-        if not self._b._can_make_parts(e) or e.uid == self._b._export_uid:
+        if not self._b._can_make_parts(e):
             self._b.message.emit("Parts for the whole book needs a book with chapters.")
+            return
+        if self._b._exporting_now(e):
             return
         self._uid = e.uid
         self._read()
@@ -330,8 +332,10 @@ class PartsPlan(QObject):
             self.close()
             return
         front = self._b._entry()
-        if front is None or e.uid != front.uid or e.uid == self._b._export_uid:
-            self._b.message.emit("Another book is in front (or this one is being exported): nothing was changed.")
+        if front is None or e.uid != front.uid:
+            self._b.message.emit("Another book is in front: nothing was changed.")
+            return
+        if self._b._exporting_now(e):       # the window stays open: nothing he chose is lost
             return
         self._b._remember("the parts plan")
         secs = e.plan.sections

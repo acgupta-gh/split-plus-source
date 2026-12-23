@@ -355,7 +355,9 @@ class ChapterTable(QObject):
         e = self._b._entry()
         if self._problem() or self._uid < 0:
             return False
-        if not e or not e.has_plan or e.uid != self._uid or e.edits != self._edits or e.uid == self._b._export_uid:
+        if e and e.uid == self._uid and self._b._exporting_now(e):
+            return False                    # the table stays open: nothing he typed is lost
+        if not e or not e.has_plan or e.uid != self._uid or e.edits != self._edits:
             self._b.message.emit("The plan changed while the table was open, so nothing was used. Open it again.")
             self.close()
             return False
