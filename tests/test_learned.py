@@ -90,7 +90,7 @@ def test_an_invalid_result_is_undone(tmp_path, monkeypatch):
     first = engine(plan_of([1, 5, 10], 20))
     export(BookPlan(first.pdf_path, first.fingerprint, 20, sections=plan_of([1, 6, 10], 20).sections), base, "X")
 
-    def breaks(plan, rec):
+    def breaks(plan, rec, chapter_file=False):
         plan.sections[1].end_page = 3                  # leaves pages in no section
         return ["broken"]
     monkeypatch.setattr(learned, "apply_same_book", breaks)

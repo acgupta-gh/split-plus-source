@@ -28,11 +28,12 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.export import naming
-from splitplus.export.exporter import chapter_parts, part_folder_pattern, whole_file_part_pattern
+from splitplus.export.exporter import chapter_parts, part_folder_pattern, part_left_out, whole_file_part_pattern
 from splitplus.log import get_logger
 from splitplus.models import Certainty, FixKind, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import cutline, partnames
 from splitplus.ui.listmodel import DictListModel
+from splitplus.ui.partrows import TOO_NEAR, hold, make_his, name_part
 from splitplus.ui.settings import PART_NAMING_CHOICES
 from splitplus.ui.workers import Lane
 
@@ -164,8 +165,9 @@ class PartsEditor(QObject):
         return self._whole() or self._any_hand() or bool(self._b.settings.subsection_files)
 
     def _only_hand(self) -> bool:
-        """Only his lines cut: a chapter file, or "Parts as files" off (as the exporter decides)."""
-        return self._whole() or not self._b.settings.subsection_files
+        """Only his lines cut: a chapter file. In a book with no parts chosen nothing is cut yet
+        (guesses dashed); from his first line on, every export but "Export chapters" cuts them all."""
+        return self._whole() or not self._b._parts_chosen(self._b._entry())
 
     def _cuts(self, sub: SubSection) -> bool:
         """Does this line cut the chapter into files (solid), or is it a guess (dashed)?
@@ -303,7 +305,7 @@ class PartsEditor(QObject):
         files = self._as_files()
         top_sub = self._sub_at_top()
         numbered = chapter_parts(s, only_hand=True if self._only_hand() else None,
-                                 rescans=self._b._entry().plan.page_edits.replaced) if files and not s.whole else []
+                                 rescans=self._b._whole_pages(self._b._entry())) if files and not s.whole else []
         number_of: dict[tuple[int, float], int] = {(p0, round(y0, 6)): n
                                                    for n, (p0, y0, *_x) in enumerate(numbered, start=1)}
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -347,7 +349,8 @@ class PartsEditor(QObject):
             key = TOP if n == 1 else next((k for k, x in enumerate(s.subsections) if x is sub), NONE)
             name = partnames.name_of(sub) if sub is not None else ""
             sel = self._sel_top if key == TOP else (sub is not None and sub is self._sel)
-            parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1), "selected": sel,
+            out = "  ·  left out" if part_left_out(s, sub) else ""
+            parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1) + out, "selected": sel,
                                "guess": False, "off": False})
         guess_rows.sort(key=lambda r: r[0])
         if s.whole:
@@ -436,6 +439,23 @@ class PartsEditor(QObject):
             return None, "Nothing of this chapter is below that line."
         return at, ""
 
+    def gap_for(self, sub: SubSection) -> float | None:
+        """Where a guess of the finder may cut as a line of HIS: its own height when that is in a
+        white gap, else the gap nearest to it; None = on print with none near. The export refuses
+        a line of his that is on print, and writes nothing (24 Dec 2026: naming a guess made it
+        his where the finder had read it, so a new name could stop the whole export)."""
+        if self._rescanned(sub.start_page):
+            return sub.start_y
+        try:
+            g = self.gaps(sub.start_page)
+        except Exception:  # noqa: BLE001
+            log.exception("page gaps could not be measured", extra={"page": sub.start_page})
+            return None
+        if cutline.snap(g, sub.start_y, reach=0.0)[0] is not None:
+            return sub.start_y
+        y = cutline.snap(g, sub.start_y)[0]
+        return y if y is not None and 0.0 < y < 1.0 else None
+
     def _rescanned(self, page: int) -> bool:
         """His rescan stands for this page: it is saved whole, so a part can only begin at its top."""
         e = self._b._entry()
@@ -479,10 +499,12 @@ class PartsEditor(QObject):
                      and partnames.twin_of(x, [sub]) is not None), None)
         if near is not None:            # his line stands for that guess: it has its name too
             sub.kind, sub.title, sub.short, sub.group = near.kind, near.title, near.short, near.group
+            sub.left_out = near.left_out
         self._section.subsections.append(sub)
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._wants_parts()
         self._sel, self._sel_top = sub, False
+        self._b.line_moved(sub)
         self._b._refresh_plan()
         self._say_rescan(at[0])
 
@@ -517,6 +539,7 @@ class PartsEditor(QObject):
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
         s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         self._sel, self._sel_top = sub, False
+        self._b.line_moved(sub)
         self._b._refresh_plan()
         self._say_rescan(at[0])
 
@@ -565,21 +588,22 @@ class PartsEditor(QObject):
         sub = self._sub_at_top() if self._sel_top else self._sel
         if sub is not None and partnames.name_of(sub) == name and sub.by_hand:
             return
+        held = [] if sub is None else hold(s, sub, [k for k, x in enumerate(s.subsections) if self._cuts(x)],
+                                           self.gap_for, name=name)
+        if held is None:
+            self._b.message.emit(TOO_NEAR)
+            self.changed.emit()
+            return
         if not self._edit(f"naming a part “{name}”" if name else "clearing a part's name"):
             return
-        if sub is None:     # the chapter's top had no part of its own yet
-            sub = SubSection(s.start_page, s.start_y, SubKind.THEORY, "", Certainty.SURE, "named by you",
-                             "", by_hand=True)
-            partnames.set_name(sub, name)
-            s.subsections.insert(0, sub)
-        else:
-            partnames.set_name(sub, name)
-            if self._rescanned(sub.start_page) and 0.0 < sub.start_y and not self._sel_top \
-                    and self._existing((sub.start_page, 0.0), but=sub) is None:
-                sub.start_y = 0.0          # his line now, on a page saved whole (as keep puts it)
-                s.subsections.sort(key=lambda x: (x.start_page, x.start_y))
-            sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
+        make_his(s, held)
+        whole_page = (sub is not None and self._rescanned(sub.start_page) and 0.0 < sub.start_y
+                      and not self._sel_top and self._existing((sub.start_page, 0.0), but=sub) is None)
+        stays = name_part(s, sub, name, whole_page, None if self._sel_top or whole_page else self.gap_for)
+        self._b.line_moved(s)
         self._b._refresh_plan()
+        if stays:
+            self._b.message.emit(stays)
 
     @Slot(str, result=str)
     def nameHint(self, text: str) -> str:
@@ -623,6 +647,7 @@ class PartsEditor(QObject):
         self._wants_parts()
         self._section.subsections.sort(key=lambda x: (x.start_page, x.start_y))
         sub.by_hand, sub.certainty, sub.cut = True, Certainty.SURE, True
+        self._b.line_moved(sub)
         self._b._refresh_plan()
         self._say_rescan(at[0])
 
@@ -644,8 +669,10 @@ class PartsEditor(QObject):
         if not self._edit(f"removing the part “{sub.title}”" if sub.title else "removing a part line"):
             return
         k = next(i for i, x in enumerate(s.subsections) if x is sub)
+        was = s.whole
         partnames.drop(s, sub)         # a part search later must not bring it back as a guess
         del s.subsections[k]
+        partnames.parts_stay(s, was)
         self._sel = None
         self._b._refresh_plan()
 

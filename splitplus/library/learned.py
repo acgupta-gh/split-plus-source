@@ -14,6 +14,12 @@ never from the test key, so this is not the engine fitting itself:
    those books. It is then applied to each start of that kind in the new book
    where the move keeps the plan valid.
 
+With the same book also come the pages he left out, the page fixes he undid and the
+questions he answered (24 Dec 2026). An answer counts for the same question only: the
+same page (and place, for a part) with the same doubt; another doubt there is asked.
+A publisher's rule never carries an answer. A chapter file he split has a record of its
+own (chapter_file): only his work on it comes back, never a rule or a chapter start.
+
 Never silent: every changed section gets source "learned", certainty SURE
 and a reason line; the caller shows a notice and offers Undo (the plan as the
 engine made it is kept by the caller). If applying would leave the plan
@@ -30,7 +36,8 @@ from typing import Any
 from splitplus.library import corrections, held
 from splitplus.library.coc import parse_coc_name
 from splitplus.log import get_logger
-from splitplus.models import BookPlan, Certainty, Section, SectionKind, SubKind, SubSection
+from splitplus.models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
+from splitplus.subsections import partnames
 
 log = get_logger(__name__)
 
@@ -57,21 +64,36 @@ class Learned:
     origin: str = ""                                    # "book" / "publisher" / ""
     rules: list[ShiftRule] = field(default_factory=list)
     turns: dict[int, int] = field(default_factory=dict)  # same book: page -> degrees he exported (2.4)
+    turns_not_his: set[int] = field(default_factory=set)  # ... of which Split+'s own then (known since 2.9.2)
     page_edits: object = None   # same book: his moved / replaced / inserted pages (2.10), a PageEdits
     busy: bool = False          # his record of this book is held by another program: nothing was applied
+    # same book (24 Dec 2026): single pages he left out, the page checks' fixes he undid
+    # (corrections.undone_of), the questions he answered (corrections.answers_of), and all of
+    # it in plain words
+    left_out: list[int] = field(default_factory=list)
+    undone: list = field(default_factory=list)
+    answers: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def count(self) -> int:
-        return len(self.changes)
+        return len(self.changes) + len(self.notes)
+
+    @property
+    def applied(self) -> bool:
+        """Something of his is in the plan (not: only a word about what could not be put back)."""
+        return bool(self.changes or self.left_out or self.undone or self.answers or self.turns
+                    or self.page_edits is not None)
 
     def message(self, book: str) -> str:
-        if not self.changes:
+        if not self.count:
             return ""
-        n = self.count
+        n = len(self.changes)
         what = "your fix" if n == 1 else f"{n} of your fixes"
         where = "this book" if self.origin == "book" else "books from this publisher"
-        return (f"'{book}': {what} from {where} applied, marked 'learned'. "
-                "Undo learned puts back the plan as Split+ found it.")
+        said = ([f"{what} from {where} applied, marked 'learned'"] if n else []) + self.notes
+        return (f"'{book}': {'; '.join(said)}."
+                + (" Undo learned puts back the plan as Split+ found it." if self.applied else ""))
 
 
 # ------------------------------------------------------------------ plan edits
@@ -89,6 +111,14 @@ def _mark(s: Section, why: str, sure: bool = True) -> None:
     s.source, s.why = SOURCE, why
     if sure:
         s.certainty = Certainty.SURE
+
+
+def _mark_changed(s: Section) -> None:
+    """His name, number, kind or tick is back on a start Split+ found itself: that is no answer to
+    its doubt about where the chapter begins, so the doubt stays and is asked (24 Dec 2026)."""
+    s.source = SOURCE
+    if s.certainty != Certainty.CHECK:
+        s.why = WHY_BOOK
 
 
 def _pairs_by_object(secs: list[Section]) -> dict[int, Section]:
@@ -150,14 +180,16 @@ def _index_containing(secs: list[Section], page: int, y: float) -> int | None:
 
 # ------------------------------------------------------------------ 1. same book
 
-def _last_session(rec: dict) -> dict | None:
-    sessions = [s for s in (rec.get("sessions") or []) if isinstance(s, dict) and s.get("final_starts")]
+def _last_session(rec: dict, chapter_file: bool = False) -> dict | None:
+    """His last export of it, as a book or (chapter_file) as a chapter file cut into parts."""
+    sessions = [s for s in (rec.get("sessions") or []) if isinstance(s, dict) and s.get("final_starts")
+                and corrections.is_chapter_file(s) is chapter_file]
     return sessions[-1] if sessions else None
 
 
-def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
+def apply_same_book(plan: BookPlan, rec: dict, chapter_file: bool = False) -> list[str]:
     """Make the plan's starts what he exported last time. Edits plan; returns change lines."""
-    last = _last_session(rec)
+    last = _last_session(rec, chapter_file)
     if last is None or int(rec.get("page_count") or 0) != plan.page_count:
         return []
     target: dict[int, dict] = {}
@@ -226,7 +258,7 @@ def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
         if isinstance(no, str) and no.strip() != (s.number or "").strip():
             changes.append(f"p. {s.start_page}: " + (f"number '{no.strip()}'" if no.strip() else "no number"))
             s.number = no.strip()
-            _mark(s, WHY_BOOK)
+            _mark_changed(s)
     # titles, kinds and left-out choices on starts both have
     for s in secs:
         d = target.get(s.start_page)
@@ -236,17 +268,17 @@ def apply_same_book(plan: BookPlan, rec: dict) -> list[str]:
         if t.strip() and t.strip() != (s.title or "").strip():
             changes.append(f"p. {s.start_page}: renamed '{t}'")
             s.title = t
-            _mark(s, WHY_BOOK)
+            _mark_changed(s)
         k = _kind(str(d.get("kind") or ""))
         if k is not None and k != s.kind:
             changes.append(f"p. {s.start_page}: '{s.title}' is a {k.value.replace('_', ' ')}")
             s.kind = k
-            _mark(s, WHY_BOOK)
+            _mark_changed(s)
         out = s.start_page in left_out
         if out == s.included:
             s.included = not out
             changes.append(f"p. {s.start_page}: '{s.title}' " + ("left out" if out else "exported"))
-            _mark(s, WHY_BOOK)
+            _mark_changed(s)
     _restore_pairs(secs, pairs)
     parts = last.get("parts") if isinstance(last.get("parts"), dict) else {}
     old_rule = int(parts.get("rule") or 1) < PARTS_RULE
@@ -288,6 +320,26 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
                   and (s.start_page, s.start_y) <= (page, y) <= (s.end_page, s.end_y)), None)
         if j is not None:
             secs[j].dropped_parts = list(secs[j].dropped_parts or []) + [[page, round(y, 4)]]
+    n = 0
+    for d in parts.get("parts_left_out") or []:      # parts he left out of the export (24 Dec 2026)
+        try:
+            page, y = int(d[0]), float(d[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        s = next((s for s in secs if s.kind == SectionKind.CHAPTER
+                  and (s.start_page, s.start_y) <= (page, y) < (s.end_page, s.end_y)), None)
+        if s is None:
+            continue
+        n += 1
+        line = next((x for x in s.subsections if x.by_hand and x.start_page == page and abs(x.start_y - y) < 0.004), None)
+        if line is not None:
+            line.left_out = True
+        elif page == s.start_page and abs(y - s.start_y) < 0.004:
+            s.first_left_out = True
+        else:                                        # a guess: the part search has not found it yet
+            s.left_out_at = list(s.left_out_at or []) + [[page, round(y, 4)]]
+    if n:
+        out.append(f"{n} part{'' if n == 1 else 's'} left out again")
     rules = parts.get("rules")
     if isinstance(rules, dict) and rules:
         plan.parts_rules = {str(k): dict(v) for k, v in rules.items() if isinstance(v, dict)}
@@ -343,17 +395,17 @@ def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -
     return changes
 
 
-def page_edits_of(rec: dict, page_count: int):
+def page_edits_of(rec: dict, page_count: int, chapter_file: bool = False):
     """His moved, replaced and inserted pages from his last export of this book (2.10)."""
     from ..pageedits import PageEdits
-    last = _last_session(rec)
+    last = _last_session(rec, chapter_file)
     d = (last or {}).get("page_edits")
     return PageEdits.from_dict(d, page_count) if d else None
 
 
-def turns_of(rec: dict) -> dict[int, int]:
+def turns_of(rec: dict, chapter_file: bool = False) -> dict[int, int]:
     """The page turns he exported last time (page -> clockwise degrees), same book only."""
-    last = _last_session(rec)
+    last = _last_session(rec, chapter_file)
     out: dict[int, int] = {}
     for k, v in ((last or {}).get("turns") or {}).items():
         try:
@@ -363,6 +415,162 @@ def turns_of(rec: dict) -> dict[int, int]:
         if deg in (90, 180, 270) and p >= 1:
             out[p] = deg
     return out
+
+
+# ---- pages and questions (24 Dec 2026) -------------------------------------------
+
+SAME_PLACE = 0.004      # a part line within this much of a page is at the same place
+
+
+def _is_page(p: Any) -> bool:
+    return isinstance(p, int) and not isinstance(p, bool) and p >= 1
+
+
+def _list(d: Any, key: str) -> list:
+    """What a record holds under this key when it is a list; a damaged one is read as nothing."""
+    got = d.get(key) if isinstance(d, dict) else None
+    return got if isinstance(got, list) else []
+
+
+def _put_back_pages(out: Learned, last: dict, page_count: int) -> None:
+    """The pages he left out and the page fixes he undid; Backend._analysis_done uses them."""
+    out.left_out = sorted({p for p in _list(last, "left_out_pages") if _is_page(p) and p <= page_count})
+    for u in _list(last, "undone_fixes"):
+        try:
+            page, kind = int(u["page"]), FixKind(u["kind"])
+            deg = int(u.get("degrees") or 0) % 360
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 1 <= page <= page_count and not (kind == FixKind.DROP_BLANK and page in out.left_out):
+            out.undone.append({"page": page, "kind": kind.value, "degrees": deg, "reason": str(u.get("reason") or "")})
+    n, m = len(out.left_out), len(out.undone)
+    if n:
+        out.notes.append(f"{n} page{'s' if n > 1 else ''} you left out stay{'' if n > 1 else 's'} out")
+    if m:
+        out.notes.append(f"{m} page fix{'es' if m > 1 else ''} you undid stay{'' if m > 1 else 's'} undone")
+
+
+def _pages_only(last: dict | None, page_count: int) -> Learned:
+    """His chapters of last time do not fit the plan found today: the pages he left out and the
+    fixes he undid still count, or the next export would silently hold pages he had removed."""
+    out = Learned()
+    if last is None:
+        return out
+    try:
+        _put_back_pages(out, last, page_count)
+    except Exception:  # noqa: BLE001
+        log.exception("his left-out pages could not be read from the record")
+        return Learned()
+    lost = _not_put_back(last, page_count)
+    if not out.notes and not lost:
+        return out                   # no page of his to keep out: the plan as the engine made it
+    out.origin = "book"
+    out.notes.insert(0, "the chapters you exported last time do not fit what Split+ finds now, so they were not put back"
+                     + (f", nor {'was' if len(lost) == 1 and not lost[0][1] else 'were'} "
+                        + ", ".join(x for x, _ in lost[:-1]) + (" and " if len(lost) > 1 else "") + lost[-1][0]
+                        if lost else ""))
+    return out
+
+
+def _not_put_back(last: dict, page_count: int) -> list[tuple[str, bool]]:
+    """His turns, page order, rescans and straightening in this record, in words: (what, several).
+    They are not put back when his chapters are not."""
+    out = []
+    try:
+        turns = {p for p in turns_of({"sessions": [last]}, corrections.is_chapter_file(last)) if p <= page_count}
+        if "turned_by_you" in last:       # Split+'s own turns are found again
+            turns &= {p for p in _list(last, "turned_by_you") if _is_page(p)}
+        ed = page_edits_of({"sessions": [last]}, page_count, corrections.is_chapter_file(last))
+        for n, one, many in ((len(turns), "the page you turned", "the {n} pages you turned"),
+                             (len(ed.orders) if ed else 0, "your page order", "your page order"),
+                             (len(ed.replaced) + len(ed.added()) if ed else 0, "your rescanned page",
+                              "your {n} rescanned pages"),
+                             (len(ed.tilt) if ed else 0, "the page you straightened", "the {n} pages you straightened")):
+            if n:
+                out.append((one if n == 1 else many.format(n=n), n > 1 and one != many))
+    except Exception:  # noqa: BLE001  only words: never a reason to lose the rest
+        log.exception("his page turns and order could not be read from the record")
+    return out
+
+
+def _answers_in(last: dict) -> dict:
+    """The questions he answered (corrections.answers_of), as far as the record can be read: an
+    entry that is not what it should be is dropped, the others count."""
+    got = last.get("answers")
+
+    def text(d: dict, *keys: str) -> bool:
+        return all(isinstance(d.get(k) or "", str) for k in keys)
+
+    def number(y: Any) -> bool:
+        return isinstance(y, (int, float)) and not isinstance(y, bool)
+    good = {"starts": lambda d: _is_page(d.get("page")) and text(d, "title", "why") and number(d.get("y", 0.0)),
+            "parts": lambda d: _is_page(d.get("page")) and text(d, "key", "why") and number(d.get("y")),
+            "pages": lambda d: _is_page(d.get("page")) and text(d, "why"),
+            "suggestions": lambda d: (d.get("page") is None or _is_page(d["page"])) and text(d, "kind", "title", "why")}
+    return {k: kept for k, ok in good.items() if (kept := [d for d in _list(got, k) if isinstance(d, dict) and ok(d)])}
+
+
+def _clauses(why: str) -> list[str]:
+    """What a doubt says, one by one (finder.mark_start adds to it with "; "), without the label
+    of a learned change, which is no doubt."""
+    return [c.strip() for c in str(why or "").split("; ") if c.strip() and c.strip() != WHY_BOOK]
+
+
+def answer(x: Section | SubSection) -> None:
+    """He says this start (or part) looks right: it is sure, and which doubts he answered is kept."""
+    if x.certainty == Certainty.CHECK:
+        x.answered = "; ".join(dict.fromkeys(_clauses(x.answered) + _clauses(x.why)))
+    x.certainty = Certainty.SURE
+
+
+def settle(secs: list[Section], answers: dict) -> int:
+    """The starts and parts in doubt whose every doubt he answered in his last export of this
+    book, sure again; returns how many. Called again when the part search or a turned page
+    raised its own doubts (they are added to a start after the plan was made)."""
+    n = 0
+    said: dict[int, list[dict]] = {}         # id of a start -> what he answered about it
+    for d in answers.get("starts") or []:
+        x = _start_meant(secs, d)
+        if x is not None:
+            said.setdefault(id(x), []).append(d)
+    parts: dict[int, list[dict]] = {}
+    for d in answers.get("parts") or []:
+        if isinstance(d.get("page"), int) and isinstance(d.get("y"), (int, float)):
+            parts.setdefault(d["page"], []).append(d)
+    for s in secs:
+        if s.certainty == Certainty.CHECK:
+            asked = _clauses(s.why)
+            if asked and set(asked) <= {c for d in said.get(id(s), []) for c in _clauses(d.get("why"))}:
+                answer(s)
+                _mark(s, WHY_BOOK)
+                n += 1
+        for x in s.subsections:
+            if x.certainty != Certainty.CHECK or x.by_hand:
+                continue
+            asked = _clauses(x.why)
+            if asked and any(abs(d["y"] - x.start_y) < SAME_PLACE and str(d.get("key") or "") == partnames.key_of(x)
+                             and set(asked) <= set(_clauses(d.get("why"))) for d in parts.get(x.start_page, [])):
+                answer(x)
+                n += 1
+    return n
+
+
+def _start_meant(secs: list[Section], d: dict) -> Section | None:
+    """The start an answer is about: the one on its page; of several there, the one with its name;
+    of several with one name, the nearest (a start part-way down is measured again each time)."""
+    here = [s for s in secs if s.start_page == d.get("page")]
+    if len(here) > 1:
+        here = [s for s in here if (s.title or "").strip() == str(d.get("title") or "").strip()]
+    if len(here) > 1:
+        if not isinstance(d.get("y"), (int, float)):
+            return None                      # it does not say which: asked again
+        here.sort(key=lambda s: abs(s.start_y - d["y"]))
+    return here[0] if here else None
+
+
+def page_answered(d: Any, answers: dict) -> bool:
+    """He answered this very question about this page."""
+    return any(a.get("page") == d.page and a.get("why") == d.why for a in answers.get("pages") or [])
 
 
 # ------------------------------------------------------------------ 2. same publisher
@@ -445,23 +653,33 @@ def apply_shift_rules(plan: BookPlan, rules: list[ShiftRule], pub: str) -> list[
 # ------------------------------------------------------------------ both
 
 def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
-                  records: list[dict] | None = None) -> Learned:
+                  records: list[dict] | None = None, chapter_file: bool = False) -> Learned:
     """Apply what he taught Split+ before to a fresh plan (edits it in place).
 
     Same book first; only when this book has no record of its own are the
-    publisher's rules used. Never raises: a problem is logged and the plan is
+    publisher's rules used (never for a chapter file). Never raises: a problem is logged and the plan is
     left exactly as the engine made it."""
     before = copy.deepcopy(plan.sections)
     before_sugg = list(plan.suggestions)
-    out = Learned()
+    out, last = Learned(), None
     try:
         rec = corrections.load(plan.fingerprint, base) if plan.fingerprint else {}
-        if rec and _last_session(rec) is not None and int(rec.get("page_count") or 0) == plan.page_count:
-            out.changes, out.origin = apply_same_book(plan, rec), "book"
-            out.turns = {p: d for p, d in turns_of(rec).items() if p <= plan.page_count}
+        last = _last_session(rec, chapter_file) if rec else None
+        if last is not None and int(rec.get("page_count") or 0) == plan.page_count:
+            out.changes, out.origin = apply_same_book(plan, rec, chapter_file), "book"
+            _put_back_pages(out, last, plan.page_count)
+            out.answers = _answers_in(last)
+            settle(plan.sections, out.answers)
+            n = sum(len(v) for v in out.answers.values())
+            if n:
+                out.notes.append(f"{n} question{'s' if n > 1 else ''} you answered before "
+                                 f"{'are' if n > 1 else 'is'} not asked again")
+            out.turns = {p: d for p, d in turns_of(rec, chapter_file).items() if p <= plan.page_count}
+            if "turned_by_you" in last:
+                out.turns_not_his = set(out.turns) - {p for p in _list(last, "turned_by_you") if _is_page(p)}
             way = {90: "right", 180: "upside down", 270: "left"}
             out.changes += [f"p. {p}: turned {way[d]}, as you turned it" for p, d in sorted(out.turns.items())]
-            ed = page_edits_of(rec, plan.page_count)
+            ed = page_edits_of(rec, plan.page_count, chapter_file)
             if ed is not None and not ed.empty:
                 gone = ed.missing_files()
                 out.page_edits = ed.without_missing_files()
@@ -475,7 +693,7 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
                 if gone:
                     out.changes.append(f"{len(gone)} rescan file(s) of yours are not there any more: "
                                        "those pages come from the book")
-        else:
+        elif not chapter_file:
             key = publisher_key(book) or publisher_key(Path(plan.pdf_path).name)
             if key is not None:
                 recs = records if records is not None else corrections.all_records(base)
@@ -483,17 +701,19 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
                 if rules:
                     out.rules = rules
                     out.changes, out.origin = apply_shift_rules(plan, rules, key[0]), "publisher"
-        if out.changes:
+        if out.count:
             starts = {s.start_page for s in plan.sections}
-            plan.suggestions = [g for g in plan.suggestions if g.page not in starts]
+            said = {corrections.suggestion_key(d) for d in out.answers.get("suggestions") or []}
+            plan.suggestions = [g for g in plan.suggestions
+                                if g.page not in starts and corrections.suggestion_key(g) not in said]
             problems = plan.check()
             if problems:
                 log.warning("learned fixes not applied: the plan would be invalid",
                             extra={"book": book, "problems": problems[:3], "origin": out.origin})
                 plan.sections, plan.suggestions = before, before_sugg
-                return Learned()
+                return _pages_only(last, plan.page_count)
             log.info("learned fixes applied", extra={"book": book, "origin": out.origin,
-                                                     "changes": len(out.changes)})
+                                                     "changes": out.count})
         elif out.origin == "book":
             out.origin = ""
     except held.Busy:                # there is a record: not the publisher's rules in its place
@@ -502,9 +722,9 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
     except Exception:  # noqa: BLE001  learning is a bonus: never cost him the engine's plan
         log.exception("learned fixes failed; the engine's plan is kept", extra={"book": book})
         plan.sections, plan.suggestions = before, before_sugg
-        return Learned()
+        return _pages_only(last, plan.page_count)
     return out
 
 
 __all__ = ["Learned", "ShiftRule", "SOURCE", "apply_learned", "apply_same_book", "apply_shift_rules",
-           "shift_rules", "publisher_key", "turns_of"]
+           "shift_rules", "publisher_key", "turns_of", "answer", "settle", "page_answered"]

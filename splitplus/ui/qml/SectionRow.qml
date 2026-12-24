@@ -19,26 +19,76 @@ ItemDelegate {
     required property var subsections
     required property string partHeader    // "Part A: ..." above the first chapter of a Part, else ""
     property bool current: false
+    // Open or closed is kept by the backend (app.partView), so it is not lost when the row
+    // scrolls away; `open` is kept in step with it both ways.
     property bool open: false
+    readonly property bool backendOpen: !!app.partView.openChapters[String(index)]
+    onBackendOpenChanged: open = backendOpen
+    onOpenChanged: {
+        if (open !== backendOpen)
+            app.partView.setOpen(index, open)
+        Qt.callLater(root.fillParts)
+    }
+    onSubsectionsChanged: Qt.callLater(root.fillParts)
+    Component.onCompleted: {
+        open = backendOpen
+        Qt.callLater(root.fillParts)
+    }
+    // The part rows hold pictures: they are NEVER made inside a Python signal (the window can
+    // lock for good, see listmodel.update_rows), so the list is handed over with callLater,
+    // and only when something in it changed (no flicker on each refresh).
+    property var shownParts: []
+    property string shownKey: "[]"
+    function fillParts() {
+        const list = open ? subsections : []
+        const key = JSON.stringify(list)
+        if (key !== shownKey) {
+            shownKey = key
+            shownParts = list
+        }
+    }
+    readonly property var seenMap: app.partView.seen
+    readonly property bool partFront: current && app.partView.selected
+    function partItem(k) {
+        for (let i = 0; i < partRepeater.count; i++) {
+            const it = partRepeater.itemAt(i)
+            if (it && it.modelData.k === k)
+                return it
+        }
+        return null
+    }
+    // A left click on a part. A name being typed is saved first; that can renumber the parts,
+    // so the part is found again by where it starts.
+    function pickPart(part) {
+        const place = part.place, k = part.k
+        root.forceActiveFocus()
+        const now = root.subsections.find(function(p) { return p.place === place })
+        root.partClicked(now ? now.k : k)
+    }
+    onPressed: forceActiveFocus()     // a name being typed in the panel is saved before this row opens
     // right-click: on the row, or on one of its parts (k = the part's place in the chapter)
     // (at: the item clicked, x / y: the click in it, so the menu opens where he clicked)
     signal menuAsked(var at, real x, real y)
-    signal partMenuAsked(int k, int page, bool check, string partTitle, var at, real x, real y)
+    signal partMenuAsked(int k, int page, bool check, string partTitle, bool joinable, bool cuts, bool leftOut, var at, real x, real y)
+    signal partClicked(int k)
 
     readonly property int headH: partHeader !== "" ? 30 : 0
-    height: headH + 60 + (open ? subBox.implicitHeight + 6 : 0)
+    height: headH + 60 + (open && subBox.implicitHeight > 0 ? subBox.implicitHeight + 6 : 0)
     padding: 0
     hoverEnabled: true
 
     background: Item {
-        Rectangle {  // below the Part header, if there is one
-            anchors { fill: parent; topMargin: root.headH }
+        Rectangle {  // the chapter's own line, below the Part header if there is one
+            anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: root.headH }
+            height: 60
             radius: 8
-            color: root.current ? Theme.accentSoft : (root.hovered ? Theme.hover : "transparent")
+            // softer while one of its parts is the thing in front
+            color: root.current ? (root.partFront ? Theme.hover : Theme.accentSoft)
+                                : (mainHover.hovered ? Theme.hover : "transparent")
             Rectangle {  // accent bar on the open chapter (Tax+'s "you are here")
                 visible: root.current
                 width: 3; height: 26; radius: 2
-                color: Theme.accent
+                color: root.partFront ? Theme.faint : Theme.accent
                 x: 2; y: 17
             }
         }
@@ -77,6 +127,7 @@ ItemDelegate {
             anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: root.headH }
             height: 60
             spacing: 12
+            HoverHandler { id: mainHover }
             Item { Layout.preferredWidth: 6 }
             Rectangle {
                 Layout.preferredWidth: 34
@@ -170,50 +221,129 @@ ItemDelegate {
                 }
             }
         }
+        // the parts, as rows of their own (24 Dec 2026): each is a file the export writes
         Column {
             id: subBox
+            objectName: "partsBox"
             visible: root.open
-            anchors { left: parent.left; right: parent.right; top: mainRow.bottom; leftMargin: 58; rightMargin: 12 }
+            anchors { left: parent.left; right: parent.right; top: mainRow.bottom; leftMargin: 30 }
             spacing: 2
             Repeater {
-                model: root.open ? root.subsections : []
-                delegate: Item {
+                id: partRepeater
+                model: root.shownParts
+                delegate: Rectangle {
                     id: partLine
                     required property var modelData
+                    readonly property bool inFront: root.current && app.partView.selected
+                                                    && app.partView.selectedKey === modelData.k
+                    readonly property bool looked: !!root.seenMap[modelData.place]
+                    readonly property bool written: modelData.cuts && !modelData.leftOut && root.included
                     objectName: "partLine_" + modelData.k
                     width: subBox.width
-                    height: line.implicitHeight
+                    height: 40
+                    radius: 8
+                    color: inFront ? Theme.accentSoft : (over.containsMouse ? Theme.hover : "transparent")
                     function askMenu(x, y) {
-                        root.partMenuAsked(modelData.k, modelData.page, modelData.check, modelData.title, partLine, x, y)
+                        root.partMenuAsked(modelData.k, modelData.page, modelData.check, modelData.title,
+                                           modelData.cuts && !modelData.top, modelData.cuts, modelData.leftOut,
+                                           partLine, x, y)
+                    }
+                    Rectangle {
+                        visible: partLine.inFront
+                        width: 3; height: 20; radius: 2
+                        color: Theme.accent
+                        x: 2; y: 10
                     }
                     RowLayout {
-                        id: line
-                        anchors.fill: parent
-                        Rectangle { width: 5; height: 5; radius: 3; color: partLine.modelData.check ? Theme.check : Theme.faint }
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                        spacing: 8
+                        Rectangle {
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 32
+                            color: "white"
+                            border.color: Theme.line
+                            radius: 2
+                            opacity: partLine.written ? 1 : 0.45
+                            Image {
+                                objectName: "partThumb"
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                source: "image://pages/" + app.bookKey + "/" + partLine.modelData.page
+                                        + ((app.pageTurns[String(partLine.modelData.page)] || 0)
+                                           ? "?rot=" + app.pageTurns[String(partLine.modelData.page)] : "")
+                                sourceSize.height: 80
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectFit
+                            }
+                        }
                         Label {
+                            id: partName
+                            objectName: "partRowTitle"
                             Layout.fillWidth: true
-                            text: partLine.modelData.title
+                            Layout.preferredWidth: 0
+                            Layout.minimumWidth: 0
+                            // "2  MCQs"; a part with no name is just "Part 2"
+                            text: (partLine.modelData.n > 0 && partLine.modelData.name !== ""
+                                   ? partLine.modelData.n + "  " : "") + partLine.modelData.title
                             elide: Text.ElideRight
                             font.pixelSize: 13
-                            color: Theme.text
+                            font.weight: partLine.inFront ? Font.DemiBold : Font.Normal
+                            font.strikeout: partLine.modelData.leftOut     // as a chapter left out
+                            color: partLine.written ? Theme.text : Theme.faint
                         }
                         Label {
-                            text: partLine.modelData.kind
-                            font.pixelSize: 12
-                            color: partLine.modelData.check ? Theme.check : Theme.faint
+                            objectName: "partRowBookmark"
+                            visible: !partLine.modelData.cuts
+                            text: "bookmark only"
+                            font.pixelSize: 11
+                            color: Theme.faint
                         }
                         Label {
-                            Layout.preferredWidth: 78
-                            horizontalAlignment: Text.AlignRight
+                            objectName: "partRowLeftOut"
+                            visible: partLine.modelData.leftOut
+                            text: "left out"
+                            font.pixelSize: 11
+                            color: Theme.check
+                        }
+                        Badge {
+                            objectName: "partRowBadge"
+                            kind: "check"
+                            visible: partLine.modelData.check
+                        }
+                        Item {   // the tick keeps its place, so the page ranges line up
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            Icon {
+                                objectName: "partRowTick"
+                                anchors.centerIn: parent
+                                visible: partLine.looked
+                                glyph: "\uE73E"
+                                size: 12
+                                color: Theme.sure
+                            }
+                        }
+                        Label {
+                            objectName: "partRowRange"
+                            Layout.preferredWidth: 80
                             text: partLine.modelData.rangeText
                             font.pixelSize: 12
                             color: Theme.subtext
                         }
                     }
-                    MouseArea {      // above the row's own right-click: this part's menu
+                    MouseArea {      // above the row's own clicks: this part's
+                        id: over
                         anchors.fill: parent
-                        acceptedButtons: Qt.RightButton
-                        onClicked: function(ev) { partLine.askMenu(ev.x, ev.y) }
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onClicked: function(ev) {
+                            if (ev.button === Qt.RightButton)
+                                partLine.askMenu(ev.x, ev.y)
+                            else
+                                root.pickPart(partLine.modelData)
+                        }
+                        ToolTip.visible: containsMouse && partName.truncated
+                        ToolTip.text: partLine.modelData.title
+                        ToolTip.delay: 400
                     }
                 }
             }

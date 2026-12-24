@@ -34,6 +34,7 @@ Rectangle {
     signal pickRescan(bool insert)       // Main asks for the rescan's file
     signal turnPages(int degrees)        // Main turns the picked pages (All pages) or the page in view
     property int view: 0                 // the place in front (6 = All pages)
+    readonly property bool partFront: view === 0 && app.partView.selected     // Join acts on the part, as Ctrl+J
     readonly property bool turnsPicked: view === 6 && app.pickedCount > 0
 
     color: Theme.raised
@@ -625,9 +626,10 @@ Rectangle {
                             objectName: "ribbonJoin"
                             glyph: ""; text: "Join with next"; compact: ribbon.compact
                             keyTip: "J"; shortcut: "Ctrl+J"
-                            hint: "This chapter and the one after it become one file."
-                            enabled: app.canMerge
-                            onClicked: app.mergeWithNext()
+                            hint: ribbon.partFront ? "This part and the one after it become one part."
+                                                   : "This chapter and the one after it become one file."
+                            enabled: ribbon.partFront ? app.partView.canMoveEnd : app.canMerge
+                            onClicked: ribbon.partFront ? app.partView.joinNext() : app.mergeWithNext()
                         }
                     }
                 }

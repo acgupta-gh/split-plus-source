@@ -17,6 +17,7 @@ import copy
 
 from splitplus.models import BookPlan, Certainty, Section, SectionKind
 from splitplus.subsections import finder, partnames
+from splitplus.ui import partsout
 from splitplus.ui.turnedparts import SAME, StartMove, apply_moves
 
 
@@ -47,13 +48,19 @@ def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | 
         at = {(x.start_page, round(x.start_y, 4)) for x in hand}
         rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at
                 and (partnames.at_top(new, x) or not partnames.is_dropped(new, x))]
-        sure = {(x.start_page, round(x.start_y, 4), partnames.key_of(x)) for x in partnames.guesses(cur)
+        sure = {(x.start_page, round(x.start_y, 4), partnames.key_of(x)): x.answered for x in partnames.guesses(cur)
                 if x.certainty == Certainty.SURE}
         for x in rest:
-            if (x.start_page, round(x.start_y, 4), partnames.key_of(x)) in sure:
-                x.certainty = Certainty.SURE
+            at_x = (x.start_page, round(x.start_y, 4), partnames.key_of(x))
+            if at_x in sure:
+                x.certainty, x.answered = Certainty.SURE, sure[at_x]     # (what he answered is recorded at the export)
         partnames.apply_rules(rest, {**now, **partnames.chapter_rules(cur)})
+        for x in rest:
+            x.left_out = False
         new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))
+        # a part he left out is left out where it is found now (24 Dec 2026)
+        new.first_left_out, new.left_out_at = cur.first_left_out, list(cur.left_out_at or [])
+        partsout.carry(new, cur.subsections)
         partnames.give_way(new)
 
 
@@ -81,6 +88,8 @@ def take(current: list[Section], found: list[Section], searched: list[Section],
     for cur, new in zip(current, found):
         cur.start_page, cur.start_y, cur.end_page, cur.end_y = new.start_page, new.start_y, new.end_page, new.end_y
         cur.subsections, cur.dropped_parts = new.subsections, new.dropped_parts
+        cur.first_left_out, cur.left_out_at = new.first_left_out, new.left_out_at
+    partsout.rehome(current)
     return moves
 
 
@@ -106,4 +115,15 @@ def into_copy(copied: list[Section], live: list[Section], moves: list[StartMove]
                and (x.start_page, x.start_y) < end
                and (partnames.at_top(old, x) or not partnames.is_dropped(old, x))
                and not any(k.start_page == x.start_page and abs(k.start_y - x.start_y) < SAME for k in keep)]
+        said = {(x.start_page, round(x.start_y, 4), partnames.key_of(x)): x.answered for x in old.subsections
+                if not x.by_hand and x.certainty == Certainty.SURE}
+        for x in new:
+            x.left_out = False              # what is left out in the copy is the copy's own
+            at = (x.start_page, round(x.start_y, 4), partnames.key_of(x))     # ... and so is what he answered
+            if at in said:
+                x.certainty, x.answered = Certainty.SURE, said[at]
+            elif x.answered:
+                x.certainty, x.why, x.answered = Certainty.CHECK, x.answered, ""
+        gone = old.subsections
         old.subsections = sorted(keep + new, key=lambda x: (x.start_page, x.start_y))
+        partsout.carry(old, gone)

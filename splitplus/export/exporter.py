@@ -121,6 +121,7 @@ class ExportResult:
     index_paths: list[Path] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)   # old files a Replace took away
     kept: int = 0                                       # the last export's files still there beside the new ones
+    left_out: int = 0                                   # parts he left out: they got no file of their own
 
     @property
     def ok(self) -> bool:
@@ -164,6 +165,7 @@ class _Job:
     edits: PageEdits | None = None   # his moved pages (2.10): whole pages of one part, put in his order
     recipe: str = ""                 # what it is made from (_set_recipes)
     rows: list | None = None         # a part file's pages when his move crosses a part line (2.10 review #5)
+    left_out: bool = False           # a part he left out: planned like the others (names, moves), never written
 
     @property
     def sections(self) -> list[Section]:
@@ -304,6 +306,9 @@ def _whole_file_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path
     if len(parts) < 2:
         raise _Refused("There is nothing to write yet: draw a line where each part begins "
                        "(Review, F9). Nothing was written.")
+    if all(part_left_out(s, x[4]) for x in parts):
+        raise _Refused("Every part of this chapter file is left out: put one back in the export first. "
+                       "Nothing was written.")
     raw = naming.parse_number(s.number)
     pattern = whole_file_part_pattern(o.part_pattern, raw is not None)
     crop = MidPage(o.mid_page) == MidPage.CROP
@@ -315,6 +320,13 @@ def _whole_file_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path
 
 
 def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
+    """The files this export writes."""
+    return [j for j in _all_jobs(plan, o, book, book_dir) if not j.left_out]
+
+
+def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
+    """The same with the parts he left out, marked: the names of the parts beside them, and where
+    his moved pages land, are worked out as if they were written."""
     if o.whole_file:
         return _whole_file_jobs(plan, o, book, book_dir)
     secs = plan.sections
@@ -477,6 +489,26 @@ def chapter_parts(s: Section, only_hand: bool | None = None, rescans: Collection
     return out
 
 
+def part_left_out(s: Section, sub: SubSection | None) -> bool:
+    """Did he leave out this part (one of chapter_parts; None = a first part no line names)?"""
+    return bool(sub.left_out if sub is not None else s.first_left_out)
+
+
+def part_rows(s: Section, only_hand: bool | None = None, ed: PageEdits | None = None, crop: bool = True,
+              ) -> list[tuple[SubSection | None, list[tuple[int, float, float]]]]:
+    """Which pages each part file of the chapter holds, (page, from, to), the pages he moved and those
+    he replaced by a rescan counted where they really land; [] = one piece. The same steps as the
+    export (_sub_jobs, _parts_follow_moves), without names, folders or the PDF: the screen asks this
+    after every change (ui/partsout)."""
+    parts = chapter_parts(s, only_hand=only_hand, rescans=ed.replaced if ed is not None and crop else ())
+    if s.kind != SectionKind.CHAPTER or len(parts) < 2:
+        return []
+    jobs = [_Job("subsection", "", Path(), "", [_Seg(s, p0, y0, p1, y1)]) for p0, y0, p1, y1, _sub in parts]
+    if ed is not None and ed.orders:
+        _parts_follow_moves(jobs, ed)
+    return [(part[4], [(p, a, b) for p, a, b, _seg in j._book_pages()]) for part, j in zip(parts, jobs)]
+
+
 def part_folder_pattern(chapter_pattern: str) -> str:
     """The folder of a chapter's part files is named like the chapter without the
     book's name ("Ch-02 - Ledger"), as he asked."""
@@ -511,7 +543,7 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
             if sub is not None and sub.title else []
         seg = _Seg(s, p0, y0, p1, y1, shown, mark)
         out.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
-                        str(s.number or "").strip()))
+                        str(s.number or "").strip(), left_out=part_left_out(s, sub)))
     return out
 
 
@@ -1159,29 +1191,49 @@ _OWN_KINDS = {"chapter", "sample_paper", "marking_scheme", "paper_with_scheme", 
               "subsection"}
 
 
-def _of_unticked(plan: BookPlan, f: dict) -> bool:
-    """Does this old file hold a chapter he left out of this export? Yes when it has a page that
-    only chapters left out hold, or when more of it lies in them than in the ticked ones: a part
-    wholly on the page two chapters share belongs to one of them (review, 19 Dec 2026)."""
+def _of_unticked(plan: BookPlan, f: dict, whole: bool = False) -> bool:
+    """Does this old file hold a chapter (or a part) he left out of this export? Yes when it has a
+    page that only chapters left out hold, or when more of it lies in them than in the ticked ones: a
+    part wholly on the page two chapters share belongs to one of them (review, 19 Dec 2026).
+    whole: a chapter file split later, where only his lines cut."""
     cut = {}
     for c in f.get("cut_pages") or []:
         try:
             cut[int(c[0])] = (float(c[1]), float(c[2]))
         except (IndexError, TypeError, ValueError):
             pass
-    out = ticked = 0.0
-    for p in {p for r in _page_ranges(f) for p in r}:
-        a, b = cut.get(p, (0.0, 1.0))
-        here = [0.0, 0.0]
-        for s in plan.sections:
-            if s.start_page <= p <= s.end_page:
-                y0 = s.start_y if p == s.start_page else 0.0
-                y1 = s.end_y if p == s.end_page else 1.0
-                here[bool(s.included)] += max(0.0, min(b, y1) - max(a, y0))
-        if here[0] > 1e-3 and not any(s.included and s.start_page <= p <= s.end_page for s in plan.sections):
-            return True
-        out, ticked = out + here[0], ticked + here[1]
-    return out > 1e-3 and out >= ticked
+    pages = {p for r in _page_ranges(f) for p in r}
+
+    def left(areas: list[tuple[int, float, int, float, bool]], a_page: bool = True) -> bool:
+        """a_page: one page that only they hold is enough; False = most of the file must lie in them."""
+        out = ticked = 0.0
+        for p in pages:
+            a, b = cut.get(p, (0.0, 1.0))
+            here = [0.0, 0.0]
+            for p0, ya, p1, yb, included in areas:
+                if p0 <= p <= p1:
+                    y0 = ya if p == p0 else 0.0
+                    y1 = yb if p == p1 else 1.0
+                    here[included] += max(0.0, min(b, y1) - max(a, y0))
+            if a_page and here[0] > 1e-3 and not any(inc and p0 <= p <= p1 for p0, _a, p1, _b, inc in areas):
+                return True
+            out, ticked = out + here[0], ticked + here[1]
+        return out > 1e-3 and (out >= ticked if a_page else out > ticked + 1e-3)
+
+    if left([(s.start_page, s.start_y, s.end_page, s.end_y, bool(s.included)) for s in plan.sections]):
+        return True
+    if f.get("kind") != "subsection":        # a chapter's own file holds its left-out parts too
+        return False
+    # the same for a part he left out: its file from an earlier export stays (24 Dec 2026), when MOST
+    # of that file lies in parts left out (one page was enough: "MCQs", pages 6-7, stayed beside its
+    # new name "Quiz", page 6, once page 7 was left out). A chapter in one piece counts whole
+    areas, any_out = [], False
+    for s in plan.sections:
+        parts = part_rows(s, True if whole else None, plan.page_edits)
+        any_out = any_out or any(part_left_out(s, sub) for sub, _rows in parts)
+        areas += [(p, ya, p, yb, bool(s.included and not part_left_out(s, sub))) for sub, rows in parts
+                  for p, ya, yb in rows] or [(s.start_page, s.start_y, s.end_page, s.end_y, bool(s.included))]
+    return any_out and left(areas, a_page=False)
 
 
 def _recorded_path(base: Path, f: dict) -> Path | None:
@@ -1335,7 +1387,7 @@ def old_files_to_remove(book_dir: Path, old: list[dict], keep: set[str], parts: 
             continue
         if f["kind"] == "subsection" and (not parts or (len(Path(f["name"]).parts) < 2 and not whole)):
             continue
-        if plan is not None and _of_unticked(plan, f):
+        if plan is not None and _of_unticked(plan, f, whole):
             continue
         if os.path.normcase(str(path)) in keep or not path.is_file() or _as_it_wrote(path, f, check_hash) == changed:
             continue        # changed since that export (his own notes on it?): not Split+'s any more
@@ -1424,12 +1476,13 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
     source, out_dir = Path(source_pdf), Path(out_dir)
     src: pymupdf.Document | None = None
     run: _Run | None = None
+    left_out = 0
 
     def finish(status: ExportStatus, message: str, manifest: Path | None = None) -> ExportResult:
         return ExportResult(status, message, run.book_dir if run else None, run.files if run else [],
                             manifest, run.warnings if run else [], round(time.perf_counter() - t0, 3),
                             list(run.index_paths) if run else [], list(run.removed) if run else [],
-                            len(run.kept) if run else 0)
+                            len(run.kept) if run else 0, left_out)
 
     try:
         # ---- every check happens before anything is written
@@ -1463,11 +1516,13 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 # its parts go to a folder of their own: the record of the export the file
                 # came from (split_manifest.json beside it) must never be touched
                 raise _Refused(f"The parts of '{source.name}' must go to a new folder, not the one it is in.")
-            jobs = _plan_jobs(plan, o, book, book_dir)
+            jobs = _all_jobs(plan, o, book, book_dir)
             if not jobs:
                 raise _Refused("Nothing to export: no sections are ticked for export.")
             _set_recipes(plan, jobs)
             sources = _check_page_edits(plan, jobs, o)
+            left_out = sum(1 for j in jobs if j.left_out)
+            jobs = [j for j in jobs if not j.left_out]
             if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)
             if o.overwrite and other_book_in(book_dir, fp):
@@ -1540,7 +1595,11 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
             if o.subsection_files and MidPage(o.mid_page) == MidPage.CROP and not o.whole_file:
                 for s in plan.sections:
+                    parts = chapter_parts(s, rescans=plan.page_edits.replaced)
+                    begins = [x[4] for x in parts if not part_left_out(s, x[4])] if len(parts) > 1 else []
                     for x in rescanned_guesses(s, plan.page_edits.replaced) if s.included else ():
+                        if not any(x is sub for sub in begins):
+                            continue         # the page went to the part after it, or its part is left out
                         run.warnings.append(f"“{x.label}” begins at the top of page {x.start_page}: "
                                             "that page is your rescan, which is saved whole.")
             if run.unlike:
@@ -1596,6 +1655,8 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
         msg = f"{len(run.files)} file(s) written."
         if run.removed:
             msg += f" {len(run.removed)} old file(s) from the last export removed."
+        if left_out:
+            msg += f" {left_out} part{'' if left_out == 1 else 's'} left out."
         return finish(ExportStatus.DONE, msg, manifest)
     except _Refused as e:
         log.warning("export refused", extra={"book": source.name, "why": str(e)})

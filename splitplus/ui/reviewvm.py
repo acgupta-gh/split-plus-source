@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -21,7 +22,7 @@ from splitplus.log import get_logger
 from splitplus.models import FixKind, PageFix, Section, SectionKind, SubSection
 from splitplus.ui import needs as needwords
 from splitplus.ui.listmodel import DictListModel
-from splitplus.ui.partsvm import PartsEditor
+from splitplus.ui.partsvm import TOP, PartsEditor
 
 if TYPE_CHECKING:
     from splitplus.ui.books import BookEntry
@@ -33,11 +34,13 @@ PAGE_KINDS = (FixKind.ROTATE, FixKind.DROP_BLANK)
 
 
 def _sub_sig(x: SubSection) -> tuple:
-    return x.start_page, round(x.start_y, 4), x.title, x.short, bool(x.by_hand), x.certainty.value
+    return x.start_page, round(x.start_y, 4), x.title, x.short, bool(x.by_hand), x.certainty.value, bool(x.cut), \
+        bool(x.left_out)
 
 
 def _section_sig(s: Section) -> tuple:
-    return (s.start_page, round(s.start_y, 4), s.title, s.number or "", s.kind.value, s.included, s.certainty.value, s.keep_whole)
+    return (s.start_page, round(s.start_y, 4), s.title, s.number or "", s.kind.value, s.included, s.certainty.value, s.keep_whole,
+            bool(s.hand_only), bool(s.first_left_out))
 
 
 def _in_force(kind: FixKind, state: tuple | None) -> int:
@@ -64,6 +67,7 @@ class Review(PartsEditor):
         self._qi = 0                           # which of the chapter's questions is asked
         self._from_need = False                # opened from a question: an answer leads on to the next one
         self._asked: tuple | None = None       # (its kind, page, title): has another one come up?
+        self._on_his = False                   # he is at work on a line of his own: it stays the picked one
         super().__init__(backend)
         # one row per chapter, paper or other piece; mark: "ask" (open questions), "seen", "out", ""
         self._chapters = DictListModel(["si", "label", "rangeText", "mark", "current"], self)
@@ -173,7 +177,23 @@ class Review(PartsEditor):
         secs = e.plan.sections
         si = b._sel if 0 <= b._sel < len(secs) else next(
             (i for i, s in enumerate(secs) if s.kind != SectionKind.FRONT_MATTER), 0)
+        if b.partRowsVm.selected:
+            b.partRowsVm.openInReview()     # at the part picked in the list
+            return
         self.openFor(si)
+
+    @Slot(int, int)
+    def openPart(self, si: int, k: int) -> None:
+        """At one part of a chapter (its row in the chapter list), its page large."""
+        self.openFor(si)
+        if not self._open or self._section is None:
+            return
+        subs = self._section.subsections
+        top = k == TOP or 0 <= k < len(subs) and subs[k] is self._sub_at_top()
+        self.select(TOP if top else k)
+        page = self._sel_page()
+        if page:
+            self.showPage.emit(page)
 
     @Slot(int)
     def openNeed(self, i: int) -> None:
@@ -241,7 +261,7 @@ class Review(PartsEditor):
         if not self._open:
             return
         if self._qi + 1 < len(self._questions()):
-            self._qi += 1
+            self._qi, self._asked = self._qi + 1, None
             self._rebuild()
             return
         si, n = self._index(), len(self._sections())
@@ -249,7 +269,7 @@ class Review(PartsEditor):
             j = (si + k) % n
             if self._rows_of(j):
                 if j == si:
-                    self._qi = 0
+                    self._qi, self._asked = 0, None      # brought to the front also when he had picked another line
                     self._rebuild()
                 else:
                     self._go(j)
@@ -305,6 +325,9 @@ class Review(PartsEditor):
         q = self._sync_question()
         asked = (q["kind"], q["page"], q["title"]) if q else None
         new, self._asked = asked is not None and asked != self._asked, asked
+        # (his first line in a book makes its doubtful parts questions, 24 Dec 2026: the name he typed
+        # next went to the part asked about, not to the line he had just drawn)
+        new = new and not self._on_his
         if new and q["kind"] == "part":        # its dashed line is the one asked about
             self._sel, self._sel_top = s.subsections[q["itemIndex"]], False
         super()._rebuild()
@@ -372,8 +395,9 @@ class Review(PartsEditor):
             return
         self.close()
         left = len(self._b._needs.rows)
-        self._b.message.emit(f"{left} question{'s' if left != 1 else ''} left, about no chapter: see Questions." if left
-                             else "No questions are left in this book.")
+        self._b.message.emit(self._b._after_join(
+            f"{left} question{'s' if left != 1 else ''} left, about no chapter: see Questions." if left
+            else "No questions are left in this book."))
 
     # ---- the chapter itself: first page, name, join, leave out ---------------------
     def _here(self) -> bool:
@@ -465,7 +489,27 @@ class Review(PartsEditor):
         elif self._previewed(page):
             self._b.message.emit("Answer the question about this page first: it is shown turned, and is not turned yet.")
         else:
-            super().place(page, y)
+            self._keeps(super().place, page, y)
+
+    @Slot(int, int, float)
+    def move(self, k: int, page: int, y: float) -> None:
+        self._keeps(super().move, k, page, y)
+
+    @Slot(str)
+    def rename(self, name: str) -> None:
+        q = self._question()
+        if q and q["kind"] == "part" and self._section.subsections[q["itemIndex"]] is self._sel:
+            super().rename(name)           # that answers the question: the next one comes to the front
+        else:
+            self._keeps(super().rename, name)
+
+    def _keeps(self, edit: Callable[..., None], *args: Any) -> None:
+        """An edit of a line of his: a question it brings up does not take the picked part away."""
+        self._on_his = True
+        try:
+            edit(*args)
+        finally:
+            self._on_his = False
 
     # ---- Cancel: the whole book as it was --------------------------------------
     def _page_states(self, e: "BookEntry") -> dict[tuple[int, FixKind], tuple]:
@@ -552,6 +596,7 @@ class Review(PartsEditor):
         self.close()
         b._sel = b._sel if b._sel < len(e.plan.sections) else -1
         b._look_if_unanswered(e)
+        b.left_out_as_is(e)
         b._refresh_plan()
         b.selectedSectionChanged.emit()
         b.message.emit("Your changes in Review were thrown away. Ctrl+Z brings them back.")

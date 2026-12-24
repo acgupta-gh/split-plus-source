@@ -72,6 +72,10 @@ class SubSection:
     # for its kind); a line of his always cuts
     cut: bool = True
     group: str = ""                  # its kind in the parts plan ("MCQs"); "" = read from its name (partnames.key_of)
+    answered: str = ""               # the doubts he said "looks right" to (learned.answer), for the export record
+    # "Leave this part out" (24 Dec 2026): it still begins here, so the parts beside it stay as
+    # they are, but it gets no file of its own. The chapter's own file keeps its pages
+    left_out: bool = False
 
     @property
     def label(self) -> str:
@@ -117,6 +121,12 @@ class Section:
     # "Keep whole, no parts": True / False = his choice; None = by its title (RE_WHOLE_TITLE). Its
     # part lines stay here unused, so taking the tick off brings the parts back
     keep_whole: bool | None = None
+    answered: str = ""               # the doubts he said "looks right" to (learned.answer), for the export record
+    # the same "left out" for a first part no line names (the stretch before the first line)...
+    first_left_out: bool = False
+    # ... and for parts he left out that are not found yet: [page, y], from his last export's record,
+    # or of a guess being looked for again (partnames.settle_left_out gives them to the guess)
+    left_out_at: list = field(default_factory=list)
 
     @property
     def whole(self) -> bool:
@@ -195,7 +205,7 @@ class BookPlan:
     def doubtful_subsections(self) -> list[tuple[int, SubSection]]:
         """(section index, sub-section) pairs that should go to "Needs you"."""
         return [(i, sub) for i, s in enumerate(self.sections) if s.included and not s.whole
-                for sub in s.subsections if sub.certainty == Certainty.CHECK]
+                for sub in s.subsections if sub.certainty == Certainty.CHECK and not sub.left_out]
 
     def check(self) -> list[str]:
         """Problems that must block export: overlaps, gaps, pages out of range, bad cuts.

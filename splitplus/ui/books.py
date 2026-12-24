@@ -50,6 +50,14 @@ class BookEntry:
     # elsewhere): looked at when one becomes the plan again (Backend._look_if_unanswered)
     answered: list = field(default_factory=list)
     unanswered: list = field(default_factory=list)
+    # where each part he has looked at begins (partrows): its tick in the chapter list
+    parts_seen: list = field(default_factory=list)
+    # parts left out of the export (partsout): where the pages went when the screen was last brought
+    # up to date (None = nothing is left out), what he has still to be told of that, and where the
+    # parts his last export left out begin, until the first part search has answered
+    left_was: object = None
+    left_told: dict | None = None
+    left_given: list = field(default_factory=list)
     uid: int = field(default_factory=lambda: next(_ids))
     analyse_cancel: threading.Event = field(default_factory=threading.Event)
     quality_cancel: threading.Event = field(default_factory=threading.Event)
@@ -60,6 +68,13 @@ class BookEntry:
     engine_starts: list = field(default_factory=list)          # corrections.Start, as the engine proposed
     suggestions_taken: list = field(default_factory=list)      # pages of suggestions he made starts
     suggestions_dismissed: list = field(default_factory=list)  # pages he said are not starts
+    suggestions_said: list = field(default_factory=list)       # the Suggestions he said yes or no to (for the record)
+    page_asked: list = field(default_factory=list)   # the page questions he was asked: those not open now are answered
+    # what came back from his last export and counts now (the same object as `learned` until Undo
+    # learned; its Undo brings it back). Aside: what is on the other side of Undo learned's step,
+    # as (recalled, learned_turns, page_asked), for its Undo and Redo (pagesteps)
+    recalled: object = None
+    recalled_aside: tuple | None = None
     engine_plan: tuple | None = None   # (sections, suggestions) as the engine made them: Undo learned
     learned: object = None             # library.learned.Learned applied to this plan, or None
     learned_seen: bool = False         # he has had this book in front of him since it was applied

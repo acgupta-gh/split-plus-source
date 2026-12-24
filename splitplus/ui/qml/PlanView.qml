@@ -21,6 +21,8 @@ Item {
     function openChapterMenu(i, atRow, at, x, y) {
         app.selectSection(i)
         if (at) {
+            const clicked = planList.itemAtIndex(i)
+            chapterMenu.rowParts = clicked ? clicked.subCount : 0
             chapterMenu.popup(at, x, y)
             return
         }
@@ -28,14 +30,19 @@ Item {
             planList.positionViewAtIndex(i, ListView.Contain)
             const it = planList.itemAtIndex(i)
             if (it) {
+                chapterMenu.rowParts = it.subCount
                 chapterMenu.popup(it, 48, it.height - 6)
                 return
             }
         }
         chapterMenu.popup()
     }
-    function openPartMenu(i, k, page, check, title, at, x, y) {
-        app.selectSection(i)
+    function openPartMenu(i, k, page, check, title, joinable, cuts, leftOut, at, x, y) {
+        if (app.selectedSection !== i)
+            app.selectSection(i)
+        partMenu.joinable = joinable
+        partMenu.cuts = cuts
+        partMenu.leftOut = leftOut
         partMenu.si = i
         partMenu.k = k
         partMenu.page = page
@@ -44,17 +51,57 @@ Item {
         partMenu.popup(at, x, y)
     }
 
+    // ---- keeping what is picked in sight (a chapter with its parts open can be taller than the list)
+    function revealInList(y, h) {
+        if (y < planList.contentY)
+            planList.contentY = y
+        else if (y + h > planList.contentY + planList.height)
+            planList.contentY = y + h - planList.height
+    }
+    function partRow() {
+        const i = app.selectedSection
+        if (i < 0 || !app.partView.selected)
+            return null
+        let row = planList.itemAtIndex(i)
+        if (!row) {
+            planList.positionViewAtIndex(i, ListView.Contain)
+            planList.forceLayout()
+            row = planList.itemAtIndex(i)
+        }
+        return row ? row.partItem(app.partView.selectedKey) : null
+    }
+    function showPartRow() {
+        const p = partRow()
+        if (p)
+            revealInList(p.mapToItem(planList.contentItem, 0, 0).y, p.height)
+    }
+    // the Menu key with a part in front: that part's menu
+    function openSelectedPartMenu() {
+        showPartRow()
+        const p = partRow()
+        if (p)
+            p.askMenu(48, p.height - 6)
+    }
+    property string shownPart: ""
+    Timer { id: partScroll; interval: 40; onTriggered: root.showPartRow() }   // after the rows are made
+    Connections {
+        target: app.partView
+        function onChanged() {
+            const now = app.partView.selected
+                      ? app.selectedSection + ":" + app.partView.selectedKey + ":" + app.partView.startPage : ""
+            if (now !== root.shownPart) {
+                root.shownPart = now
+                if (now !== "")
+                    partScroll.restart()
+            }
+        }
+    }
+
     AppMenu {
         id: chapterMenu
         objectName: "chapterMenu"
-        readonly property bool rowOpen: {
-            const it = app.selectedSection >= 0 ? planList.itemAtIndex(app.selectedSection) : null
-            return !!it && it.open
-        }
-        readonly property int rowParts: {
-            const it = app.selectedSection >= 0 ? planList.itemAtIndex(app.selectedSection) : null
-            return it ? it.subCount : 0
-        }
+        readonly property bool rowOpen: !!app.partView.openChapters[String(app.selectedSection)]
+        property int rowParts: 0       // set as the menu is opened
         // in working order (his pick, 19 Dec 2026): look and name, its pages, cut and join, parts and export
         MenuEntry {
             objectName: "chapterMenuPartsEditor"
@@ -102,10 +149,7 @@ Item {
             objectName: "chapterMenuParts"
             text: chapterMenu.rowOpen ? "Hide its parts" : "Show its parts" + (chapterMenu.rowParts ? " (" + chapterMenu.rowParts + ")" : "")
             enabled: chapterMenu.rowParts > 0
-            onTriggered: {
-                const it = planList.itemAtIndex(app.selectedSection)
-                if (it) it.open = !it.open
-            }
+            onTriggered: app.partView.toggleOpen(app.selectedSection)
         }
         MenuEntry {
             objectName: "chapterMenuWhole"
@@ -138,6 +182,9 @@ Item {
         property int k: -1
         property int page: 0
         property bool check: false
+        property bool joinable: false
+        property bool cuts: false
+        property bool leftOut: false
         property string partTitle: ""
         MenuEntry {
             text: partMenu.partTitle + "  ·  from p. " + partMenu.page
@@ -145,20 +192,44 @@ Item {
         }
         MenuLine {}
         MenuEntry {
+            objectName: "partMenuShow"
+            text: "Show this part"
+            onTriggered: app.partView.select(partMenu.si, partMenu.k)
+        }
+        MenuEntry {
             objectName: "partMenuLooksRight"
             text: "Looks right"
             enabled: partMenu.check
             onTriggered: app.partLooksRight(partMenu.si, partMenu.k)
         }
         MenuEntry {
+            objectName: "partMenuJoinBefore"
+            text: "Join with the part before"
+            enabled: partMenu.joinable
+            onTriggered: {
+                app.partView.select(partMenu.si, partMenu.k)
+                app.partView.joinBefore()
+            }
+        }
+        MenuEntry {
             objectName: "partMenuDrop"
             text: "Not a separate part"
+            enabled: partMenu.k >= 0
             onTriggered: app.dropPart(partMenu.si, partMenu.k)
+        }
+        MenuEntry {
+            objectName: "partMenuLeaveOut"
+            text: partMenu.leftOut ? "Put it back in the export" : "Leave this part out"
+            enabled: partMenu.cuts
+            onTriggered: {
+                app.partView.select(partMenu.si, partMenu.k)
+                app.partView.toggleLeftOut()
+            }
         }
         MenuEntry {
             objectName: "partMenuEdit"
             text: "Move or name it…"; keys: "Ctrl+P"
-            onTriggered: app.partsEditor.openFor(partMenu.si)
+            onTriggered: app.partsEditor.openPart(partMenu.si, partMenu.k)
         }
         MenuLine {}
         MenuEntry {
@@ -340,11 +411,40 @@ Item {
                 Layout.fillHeight: true
                 Layout.fillWidth: !app.pagePanelOpen
                 Layout.preferredWidth: Math.max(380, root.width * 0.45)
+                RowLayout {
+                    id: partsBar
+                    objectName: "partsBar"
+                    visible: app.partView.anyParts
+                    anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 4; leftMargin: 14; rightMargin: 8 }
+                    height: 28
+                    spacing: 8
+                    Label {
+                        objectName: "partsSeen"
+                        Layout.fillWidth: true
+                        readonly property int out: app.partView.leftOutCount
+                        text: app.partView.partCount
+                              ? app.partView.seenCount + " of " + app.partView.partCount + " parts looked at"
+                                + (out ? "  ·  " + out + " left out" : "")
+                              : out ? "Every part is left out" : "The parts here are bookmarks only"
+                        elide: Text.ElideRight
+                        font.pixelSize: 12
+                        color: Theme.subtext
+                    }
+                    ActionButton {
+                        objectName: "showAllParts"
+                        flat: true
+                        implicitHeight: 28
+                        font.pixelSize: 12
+                        text: app.partView.allOpen ? "Hide all parts" : "Show all parts"
+                        onClicked: app.partView.setAllOpen(!app.partView.allOpen)
+                    }
+                }
                 ListView {
                     id: planList
                     objectName: "planList"
-                    anchors.fill: parent
-                    anchors.margins: 6
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom
+                              top: partsBar.visible ? partsBar.bottom : parent.top
+                              leftMargin: 6; rightMargin: 6; bottomMargin: 6; topMargin: partsBar.visible ? 2 : 6 }
                     clip: true
                     spacing: 2
                     model: app.sections
@@ -357,25 +457,40 @@ Item {
                         current: app.selectedSection === index
                         onClicked: app.selectSection(index)
                         onMenuAsked: function(at, x, y) { root.openChapterMenu(index, false, at, x, y) }
-                        onPartMenuAsked: function(k, page, check, partTitle, at, x, y) {
-                            root.openPartMenu(index, k, page, check, partTitle, at, x, y)
+                        onPartMenuAsked: function(k, page, check, partTitle, joinable, cuts, leftOut, at, x, y) {
+                            root.openPartMenu(index, k, page, check, partTitle, joinable, cuts, leftOut, at, x, y)
                         }
+                        onPartClicked: function(k) { app.partView.select(index, k) }
                     }
                     ScrollBar.vertical: ScrollBar {}
                     Connections {
                         target: app
                         function onSelectedSectionChanged() {
                             if (app.selectedSection >= 0)
-                                Qt.callLater(function() { planList.positionViewAtIndex(app.selectedSection, ListView.Contain) })
+                                Qt.callLater(function() {
+                                    planList.positionViewAtIndex(app.selectedSection, ListView.Contain)
+                                    const it = planList.itemAtIndex(app.selectedSection)
+                                    if (it && it.height > planList.height)      // its own line, not its last part
+                                        root.revealInList(it.y, it.headH + 60)
+                                })
                         }
                     }
                 }
             }
-            SectionDetail {
-                objectName: "sectionDetail"
+            Item {     // the chapter's page panel, or the part's while a part is in front
                 visible: app.pagePanelOpen
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                SectionDetail {
+                    objectName: "sectionDetail"
+                    anchors.fill: parent
+                    visible: !app.partView.selected
+                }
+                PartDetail {
+                    objectName: "partDetail"
+                    anchors.fill: parent
+                    visible: app.partView.selected
+                }
                 // hide the page panel: the chapter list takes the whole width (F6 brings it back)
                 ToolButton {
                     objectName: "hidePagePanel"

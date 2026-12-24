@@ -34,7 +34,8 @@ def test_part_rows_carry_their_own_place_and_page(make_backend, tmp_path):  # no
     _parts(e)
     b._refresh_plan()
     subs = b.sections.rows[0]["subsections"]
-    assert [(r["title"], r["k"], r["page"]) for r in subs] == [("MCQs", 1, 2), ("Examples", 2, 3), ("Exercises", 0, 4)]
+    assert [(r["title"], r["k"], r["page"]) for r in subs] == [
+        ("Part 1", -1, 1), ("MCQs", 1, 2), ("Examples", 2, 3), ("Exercises", 0, 4)]   # as its files: page 1 is one too
 
 
 def test_part_answers_are_one_undo_step_each(make_backend, tmp_path):  # noqa: F811

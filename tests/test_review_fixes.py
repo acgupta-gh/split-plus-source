@@ -271,6 +271,10 @@ def test_the_first_part_keeps_the_name_of_the_part_at_the_chapter_top(make_backe
     ed.place(3, 0.30)
     ed.rename("MCQs")
     assert [(r["n"], r["name"]) for r in ed.parts.rows] == [(1, "Theory"), (2, "MCQs")]
+    # his first line makes the doubtful part a question (24 Dec 2026): answered, or Export asks first
+    assert ed._question()["kind"] == "part"
+    ed.answer(True)
+    assert ed._question() is None and [r["name"] for r in ed.parts.rows] == ["Theory", "MCQs"]
     ed.close()
     parts = chapter_parts(s, only_hand=True)
     assert [p[4].label if p[4] else None for p in parts] == ["Theory", "MCQs"]
@@ -279,6 +283,31 @@ def test_the_first_part_keeps_the_name_of_the_part_at_the_chapter_top(make_backe
     folder = tmp_path / "a" / "Ch-01 - Sets and Functions"
     assert sorted(p.name for p in folder.glob("*.pdf")) == ["a - Ch-01 - Part 1 - Theory.pdf",
                                                             "a - Ch-01 - Part 2 - MCQs.pdf"]
+
+
+def test_a_line_he_draws_stays_picked_when_doubtful_parts_become_questions(make_backend, tmp_path):  # noqa: F811
+    """His first line in a book makes its doubtful parts questions; the first of them was picked in
+    place of his line, so the name he typed next went to it (24 Dec 2026)."""
+    b = make_backend()
+    e = _sure_book(b, tmp_path / "a.pdf")
+    s = e.plan.sections[0]
+    s.subsections = [SubSection(2, 0.40, SubKind.OBJECTIVE, "MCQs", Certainty.CHECK, "in doubt", "MCQs")]
+    b._refresh_plan()
+    ed = b.partsVm
+    ed.openFor(0)
+    assert ed._question() is None                    # nothing chosen yet: not asked
+    ed.place(3, 0.30)
+    mine = ed._sel
+    assert mine.by_hand and mine.start_page == 3
+    assert ed._question()["kind"] == "part", "the doubtful part is a question now"
+    ed.move(s.subsections.index(mine), 4, 0.30)
+    assert ed._sel is mine and mine.start_page == 4
+    ed.rename("Exercises")
+    assert ed._sel is mine and [(x.start_page, x.short) for x in s.subsections] == [(2, "MCQs"), (4, "Exercises")]
+    ed.nextQuestion()                                # asked for: now the doubtful part is picked
+    assert ed._sel is s.subsections[0]
+    ed.rename("Answers")                             # naming the part asked about is the answer
+    assert s.subsections[0].by_hand and ed._question() is None
 
 
 # ---- 10: Pick marked leaves the wide pages alone -----------------------------------------

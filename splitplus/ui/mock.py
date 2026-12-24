@@ -133,8 +133,14 @@ def _held() -> BookPlan:
     return BookPlan("mock/economics_guide.pdf", "mock:4", 180, BookMode.TEXTBOOK)
 
 
+_drawn: dict[str, bytes] = {}        # each demo book is drawn once per run and written again from here
+
+
 def _write_pdf(path: Path, title: str, plan: BookPlan) -> None:
     """A small stand-in PDF: page number, heading on section starts, grey text lines."""
+    if title in _drawn:
+        path.write_bytes(_drawn[title])
+        return
     starts = {s.start_page: s for s in plan.sections}
     doc = pymupdf.open()
     for n in range(1, plan.page_count + 1):
@@ -150,15 +156,19 @@ def _write_pdf(path: Path, title: str, plan: BookPlan) -> None:
             page.insert_textbox(pymupdf.Rect(24, 74, 276, 130), sec.title, fontsize=16,
                                 fontname="hebo", color=(0.1, 0.12, 0.15))
             y = 140
+        lines = page.new_shape()          # one drawing for all of them: one each took 15 s for the demo books
         for k in range(14):
             w = 252 if k % 5 != 4 else 140
-            page.draw_rect(pymupdf.Rect(24, y, 24 + w, y + 4), color=None, fill=(0.82, 0.84, 0.87))
+            lines.draw_rect(pymupdf.Rect(24, y, 24 + w, y + 4))
             y += 13
             if y > 370:
                 break
+        lines.finish(color=None, fill=(0.82, 0.84, 0.87))
+        lines.commit()
         page.insert_text((135, 404), str(n), fontsize=9, color=(0.35, 0.35, 0.4))
     doc.save(str(path))
     doc.close()
+    _drawn[title] = path.read_bytes()
 
 
 def build_mock_books() -> list[BookEntry]:

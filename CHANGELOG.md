@@ -4,6 +4,33 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.15.0] - 2026-12-24
+
+- **The parts of a chapter are rows under it**, each with its picture, name, pages and a
+  tick once you have looked at it. Pick one to see its first and last page, move where it
+  starts or ends, rename it, join it with the part before, or open it in Review. The arrow
+  keys walk through chapters and parts; every change is one Undo step.
+- **What the list shows is what is cut.** Once you draw, name or move a part in a book,
+  Ctrl+E, the ribbon's Export and "Export all ready" write every part the list shows, as
+  "Export chapters + parts" does. Before, only the lines you drew yourself were cut.
+  "Export chapters" still writes chapters only.
+- **Leave a part out of the export:** right-click the part, or use the button beside it. It
+  gets no file of its own; the chapter's own file keeps all its pages, and the files of the
+  parts beside it do not change. If a later change brings its pages back, or takes others
+  with it, Split+ says which pages.
+- **A book opened again remembers more:** the pages you left out, the automatic fixes you
+  undid, the questions you answered, the parts you left out, and the part lines of a chapter
+  file you split.
+- Renaming, renumbering or ticking a chapter whose start is in doubt no longer counts as
+  an answer about where it begins: Split+ still asks.
+- "Undo learned" on a book with a rescanned or straightened page brings back Split+'s own
+  turns, blank-page removals and questions for those pages. They were lost before.
+- A chapter begun inside the front pages is a chapter, and its parts are looked for.
+- Long messages stay inside the window and are shown long enough to read.
+- In Questions, the second half of a double click never answers the next card, also on a
+  slow computer.
+- Checks: full (tools.checks)
+
 ## [2.14.4] - 2026-12-23
 
 - **By chapter: two books of the same name keep their own copies.** Copying one book's

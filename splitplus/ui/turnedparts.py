@@ -31,6 +31,7 @@ from splitplus.log import get_logger
 from splitplus.models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import finder, partnames
 from splitplus.subsections.pagelines import PageLines, read_page
+from splitplus.ui import partsout
 
 log = get_logger("splitplus.ui.turnedparts")
 
@@ -162,6 +163,7 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int], rul
     if [_sig(x) for x in merged] == [_sig(x) for x in old]:
         return set()
     s.subsections = merged
+    partsout.carry(s, old)              # a part he left out stays left out
     partnames.give_way(s)
     merged = s.subsections
     if [_sig(x) for x in merged] == [_sig(x) for x in old]:

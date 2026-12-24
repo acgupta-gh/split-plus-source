@@ -1,6 +1,7 @@
 """Needs you as questions (12 Dec 2026): look-alikes are one question, each page a card with
 Yes and No, one button answers them all as ONE Undo step; a click on a page shows it large.
 Off-screen; nothing on his screen."""
+import time
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -380,6 +381,16 @@ def test_cards_in_the_window(qapp, make_backend, tmp_path):  # noqa: F811
         assert len(_groups(b)["start"]) == 1
         b.undoEdit()
         assert len(_groups(b)["start"]) == 2
+        QTest.qWait(450)
+
+        # ... also when the answer itself takes longer than the guard (a slow PC): counted from its end
+        select = b.selectNeed
+        b.selectNeed = lambda i: (time.sleep(0.5), select(i))
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+        b.selectNeed = select
+        assert len(_groups(b)["start"]) == 1
+        b.undoEdit()
         QTest.qWait(450)
 
         # right-click: the same two answers

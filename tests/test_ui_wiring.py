@@ -1202,7 +1202,10 @@ def test_his_earlier_fix_comes_back_marked_learned_and_can_be_undone(make_backen
     assert e.plan.check() == []
     assert [s.page for s in e.engine_starts] == engine          # his fixes still measured against the engine
     changed = [s for s in e.plan.sections if s.source == learned.SOURCE]
-    assert changed and all(s.certainty == Certainty.SURE for s in changed)
+    assert [s.start_page for s in changed] == mine[1:3]
+    assert changed[0].certainty == Certainty.SURE               # he moved it: no question about it
+    # ... only ticked off: that is no answer to Split+'s doubt about where it begins (24 Dec 2026)
+    assert changed[1].certainty == e.engine_plan[0][2].certainty == Certainty.CHECK and changed[1].why
     assert any("learned" in m for m in msgs)                    # a notice, not silent
     assert "learned" in b.learnedText
     assert any("learned" in r["subtitle"] for r in b._sections.rows)

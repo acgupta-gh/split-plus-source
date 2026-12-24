@@ -20,6 +20,7 @@ Item {
         if (now - answeredAt < 400) return
         answeredAt = now
         answer()
+        answeredAt = Date.now()      // counted from when the next card is there: an answer can be slow
     }
 
     function openNeedMenu(i, atRow, at, x, y) {

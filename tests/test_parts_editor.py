@@ -108,7 +108,7 @@ def test_names_from_his_list_typed_and_cleared(make_backend, tmp_path):  # noqa:
     assert b.settings.part_pattern == "Part {pnum} - {part}" and ed.namingIndex == 1
 
 
-def test_guesses_are_dashed_until_kept_and_only_his_lines_cut(make_backend, tmp_path):  # noqa: F811
+def test_guesses_are_dashed_until_he_keeps_one_and_then_all_cut(make_backend, tmp_path):  # noqa: F811
     b = make_backend()
     e = _sure_book(b, tmp_path / "a.pdf")
     s = e.plan.sections[0]
@@ -124,15 +124,16 @@ def test_guesses_are_dashed_until_kept_and_only_his_lines_cut(make_backend, tmp_
     assert ed.selectedIsGuess
     ed.keep()
     lines = {ln["k"]: ln for row in ed.pages.rows for ln in row["lines"]}
-    assert not lines[1]["guess"] and lines[2]["guess"] and lines[1]["label"] == "Part 2 · MCQs"
+    # from his first line on the other guesses cut too, as the blue button and Ctrl+E write them (24 Dec 2026)
+    assert not lines[1]["guess"] and not lines[2]["guess"] and lines[1]["label"] == "Part 2 · MCQs"
     with pymupdf.open(e.plan.pdf_path) as d:      # kept: moved off the print to a white gap
         assert _ink_free(d[1], 0, s.subsections[1].start_y)
-    # the parts, then the guess still dashed (listed since 10 Dec 2026)
-    assert ed.asFiles and [r["rangeText"] for r in ed.parts.rows] == ["pp. 1-2", "pp. 2-4", "p. 4"]
+    assert ed.asFiles and [r["rangeText"] for r in ed.parts.rows] == ["pp. 1-2", "pp. 2-3", "p. 4"]
     ed.close()
     _export(b)
     folder = tmp_path / "a" / "Ch-01 - Sets and Functions"
-    assert sorted(p.name for p in folder.iterdir()) == ["a - Ch-01 - Part 1 - Theory.pdf", "a - Ch-01 - Part 2 - MCQs.pdf"]   # part 1 named by the part at the top
+    assert sorted(p.name for p in folder.iterdir()) == ["a - Ch-01 - Part 1 - Theory.pdf", "a - Ch-01 - Part 2 - MCQs.pdf",
+                                                         "a - Ch-01 - Part 3 - Exercises.pdf"]   # part 1 named by the part at the top
     assert (tmp_path / "a" / "a - Ch-01 - Sets and Functions.pdf").is_file()       # the chapter file as before
 
 

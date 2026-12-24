@@ -101,6 +101,10 @@ ApplicationWindow {
     // front, opened under it: the chapter (Chapters), the doubt (Needs you), the picked page
     // (All pages); with nothing picked there, the book's own menu in the left panel.
     function openMenuHere() {
+        if (partFront && app.hasPlan) {
+            planView.openSelectedPartMenu()
+            return
+        }
         if (view === 0 && app.hasPlan && app.selectedSection >= 0) {
             planView.openChapterMenu(app.selectedSection, true)
             return
@@ -116,6 +120,10 @@ ApplicationWindow {
         if (app.hasBook && (view <= 3 || view === 6))
             sidebar.openBookMenu()
     }
+    // a part of a chapter is in front (Chapters only): the edge keys act on it
+    readonly property bool partFront: view === 0 && app.partView.selected
+    // plain arrows walk the chapter list, never while typing
+    readonly property bool arrowsOn: keysOn && view === 0 && !typing && app.hasPlan
     // typing in a box: the Menu key is the box's own (cut, copy, paste)
     readonly property bool typing: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
     Connections {
@@ -333,13 +341,24 @@ ApplicationWindow {
     // 2.10: move the page in view one page earlier / later in its chapter's file (All pages)
     Key { sequence: "Alt+Left"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(-1) }
     Key { sequence: "Alt+Right"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(1) }
-    Key { sequence: "Ctrl+Left"; onActivated: app.nudgeStart(-1) }
-    Key { sequence: "Ctrl+Right"; onActivated: app.nudgeStart(1) }
-    Key { sequence: "Ctrl+Shift+Left"; onActivated: app.nudgeEnd(-1) }
-    Key { sequence: "Ctrl+Shift+Right"; onActivated: app.nudgeEnd(1) }
-    Key { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: app.markLooksRight() }
-    Key { sequence: "Ctrl+J"; onActivated: app.mergeWithNext() }
-    Key { sequence: "F2"; onActivated: app.requestRename() }
+    Key { sequence: "Ctrl+Left"; onActivated: win.partFront ? app.partView.nudgeStart(-1) : app.nudgeStart(-1) }
+    Key { sequence: "Ctrl+Right"; onActivated: win.partFront ? app.partView.nudgeStart(1) : app.nudgeStart(1) }
+    Key { sequence: "Ctrl+Shift+Left"; onActivated: win.partFront ? app.partView.nudgeEnd(-1) : app.nudgeEnd(-1) }
+    Key { sequence: "Ctrl+Shift+Right"; onActivated: win.partFront ? app.partView.nudgeEnd(1) : app.nudgeEnd(1) }
+    Key { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: win.partFront ? app.partView.looksRight() : app.markLooksRight() }
+    Key { sequence: "Ctrl+J"; onActivated: win.partFront ? app.partView.joinNext() : app.mergeWithNext() }
+    Key { sequence: "Up"; enabled: win.arrowsOn; onActivated: app.partView.step(-1) }
+    Key { sequence: "Down"; enabled: win.arrowsOn; onActivated: app.partView.step(1) }
+    Key { sequence: "Right"; enabled: win.arrowsOn && app.selectedSection >= 0; onActivated: app.partView.setOpen(app.selectedSection, true) }
+    Key { sequence: "Left"; enabled: win.arrowsOn && app.selectedSection >= 0; onActivated: app.partView.setOpen(app.selectedSection, false) }
+    Key {
+        sequence: "F2"
+        onActivated: {
+            if (win.view === 0 && app.selectedSection >= 0)
+                app.setPagePanelOpen(true)      // the name box is in the page panel: it did nothing while hidden
+            app.requestRename()
+        }
+    }
     Key { sequence: "Ctrl+Z"; onActivated: app.undoEdit() }
     Key { sequences: ["Ctrl+Y", "Ctrl+Shift+Z"]; onActivated: app.redoEdit() }
     Key { sequence: "Ctrl+Shift+J"; onActivated: win.joinParts() }
@@ -738,7 +757,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             columns: 4
             columnSpacing: 14
-            rowSpacing: 5
+            rowSpacing: 2          // every line must fit a 640 px high window
             Repeater {
                 model: [
                     ["Alt", "Key tips: letters for tabs and commands"],
@@ -756,8 +775,10 @@ ApplicationWindow {
                     ["Ctrl+U", "Turn upside down"], ["Ctrl+A / Esc", "All pages: pick all / none"],
                     ["Ctrl+F1", "Show or hide the ribbon"], ["Ctrl+B", "Fold the left panel"],
                     ["Ctrl+Shift+L", "Light or dark look"],
-                    ["F2", "Rename the chapter"], ["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"],
+                    ["F2", "Rename the chapter or part"], ["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"],
                     ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
+                    ["Up / Down", "Previous / next chapter or part"], ["Right / Left", "Show / hide its parts"],
+                    ["Part picked", "Ctrl+arrows, Enter, J then act on that part"],
                     ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc)"],
                     ["Ctrl+P", "Review at the chapter picked: split it into parts (1-9 name, Delete removes)"],
                     ["F1", "This list"]
@@ -769,7 +790,7 @@ ApplicationWindow {
                     spacing: 10
                     Rectangle {
                         implicitWidth: keyLabel.implicitWidth + 12
-                        implicitHeight: 22
+                        implicitHeight: 20
                         radius: 4
                         color: Theme.sunken
                         border.color: Theme.line
@@ -799,9 +820,10 @@ ApplicationWindow {
     Popup {
         id: toast
         objectName: "toast"
-        x: (parent.width - width) / 2 + (sidebar.width / 2)
+        x: sidebar.width + (parent.width - sidebar.width - width) / 2      // in the middle of what is right of the panel
         y: app.partsEditor.isOpen ? 62 : parent.height - height - 28      // Review's buttons are at the bottom
-        width: Math.min(implicitWidth, parent.width - 80)
+        // never wider than that space: a long notice ran off the right edge (24 Dec 2026)
+        width: Math.min(implicitWidth, parent.width - sidebar.width - 40)
         padding: 14
         // NOT CloseOnEscape: Qt blocks every window shortcut while a popup that
         // closes on Esc is open, so each notice (4.5 s) killed Ctrl+Z, F2, Ctrl+J... (8 Dec 2026)
@@ -813,9 +835,11 @@ ApplicationWindow {
             color: "white"
             font.pixelSize: 14
             wrapMode: Text.WordWrap
-            width: Math.min(implicitWidth, win.width - 108)
+            width: Math.min(implicitWidth, win.width - sidebar.width - 68)
         }
-        Timer { id: toastTimer; interval: 4500; onTriggered: toast.close() }
+        Timer { id: toastTimer; objectName: "toastTimer"; onTriggered: toast.close()
+                // time to read it: a long one stays up to 12 s
+                interval: Math.min(12000, Math.max(4500, toastLabel.text.length * 55)) }
         onOpened: toastTimer.restart()
     }
     Connections {

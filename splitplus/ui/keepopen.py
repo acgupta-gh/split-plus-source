@@ -34,7 +34,7 @@ SOON_MS = 2000
 KEPT = ("name", "plan", "page_doubts", "guess_turns", "parts_done", "parts_failed", "quality_done", "exported_to",
         "suggestions_taken", "suggestions_dismissed", "learned", "learned_seen", "join", "whole_file", "file_info",
         "detect_whole", "check_duplicates", "repaired", "table_used", "learned_turns", "edits", "exported_edits",
-        "exported_parts")
+        "exported_parts", "parts_seen", "suggestions_said", "page_asked", "recalled")
 BACK = "Opening where you left off"
 
 
@@ -283,6 +283,8 @@ class KeepOpen(QObject):
         for k in KEPT:
             if k in kept:
                 setattr(e, k, kept[k])
+        if "recalled" not in kept:          # kept by 2.14 or before
+            e.recalled = e.learned
         if path:
             e.plan.pdf_path, e.name = path, Path(path).stem
         for s in partnames.chapters_of(e.plan.sections if e.plan else []):

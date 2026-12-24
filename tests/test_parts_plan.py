@@ -98,7 +98,7 @@ def test_with_parts_as_files_off_only_his_lines_make_files(demo):
     assert len(_sub_files(plan, 1, subsection_files=False, drawn_parts=True)) == 2    # top + his line
     b.settings.subsection_files = False
     b.partsVm.openFor(1)
-    assert [r["n"] for r in b.partsVm.parts.rows if r["n"]] == [1, 2]
+    assert [r["n"] for r in b.partsVm.parts.rows if r["n"]] == [1, 2, 3, 4, 5]    # as Ctrl+E writes them (24 Dec 2026)
 
 
 def test_delete_drops_a_guess_and_a_new_search_does_not_bring_it_back(demo):

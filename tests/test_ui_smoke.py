@@ -199,7 +199,7 @@ def test_chapters_show_their_parts_with_kind_and_pages(ui):
     assert rows[1]["subCount"] == len(parts) == 5
     assert [p["kind"] for p in parts] == ["Theory", "Revision", "Objective questions", "Exercises", "Answers"]
     assert parts[0]["rangeText"] == "pp. 13–23" and parts[-1]["rangeText"] == "pp. 31–32"
-    assert parts[2]["title"] == "Multiple Choice Questions" and not parts[2]["check"]
+    assert parts[2]["title"] == "MCQs" and parts[2]["long"] == "Multiple Choice Questions" and not parts[2]["check"]
     assert rows[3]["subsections"][2]["check"]            # chapter 3: the doubtful MCQs start
 
 

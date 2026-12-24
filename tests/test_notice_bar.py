@@ -14,6 +14,7 @@ import pytest  # noqa: E402
 from PySide6.QtCore import QObject, QtMsgType, qInstallMessageHandler  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from splitplus.library.learned import Learned  # noqa: E402
 from splitplus.models import ListedChapter  # noqa: E402
 from splitplus.ui.app import create_engine  # noqa: E402
 from tests.test_menus import _click, _find, _opened, _press  # noqa: E402
@@ -61,7 +62,7 @@ def _counter(win):
 
 
 def _add_learned(b, e):
-    e.learned = SimpleNamespace(count=2, origin="book", page_edits=None)
+    e.learned = Learned(changes=["p. 3 -> p. 4", "p. 9 -> p. 10"], origin="book")
     e.engine_plan = (copy.deepcopy(e.plan.sections), [])
     b.stateChanged.emit()
     QTest.qWait(60)
@@ -205,3 +206,19 @@ def test_the_look_at_1266_by_689_with_two_notices(opened):
     if str(out):
         win.grabWindow().save(str(out))
     assert _counter(win) == "1 of 2"
+
+
+@pytest.mark.parametrize("size", [(1100, 640), (1266, 689)])
+def test_a_long_message_stays_inside_the_window_and_long_enough_to_read(opened, size):
+    """It ran off the right edge, page numbers and all, and was gone after 4.5 s (24 Dec 2026)."""
+    win, b, _e = opened
+    win.resize(*size)
+    toast, timer = win.findChild(QObject, "toast"), win.findChild(QObject, "toastTimer")
+    b.message.emit("Done. Ctrl+Z undoes it.")
+    QTest.qWait(60)
+    assert timer.property("interval") == 4500
+    b.message.emit("A chapter now ends on page 6; the next one starts on page 7. Ctrl+Z undoes it. " * 3)
+    assert wait_until(lambda: toast.property("visible") and toast.property("height") > 60)
+    left, width = toast.property("x"), toast.property("width")
+    assert left >= 180 and left + width <= size[0], (left, width)       # right of the left panel, inside the window
+    assert timer.property("interval") >= 10000

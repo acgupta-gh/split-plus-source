@@ -13,6 +13,7 @@ Nothing here reads pages: it only names and groups parts that exist.
 """
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from difflib import SequenceMatcher
@@ -226,6 +227,41 @@ def drop(s: Section, sub: SubSection) -> None:
 SAME_PART = 0.10     # his line and a guess of the same kind this close are one part
 
 
+def settle_left_out(s: Section) -> None:
+    """The parts he left out that had to be looked for again (Section.left_out_at): the guess found
+    at that place is left out as before; the chapter's own start is its first part. A place where
+    nothing is found yet waits. Never a line of his: those carry their own mark."""
+    top = next((x for x in s.subsections if at_top(s, x)), None)
+    waits = []
+    for p, y in s.left_out_at or []:
+        p, y = int(p), float(y)
+        if any(x.by_hand and x.start_page == p and abs(x.start_y - y) <= DROP_NEAR for x in s.subsections):
+            continue
+        if at_top(s, SubSection(p, y)):
+            s.first_left_out = True
+            continue
+        near = min((x for x in s.subsections if x is not top and not x.by_hand and x.start_page == p
+                    and abs(x.start_y - y) <= DROP_NEAR), key=lambda x: abs(x.start_y - y), default=None)
+        if near is not None:
+            near.left_out = True
+        elif p == s.start_page and abs(y - s.start_y) <= DROP_NEAR:
+            s.first_left_out = True
+        else:
+            waits.append([p, round(y, 4)])
+    s.left_out_at = waits
+    if top is not None and s.first_left_out:      # a line names the first part now: the mark is the line's
+        top.left_out, s.first_left_out = True, False
+
+
+def left_out_places(s: Section) -> list[list]:
+    """[page, y] of every part of the chapter he left out, those still being looked for too (not
+    where a line of his stands since: that part is as its own mark says)."""
+    return ([[int(s.start_page), round(float(s.start_y), 4)]] if s.first_left_out else []) \
+        + [[int(x.start_page), round(float(x.start_y), 4)] for x in s.subsections if x.left_out] \
+        + [[int(p), round(float(y), 4)] for p, y in s.left_out_at or [] if not any(
+            x.by_hand and x.start_page == int(p) and abs(x.start_y - float(y)) <= DROP_NEAR for x in s.subsections)]
+
+
 def twin_of(guess: SubSection, his: list[SubSection]) -> SubSection | None:
     """The line of his that is the same part as this guess. A heading is read where its print
     is, his line sits in the white space near it, so the two places are seldom equal: within
@@ -243,6 +279,30 @@ def twin_of(guess: SubSection, his: list[SubSection]) -> SubSection | None:
                 min(pos(x), g) < pos(o) < max(pos(x), g) for o in his if o is not x):
             return x
     return None
+
+
+def taken_by(s: Section, k: int, cutting: Iterable[int], at: tuple[int, float] | None = None,
+             name: str | None = None) -> list[int]:
+    """The guesses that make files now (`cutting`: places in the chapter's list) and that give_way
+    would take for the same part as line `k`, once that is his, at `at` and named `name`. He saw
+    them as parts of their own: naming or moving one must not take the one beside it away."""
+    subs = copy.deepcopy(s.subsections)
+    x, on = subs[k], set(cutting)
+    if at is not None:
+        x.start_page, x.start_y = at
+    if name is not None:
+        set_name(x, name)
+    x.by_hand = True
+    his = [h for h in subs if h.by_hand]
+    return [i for i, g in enumerate(subs) if i in on and not g.by_hand and not at_top(s, g)
+            and twin_of(g, his) is not None]
+
+
+def parts_stay(s: Section, was_whole: bool) -> None:
+    """He removed a part line. A chapter kept whole by its title had parts only because of a line of
+    his (Section.whole): the parts he did not remove stay."""
+    if not was_whole and s.whole and any(x.cut and not at_top(s, x) for x in s.subsections):
+        s.keep_whole = False
 
 
 def give_way(s: Section) -> int:
@@ -284,7 +344,8 @@ def snapshot(sections: Iterable[Section]) -> dict:
     chs = chapters_of(sections)
     return {"spans": [((s.start_page, s.start_y), _end(s), bool(s.hand_only)) for s in chs],
             "whole": [((s.start_page, s.start_y), _end(s), s.keep_whole) for s in chs],
-            "places": [(int(p), float(y)) for s in chs for p, y in (s.dropped_parts or [])]}
+            "places": [(int(p), float(y)) for s in chs for p, y in (s.dropped_parts or [])],
+            "left": [(int(p), float(y)) for s in chs for p, y in (s.left_out_at or [])]}
 
 
 def carry_over(snap: dict, targets: Iterable[Section], flags: bool = True) -> None:
@@ -296,6 +357,7 @@ def carry_over(snap: dict, targets: Iterable[Section], flags: bool = True) -> No
     for t in chapters_of(targets):
         a, b = (t.start_page, t.start_y), _end(t)
         t.dropped_parts = [[p, round(y, 4)] for p, y in snap["places"] if a <= (p, y) <= b]
+        t.left_out_at = [[p, round(y, 4)] for p, y in snap.get("left", ()) if a <= (p, y) < b]
         if not flags:
             continue
         # "Keep whole" goes with the chapter most of these pages came from
@@ -322,5 +384,6 @@ def kind_word(kind: SubKind) -> str:
 
 __all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
            "name_of", "key_of", "set_name", "chapters_of", "at_top", "guesses", "rules_of", "apply_rules",
-           "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",
+           "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "taken_by", "parts_stay", "settle_left_out",
+           "left_out_places", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",
            "carry_over"]

@@ -69,16 +69,19 @@ def test_the_part_count_is_what_the_export_writes(make_backend, tmp_path):  # no
 
 
 def test_lines_he_drew_are_counted_with_parts_off(make_backend, tmp_path):  # noqa: F811
+    """From his first line on Ctrl+E writes what the blue button writes: every part the list shows
+    (24 Dec 2026; before, only the chapters he drew in were cut, and only at his lines)."""
     b = make_backend()
     e = _book(b, tmp_path / "Physics.pdf")
     s = e.plan.sections
-    _three_parts(s[0])                                   # guesses: bookmarks only
+    _three_parts(s[0])                                   # guesses
     s[1].subsections = [SubSection(s[1].start_page + 2, 0.0, SubKind.OBJECTIVE, "MCQs", Certainty.SURE, "", "MCQs",
                                    by_hand=True)]
     b._refresh_plan()
-    assert not b.subsectionFiles and b.partsChosen and b.exportLabel == "Export 5 PDFs"
+    assert not b.subsectionFiles and b.partsChosen and b.exportLabel == "Export 8 PDFs"
+    assert b.exportPartsText == "Export chapters + parts (8)"
     _export(b)
-    assert _chapters_and_parts(tmp_path / "Physics") == (3, 2)
+    assert _chapters_and_parts(tmp_path / "Physics") == (3, 5)
 
 
 def _export_as(b, parts):
