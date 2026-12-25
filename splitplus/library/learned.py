@@ -36,7 +36,7 @@ from typing import Any
 from splitplus.library import corrections, held
 from splitplus.library.coc import parse_coc_name
 from splitplus.log import get_logger
-from splitplus.models import BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
+from splitplus.models import TOP_SAME, BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import partnames
 
 log = get_logger(__name__)
@@ -331,10 +331,10 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
         if s is None:
             continue
         n += 1
-        line = next((x for x in s.subsections if x.by_hand and x.start_page == page and abs(x.start_y - y) < 0.004), None)
+        line = next((x for x in s.subsections if x.by_hand and x.start_page == page and abs(x.start_y - y) < TOP_SAME), None)
         if line is not None:
             line.left_out = True
-        elif page == s.start_page and abs(y - s.start_y) < 0.004:
+        elif page == s.start_page and abs(y - s.start_y) < TOP_SAME:
             s.first_left_out = True
         else:                                        # a guess: the part search has not found it yet
             s.left_out_at = list(s.left_out_at or []) + [[page, round(y, 4)]]
@@ -374,17 +374,17 @@ def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -
         if j is None:
             if hand_only:   # his name on a chapter's top part: then too only his lines cut it
                 for s in secs:
-                    if s.start_page == page and abs(s.start_y - y) < 0.004:
+                    if s.start_page == page and abs(s.start_y - y) < TOP_SAME:
                         s.hand_only = True
             continue
         s = secs[j]                      # (a line at a chapter's own top finds no chapter: its first part begins there anyway)
         subs = s.subsections
         if hand_only:
             s.hand_only = True
-        if any(sub.start_page == page and abs(sub.start_y - y) < 0.004 and sub.by_hand for sub in subs):
+        if any(sub.start_page == page and abs(sub.start_y - y) < TOP_SAME and sub.by_hand for sub in subs):
             continue
         # a guess of the finder at the same place gives way to his line
-        subs[:] = [sub for sub in subs if not (sub.start_page == page and abs(sub.start_y - y) < 0.004)]
+        subs[:] = [sub for sub in subs if not (sub.start_page == page and abs(sub.start_y - y) < TOP_SAME)]
         title = str(d.get("title") or "")
         subs.append(SubSection(page, y, _subkind(str(d.get("kind") or "")), title,
                                Certainty.SURE, WHY_BOOK, short=str(d.get("short") or ""), by_hand=True,
@@ -419,7 +419,7 @@ def turns_of(rec: dict, chapter_file: bool = False) -> dict[int, int]:
 
 # ---- pages and questions (24 Dec 2026) -------------------------------------------
 
-SAME_PLACE = 0.004      # a part line within this much of a page is at the same place
+SAME_PLACE = TOP_SAME      # a part line within this much of a page is at the same place
 
 
 def _is_page(p: Any) -> bool:

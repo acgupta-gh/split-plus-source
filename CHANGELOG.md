@@ -4,6 +4,25 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.16.0] - 2026-12-25
+
+- **"Export all ready" gives the true reason** when there is nothing to export: already split,
+  files you changed, questions left, still being read. The summary of a run also keeps what
+  each book's export had to say; before, those notes were lost.
+- **A single export shows every note**, not only the first. Several notes stay in a box until
+  you close it.
+- **A change you undo is no longer a change.** Undo back to what you last exported and the book
+  counts as exported again; closing or removing it asks nothing.
+- **Chapters have a lasting "looked at" tick**, as parts do, and the list says how many are done.
+  "Looks right", "Yes" and moving on in Review set it; a right-click takes it off.
+- **All pages: "A chapter starts here"** (button, right-click, Ctrl+N) cuts at the page you
+  picked and reads the chapter's name from it. The same button joins it back.
+- **By chapter: gather one kind of part**, for example all MCQs of a chapter from every ticked
+  book, as copies or one PDF. Books that have none, and missing files, are named.
+- A part line a hair below a chapter's start no longer writes a sliver of a file.
+- Menus stay whole inside a small window, and scroll when they are taller than it.
+- Checks: full (tools.checks)
+
 ## [2.15.0] - 2026-12-24
 
 - **The parts of a chapter are rows under it**, each with its picture, name, pages and a

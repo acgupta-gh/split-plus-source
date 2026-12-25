@@ -24,6 +24,7 @@ from splitplus.library.openbooks import Busy, OpenBooks, text_of
 from splitplus.log import get_logger
 from splitplus.models import BookPlan
 from splitplus.subsections import partnames
+from splitplus.ui import bookstate
 from splitplus.ui.books import BookEntry, BookState
 
 if TYPE_CHECKING:
@@ -34,7 +35,8 @@ SOON_MS = 2000
 KEPT = ("name", "plan", "page_doubts", "guess_turns", "parts_done", "parts_failed", "quality_done", "exported_to",
         "suggestions_taken", "suggestions_dismissed", "learned", "learned_seen", "join", "whole_file", "file_info",
         "detect_whole", "check_duplicates", "repaired", "table_used", "learned_turns", "edits", "exported_edits",
-        "exported_parts", "parts_seen", "suggestions_said", "page_asked", "recalled")
+        "exported_parts", "parts_seen", "chapters_seen", "suggestions_said", "page_asked", "recalled",
+        "exported_key", "went_back")
 BACK = "Opening where you left off"
 
 
@@ -285,6 +287,9 @@ class KeepOpen(QObject):
                 setattr(e, k, kept[k])
         if "recalled" not in kept:          # kept by 2.14 or before
             e.recalled = e.learned
+        if "exported_key" not in kept and e.exported_to:       # by 2.15 or before
+            e.exported_key = bookstate.UNKNOWN
+        e.went_back = e.went_back and not (e.parts_done and e.quality_done)     # only a search still to come can differ
         if path:
             e.plan.pdf_path, e.name = path, Path(path).stem
         for s in partnames.chapters_of(e.plan.sections if e.plan else []):

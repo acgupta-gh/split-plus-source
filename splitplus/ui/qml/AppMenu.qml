@@ -7,6 +7,13 @@ import QtQuick.Controls
 Menu {
     id: menu
     margins: 6          // always inside the window (his screen is 689 px high)
+    topMargin: 6 - topInset            // the style draws the frame outside the menu's own size:
+    bottomMargin: 6 - bottomInset      // without these its lower and right edge fell off the window
+    leftMargin: 6 - leftInset
+    rightMargin: 6 - rightInset
+    // a menu taller than the window scrolls instead of running off it
+    implicitHeight: Math.min(implicitContentHeight + topPadding + bottomPadding,
+                             parent && parent.Window.window ? parent.Window.window.height - topMargin - bottomMargin : 9999)
     topPadding: 4
     bottomPadding: 4
     leftPadding: 0

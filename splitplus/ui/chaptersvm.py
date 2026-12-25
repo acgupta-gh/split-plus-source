@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from splitplus.export import MANIFEST_NAME, naming
+from splitplus.library import gather
 from splitplus.library.chapters import (MADE_FILE, BookReadError, ChapterGroup, ChapterMaps, GroupMember,
                                         MadeFiles, SplitBook, book_subject, chapter_folder_name,
                                         collect_chapter_folders, merge_chapter, read_split_book,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 JOINED_SUFFIX = " - All books"
+WHOLE = "Whole chapters"
 
 
 @dataclass
@@ -81,6 +83,7 @@ def _to_url_path(url) -> str:
 
 class ChapterFolders(QObject):
     changed = Signal()
+    gatherChanged = Signal()     # what to gather, or the choices for it
     askRoot = Signal()           # the chapter folder root is not chosen yet
     finished = Signal(str, str)  # plain result, folder to offer to open ("" = none)
 
@@ -94,7 +97,7 @@ class ChapterFolders(QObject):
         self._books_model = DictListModel(["index", "title", "group", "detail", "note", "warn", "checked",
                                            "enabled"], self)
         self._groups_model = DictListModel(["index", "name", "place", "kind", "stateText", "members",
-                                            "checked", "canJoin", "bookCount"], self)
+                                            "checked", "canJoin", "bookCount", "kindText", "kindCount"], self)
         self._cands: list[_Cand] = []
         self._extra: list[str] = []          # split folders he pointed at this session
         self._rows: list[_Row] = []
@@ -110,6 +113,8 @@ class ChapterFolders(QObject):
         self._cancel = threading.Event()
         self._gen = 0
         self._pending = ""                   # "copy" / "joinall" / "join:<i>" waiting for a root
+        self._kind = ""                      # "" = whole chapters; "MCQs" = that kind of part only
+        self._kinds: list[str] = []          # the kinds the ticked books have files of
 
     # ------------------------------------------------------------ properties
     books = Property(QObject, lambda s: s._books_model, constant=True)
@@ -128,6 +133,10 @@ class ChapterFolders(QObject):
     root = Property(str, lambda s: os.path.normpath(s._b.settings.chapter_root)
                     if s._b.settings.chapter_root else "", notify=changed)
     stale = Property(bool, lambda s: bool(s._rows) and s._matched_for != s._match_key(), notify=changed)
+    gatherChoices = Property("QStringList", lambda s: [WHOLE] + s._kinds, notify=gatherChanged)
+    gatherIndex = Property(int, lambda s: s._kinds.index(s._kind) + 1 if s._kind in s._kinds else 0,
+                           notify=gatherChanged)
+    gatherKind = Property(str, lambda s: s._kind, notify=gatherChanged)
     subjectNote = Property(str, lambda s: s._subject_note(), notify=changed)
 
     @property
@@ -220,6 +229,37 @@ class ChapterFolders(QObject):
                          "warn": bool(c.note) and (c.book is None or not c.book.chapters),
                          "checked": c.on, "enabled": c.book is not None and n > 0})
         self._books_model.set_rows(rows)
+        self._refresh_kinds()
+
+    # ------------------------------------------------------------ what to gather
+    def _refresh_kinds(self) -> None:
+        """The kinds the ticked books have. The one he picked stays listed when no ticked book has
+        it: going back to whole chapters by itself would copy what he did not ask for."""
+        kinds = gather.kinds_in(self._chosen())
+        if self._kind:
+            same = next((k for k in kinds if gather.same_kind(k, self._kind)), None)
+            if same is None:
+                kinds.append(self._kind)
+            else:
+                self._kind = same
+        if kinds != self._kinds:
+            self._kinds = kinds
+            self.gatherChanged.emit()
+
+    @Slot(int)
+    def setGather(self, i: int) -> None:
+        """Pick what the copies and joined PDFs hold: 0 = whole chapters, else a kind of part."""
+        if self._job or not (0 <= i <= len(self._kinds)):
+            self.gatherChanged.emit()        # the box goes back to what is in force
+            return
+        kind = self._kinds[i - 1] if i else ""
+        if kind == self._kind:
+            return
+        self._kind = kind
+        self._refresh_kinds()
+        self._refresh_groups()
+        self.gatherChanged.emit()
+        self.changed.emit()
 
     @Slot(int)
     def toggleBook(self, i: int) -> None:
@@ -371,9 +411,16 @@ class ChapterFolders(QObject):
         for i, r in enumerate(self._rows):
             g = r.group
             members = []
+            n_have = 0
             for m, on in zip(g.members, r.on):
+                have = not self._kind or gather.has(m.chapter, self._kind)
+                n_have += on and have
                 members.append({"label": _short_label(m.chapter), "full": m.chapter.label, "reason": m.reason,
-                                "confirmed": m.confirmed, "on": on})
+                                "confirmed": m.confirmed, "on": on,
+                                "gap": "" if have else f"no {self._kind} file"})
+            n_on = sum(r.on)
+            kind_text = f"{self._kind} in {n_have} of {n_on} book" + ("" if n_on == 1 else "s") \
+                if self._kind else ""
             if r.changed:
                 state, state_text = "check", "Changed, not saved"
             elif not g.needs_review:
@@ -387,7 +434,7 @@ class ChapterFolders(QObject):
             place = cmap.position(g.canonical_id) if cmap and g.canonical_id in ids else 0
             rows.append({"index": i, "name": r.name, "place": place, "kind": state, "stateText": state_text,
                          "members": members, "checked": r.ticked, "canJoin": self._can_join(i),
-                         "bookCount": sum(r.on)})
+                         "bookCount": sum(r.on), "kindText": kind_text, "kindCount": int(n_have)})
         self._groups_model.set_rows(rows)
 
     @Slot(int)
@@ -567,18 +614,22 @@ class ChapterFolders(QObject):
             return
         cmap = self._cmap
         books = self._chosen()
-        cancel, gen = self._start_files("copying", "Copying chapters…")
+        kind = self._kind
+        cancel, gen = self._start_files("copying", f"Copying {kind or 'chapters'}…")
         subject_dir = root / naming.safe_name(cmap.subject, "Subject")
 
         def job():
             try:
                 res = collect_chapter_folders(cmap, books, root, progress=self._progress_cb(gen),
-                                              cancel=cancel.is_set, made=self._made_files())
+                                              cancel=cancel.is_set, made=self._made_files(), kind=kind)
             except Exception as e:  # noqa: BLE001
                 log.exception("chapter folders failed")
                 self._b._post(lambda: self._job_failed(gen, f"The chapter folders could not be made: {e}"))
                 return
             text = res.message
+            if kind:
+                groups = [(c.name, cmap.chapters_in(c.id, books)) for c in cmap.chapters]
+                text = "\n\n".join([f"{kind}: {text}", *gather.gaps(kind, groups, books)])
             if res.problems:
                 text += "\n\n" + "\n".join(res.problems[:8])
                 if len(res.problems) > 8:
@@ -589,8 +640,10 @@ class ChapterFolders(QObject):
         self._lane.submit(job)
 
     def _join_jobs(self, indices: list[int], root: Path) -> list[tuple[str, list, Path]]:
+        """(the chapter's name, its book chapters whole, the PDF to make)."""
         cmap = self._cmap
         books = self._chosen()
+        word = f" - {gather.file_word(self._kind)}" if self._kind else ""
         subject_dir = root / naming.safe_name(cmap.subject, "Subject")
         out = []
         for i in indices:
@@ -599,7 +652,7 @@ class ChapterFolders(QObject):
             if not chapters:
                 continue
             fname = chapter_folder_name(cmap, cid)
-            out.append((cmap.chapter(cid).name, chapters, subject_dir / fname / f"{fname}{JOINED_SUFFIX}.pdf"))
+            out.append((cmap.chapter(cid).name, chapters, subject_dir / fname / f"{fname}{word}{JOINED_SUFFIX}.pdf"))
         return out
 
     @Slot(int)
@@ -625,18 +678,26 @@ class ChapterFolders(QObject):
         if not jobs:
             self._b.message.emit("No saved chapters to join.")
             return
-        cancel, gen = self._start_files("joining", "Joining chapters…")
+        kind, books = self._kind, self._chosen()
+        cancel, gen = self._start_files("joining", f"Joining {kind or 'chapters'}…")
 
         def job():
             made, problems, last = [], [], ""
+            groups = [(title, chapters) for title, chapters, _out in jobs]
             record = self._made_files()      # an "All books" PDF made here before is replaced
             for k, (title, chapters, out) in enumerate(jobs):
                 if cancel.is_set():
                     break
+                if kind:
+                    chapters, gone = gather.to_join(chapters, kind)
+                    problems.extend(gone)
+                    if not chapters:
+                        continue         # said by gaps(), or by its missing file
                 cb = self._progress_cb(gen, k, len(jobs), title)
                 try:
                     res = merge_chapter(chapters, out, title=title, overwrite=False, progress=cb,
-                                        cancel=cancel.is_set, made=record)
+                                        cancel=cancel.is_set, made=record,
+                                        owner=f"part:{kind.casefold()}" if kind else "")
                 except Exception as e:  # noqa: BLE001  merge_chapter reports its own; this is a last guard
                     log.exception("chapter join failed", extra={"target": str(out)})
                     problems.append(f"'{title}': {e}")
@@ -648,8 +709,10 @@ class ChapterFolders(QObject):
                     problems.append(f"'{title}': {res.message}")
             record.save()
             n = len(made)
-            text = f"{n} chapter PDF" + ("" if n == 1 else "s") + " made"
+            text = (f"{kind}: " if kind else "") + f"{n} chapter PDF" + ("" if n == 1 else "s") + " made"
             text += (" (each book is a bookmark)." if n else ".")
+            if kind:
+                text = "\n\n".join([text, *gather.gaps(kind, groups, books)])
             if cancel.is_set():
                 text = "Cancelled. " + text
             if problems:

@@ -142,6 +142,24 @@ class Section:
         return self.end_page - self.start_page + 1
 
 
+TOP_SAME = 0.004   # of a page: a part line this close to another place on the same page is at that place
+
+
+def at_top(s: Section, sub: SubSection) -> bool:
+    """Does this part line stand where its chapter starts? Then it is the chapter's first part, which
+    begins exactly there: the hair between the two is never a part of its own (25 Dec 2026)."""
+    if sub.start_page != s.start_page:       # a chapter from the very foot of a page starts at the next page's top
+        return s.start_y >= 1.0 - 1e-6 and sub.start_page == s.start_page + 1 and sub.start_y < TOP_SAME
+    return abs(sub.start_y - s.start_y) < TOP_SAME
+
+
+def top_line(s: Section) -> SubSection | None:
+    """The line that is the chapter's first part (its name, kind and left-out mark), or None. Of
+    several there his own wins over a guess, else the first; the others make no part."""
+    there = sorted((x for x in s.subsections if at_top(s, x)), key=lambda x: (x.start_page, x.start_y))
+    return next((x for x in there if x.by_hand), there[0] if there else None)
+
+
 @dataclass
 class PageFix:
     """A safe automatic fix, listed under "Fixed for you" and undoable."""

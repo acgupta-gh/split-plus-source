@@ -14,6 +14,10 @@ Item {
     // "Match chapters" needs a subject: say so instead of doing nothing (audit 2.9, T2)
     readonly property bool subjectTyped: subjectField.text.trim() !== ""
     readonly property bool needSubject: vm.chosenCount > 0 && !subjectTyped
+    // "" = whole chapters; "MCQs" = only that kind of part is copied and joined
+    readonly property string kind: vm.gatherKind
+    // a window of 1100: the buttons under the list drop their pictures, or the last one is cut off
+    readonly property bool tight: width < 920
     signal chooseRoot()
     signal addSplitFolder()
 
@@ -265,6 +269,8 @@ Item {
                             required property var model
                             required property bool canJoin
                             required property int bookCount
+                            required property string kindText
+                            required property int kindCount
                             readonly property bool ticked: model.checked
                             width: groupList.width - 10
                             height: gcol.implicitHeight + 14
@@ -315,10 +321,24 @@ Item {
                                         visible: grow.canJoin
                                         enabled: !root.busy
                                         ToolTip.visible: hovered
-                                        ToolTip.text: "Join this chapter from all " + grow.bookCount
-                                                      + " books into one PDF (each book a bookmark)"
+                                        ToolTip.text: root.kind === ""
+                                                      ? "Join this chapter from all " + grow.bookCount
+                                                        + " books into one PDF (each book a bookmark)"
+                                                      : "Join only the " + root.kind + " of this chapter into one PDF "
+                                                        + "(each book a bookmark)"
                                         onClicked: root.vm.joinOne(grow.index)
                                     }
+                                }
+                                Label {
+                                    objectName: "chaptersKindText"
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 38
+                                    visible: grow.kindText !== ""
+                                    text: grow.kindText
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    color: grow.kindCount < grow.bookCount ? Theme.check : Theme.sure
                                 }
                                 Repeater {
                                     model: grow.members
@@ -350,11 +370,12 @@ Item {
                                             HoverHandler { id: memberHover }
                                         }
                                         Label {
-                                            text: mrow.modelData.reason
+                                            text: mrow.modelData.gap !== "" && mrow.modelData.on ? mrow.modelData.gap
+                                                                                                 : mrow.modelData.reason
                                             elide: Text.ElideRight
                                             Layout.maximumWidth: 220
                                             font.pixelSize: 12
-                                            color: Theme.subtext
+                                            color: mrow.modelData.gap !== "" && mrow.modelData.on ? Theme.check : Theme.subtext
                                         }
                                         ActionButton {
                                             flat: true
@@ -391,7 +412,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         visible: root.vm.groupCount > 0
-                        spacing: 8
+                        spacing: root.tight ? 5 : 8
                         ActionButton {
                             flat: true
                             text: root.vm.tickedCount > 0 ? "Untick all" : "Tick all"
@@ -408,17 +429,20 @@ Item {
                         Item { Layout.fillWidth: true }
                         ActionButton {
                             objectName: "chaptersCopy"
-                            glyph: ""
+                            glyph: root.tight ? "" : ""
                             text: "Copy to chapter folders"
                             enabled: !root.busy && root.vm.savedCount > 0 && !root.vm.stale
                             ToolTip.visible: hovered
-                            ToolTip.text: "Copies each saved chapter into <folder>\\<subject>\\<chapter>\\. "
-                                          + "Nothing there is replaced."
+                            ToolTip.text: root.kind === ""
+                                          ? "Copies each saved chapter into <folder>\\<subject>\\<chapter>\\. "
+                                            + "Nothing there is replaced."
+                                          : "Copies only the " + root.kind + " files of each saved chapter into "
+                                            + "<folder>\\<subject>\\<chapter>\\" + root.kind + "\\."
                             onClicked: root.vm.copyFolders()
                         }
                         ActionButton {
                             objectName: "chaptersJoinAll"
-                            glyph: ""
+                            glyph: root.tight ? "" : ""
                             text: "One PDF per chapter"
                             enabled: !root.busy && root.vm.savedCount > 0 && !root.vm.stale
                             onClicked: root.vm.joinAll()
@@ -428,8 +452,36 @@ Item {
                         Layout.fillWidth: true
                         visible: root.vm.groupCount > 0
                         spacing: 6
+                        Label { text: "What to gather"; font.pixelSize: 13; color: Theme.subtext }
+                        ComboBox {
+                            id: gatherBox
+                            objectName: "chaptersGather"
+                            Layout.preferredWidth: 160
+                            implicitHeight: 30
+                            font.pixelSize: 13
+                            enabled: !root.busy
+                            model: root.vm.gatherChoices
+                            background: Rectangle {
+                                radius: 6
+                                color: gatherBox.hovered && gatherBox.enabled ? Theme.hover : Theme.field
+                                border.color: gatherBox.activeFocus || gatherBox.popup.visible ? Theme.accent : Theme.fieldEdge
+                            }
+                            popup.width: Math.max(width, 230)
+                            ToolTip.visible: hovered && !popup.visible
+                            ToolTip.delay: 500
+                            ToolTip.text: "Whole chapters, or one kind of part: only the kinds the ticked books "
+                                          + "were exported with (Export chapters + parts) are listed"
+                            onActivated: function(i) { root.vm.setGather(i) }
+                            Component.onCompleted: currentIndex = root.vm.gatherIndex
+                            Connections {
+                                target: root.vm
+                                // after the list itself has changed, which moves the box to its first line
+                                function onGatherChanged() { Qt.callLater(function() { gatherBox.currentIndex = root.vm.gatherIndex }) }
+                            }
+                        }
                         Label {
                             Layout.fillWidth: true
+                            Layout.leftMargin: 8
                             text: root.vm.root !== "" ? "Chapter folders go to: " + root.vm.root
                                                       : "You choose where chapter folders go the first time."
                             elide: Text.ElideMiddle
@@ -475,7 +527,7 @@ Item {
             objectName: "chaptersMenuOnePdf"
             visible: rowMenu.mj < 0 && rowMenu.canJoin
             height: visible ? implicitHeight : 0
-            text: "One PDF of this chapter"
+            text: root.kind === "" ? "One PDF of this chapter" : "One PDF of this chapter's " + root.kind
             enabled: !root.busy
             onTriggered: root.vm.joinOne(rowMenu.gi)
         }

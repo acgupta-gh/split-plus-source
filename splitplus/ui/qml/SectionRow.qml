@@ -18,6 +18,7 @@ ItemDelegate {
     required property int subCount
     required property var subsections
     required property string partHeader    // "Part A: ..." above the first chapter of a Part, else ""
+    required property bool looked
     property bool current: false
     // Open or closed is kept by the backend (app.partView), so it is not lost when the row
     // scrolls away; `open` is kept in step with it both ways.
@@ -189,6 +190,17 @@ ItemDelegate {
                         objectName: "rowBadge"
                         kind: root.certainty
                         visible: root.certainty === "check"
+                    }
+                    Icon {     // beside the name's second line: the name and page columns keep their width
+                        objectName: "rowTick"
+                        visible: root.looked
+                        glyph: "\uE73E"
+                        size: 12
+                        color: Theme.sure
+                        HoverHandler { id: tickOver }
+                        ToolTip.visible: tickOver.hovered
+                        ToolTip.text: "Looked at. Right-click to mark it not looked at yet."
+                        ToolTip.delay: 400
                     }
                     Item { Layout.fillWidth: true }
                 }

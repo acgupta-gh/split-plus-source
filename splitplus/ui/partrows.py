@@ -113,7 +113,7 @@ def hold(s: Section, sub: SubSection, cutting: list[int], gap_for: Callable[[Sub
     for i in partnames.taken_by(s, next(k for k, x in enumerate(s.subsections) if x is sub), cutting, at, name):
         g = s.subsections[i]
         y = gap_for(g) if 1e-6 < g.start_y < 1 - 1e-6 else g.start_y
-        if y is None or any(x is not g and x.start_page == g.start_page and abs(x.start_y - y) < 0.004
+        if y is None or any(x is not g and x.start_page == g.start_page and abs(x.start_y - y) < partnames.TOP_SAME
                             for x in s.subsections):
             return None
         out.append((g, y))
@@ -140,9 +140,9 @@ def name_part(s: Section, sub: SubSection | None, name: str, whole_page: bool = 
         s.subsections.insert(0, sub)
         return ""
     partnames.set_name(sub, name)
-    if gap_for is not None and not sub.by_hand and 1e-6 < sub.start_y < 1 - 1e-6:
+    if gap_for is not None and not sub.by_hand and 1e-6 < sub.start_y < 1 - 1e-6 and not partnames.at_top(s, sub):
         y = gap_for(sub)
-        if y is None or any(x is not sub and x.start_page == sub.start_page and abs(x.start_y - y) < 0.004
+        if y is None or any(x is not sub and x.start_page == sub.start_page and abs(x.start_y - y) < partnames.TOP_SAME
                             for x in s.subsections):
             return ON_PRINT
         old, sub.start_y = (sub.start_page, sub.start_y), y
@@ -453,7 +453,7 @@ class PartRows(QObject):
         s = self._section
         sub = s.subsections[r["k"]]
         cutting = {id(s.subsections[x["k"]]) for x in self._files() if x["k"] >= 0}
-        there = [x for x in s.subsections if x is not sub and x.start_page == at[0] and abs(x.start_y - at[1]) < 0.004]
+        there = [x for x in s.subsections if x is not sub and x.start_page == at[0] and abs(x.start_y - at[1]) < partnames.TOP_SAME]
         if any(x.by_hand or id(x) in cutting for x in there):
             self._say(f"Another part begins at the top of page {at[0]} already.")
             return False
@@ -600,7 +600,7 @@ class PartRows(QObject):
             whole_page = (sub is not None and not r["top"] and sub.start_y > 0
                           and sub.start_page in self._entry().plan.page_edits.replaced
                           and not any(x is not sub and x.by_hand and x.start_page == sub.start_page
-                                      and x.start_y < 0.004 for x in s.subsections))
+                                      and x.start_y < partnames.TOP_SAME for x in s.subsections))
             stays = name_part(s, sub, name, whole_page, None if r["top"] or whole_page else self._b.partsVm.gap_for)
             if sub is None:
                 self._sub = s.subsections[0]

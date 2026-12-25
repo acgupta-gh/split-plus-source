@@ -44,7 +44,8 @@ log = get_logger(__name__)
 
 TOP = -1        # the chapter's own top: where its first part begins (it cannot move or go)
 NONE = -2
-SAME = 0.004    # a line this close to another on the same page is that line
+FIRST_HERE = "The chapter's first part begins here already."
+SAME = partnames.TOP_SAME    # a line this close to another on the same page is that line
 
 
 def _range(a: int, b: int) -> str:
@@ -137,11 +138,7 @@ class PartsEditor(QObject):
         return next((k for k, x in enumerate(s.subsections) if x is self._sel), NONE)
 
     def _sub_at_top(self) -> SubSection | None:
-        s = self._section
-        if s is None:
-            return None
-        return next((x for x in s.subsections if x.start_page == s.start_page
-                     and abs(x.start_y - s.start_y) < SAME), None)
+        return partnames.top_line(self._section) if self._section is not None else None
 
     def _sel_name(self) -> str:
         sub = self._sub_at_top() if self._sel_top else self._sel
@@ -241,12 +238,12 @@ class PartsEditor(QObject):
         if s is None:
             return
         top = self._sub_at_top()
-        guesses = [x for x in s.subsections if not x.by_hand and x is not top
+        guesses = [x for x in s.subsections if not x.by_hand and not partnames.at_top(s, x)
                    and (s.start_page, s.start_y) < (x.start_page, x.start_y) < (s.end_page, s.end_y)]
         if not guesses:
             self._b.message.emit("There are no guesses to keep.")
             return
-        taken = {(x.start_page, round(x.start_y, 4)) for x in s.subsections if x.by_hand}
+        taken = {(x.start_page, round(x.start_y, 4)) for x in s.subsections if x.by_hand or x is top}
         plan, left = [], 0
         for g in guesses:
             at, _why = self._where(g.start_page, g.start_y)
@@ -311,7 +308,7 @@ class PartsEditor(QObject):
         lines_by_page: dict[int, list[dict[str, Any]]] = {}
         guess_rows: list[tuple[tuple[int, float], dict[str, Any]]] = []
         for k, sub in enumerate(s.subsections):
-            if sub is top_sub:
+            if partnames.at_top(s, sub):       # the first part, which has no line of its own
                 continue
             at = (sub.start_page, sub.start_y) if sub.start_y < 1.0 - 1e-6 else (sub.start_page + 1, 0.0)
             if not ((s.start_page, s.start_y) < at < (s.end_page, s.end_y)):
@@ -434,7 +431,7 @@ class PartsEditor(QObject):
             return None, why
         at = (page + 1, 0.0) if sy >= 1.0 else (page, sy)
         if at <= (s.start_page, s.start_y):
-            return None, "The chapter's first part begins here already."
+            return None, FIRST_HERE
         if at >= (s.end_page, s.end_y) or at[0] > s.end_page:
             return None, "Nothing of this chapter is below that line."
         return at, ""
@@ -487,6 +484,10 @@ class PartsEditor(QObject):
             if why:
                 self._b.message.emit(why)
             return
+        if partnames.at_top(self._section, SubSection(*at)):
+            self.select(TOP)
+            self._b.message.emit(FIRST_HERE)
+            return
         same = self._existing(at)
         if same is not None:
             self._sel, self._sel_top = same, False
@@ -524,6 +525,10 @@ class PartsEditor(QObject):
         if (sub.start_page, sub.start_y) == at:
             self._sel, self._sel_top = sub, False
             self._rebuild()
+            return
+        if partnames.at_top(s, SubSection(*at)):
+            self._rebuild()
+            self._b.message.emit(FIRST_HERE)
             return
         if self._existing(at, but=sub) is not None:
             self._rebuild()

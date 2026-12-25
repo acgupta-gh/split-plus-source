@@ -20,7 +20,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.log import get_logger
 from splitplus.models import FixKind, PageFix, Section, SectionKind, SubSection
-from splitplus.ui import needs as needwords
+from splitplus.ui import bookstate, chapterticks, needs as needwords
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partsvm import TOP, PartsEditor
 
@@ -63,7 +63,6 @@ class Review(PartsEditor):
 
     def __init__(self, backend: "Backend"):
         self._snap: dict[str, Any] = {}        # the book when the screen opened (Cancel)
-        self._seen: set[int] = set()           # chapters he has been through (their first pages)
         self._qi = 0                           # which of the chapter's questions is asked
         self._from_need = False                # opened from a question: an answer leads on to the next one
         self._asked: tuple | None = None       # (its kind, page, title): has another one come up?
@@ -155,7 +154,7 @@ class Review(PartsEditor):
             b.message.emit("This book is being exported; its chapters can be changed when that ends.")
             return
         if not self._open or e.uid != self._uid:
-            self._uid, self._seen, self._from_need = e.uid, set(), False
+            self._uid, self._from_need = e.uid, False
             self._take_snapshot(e)
         self._open = True
         self._show(si)
@@ -229,12 +228,19 @@ class Review(PartsEditor):
     @Slot(int)
     def goTo(self, si: int) -> None:
         self._from_need = False            # from here on, chapter by chapter
+        if self._open and 0 <= si < len(self._sections()) and si != self._index():
+            self._tick_front()             # he moves on himself; an answer that leads on does not tick
         self._go(si)
 
     def _go(self, si: int) -> None:
         if self._open and 0 <= si < len(self._sections()) and si != self._index():
-            self._seen.add(self._section.start_page)
             self._show(si)
+
+    def _tick_front(self) -> None:
+        """Going past a chapter: looked at (kept with the book; never one still in doubt)."""
+        e = self._b.entry_by_uid(self._uid)
+        if e is not None and self._section is not None and chapterticks.tick(e, self._section):
+            self._b.show_ticks()
 
     @Slot(int)
     def stepChapter(self, by: int) -> None:
@@ -247,6 +253,7 @@ class Review(PartsEditor):
             return
         if self._index() >= len(self._sections()) - 1:
             whole, left = self._whole(), len(self._b._needs.rows)
+            self._tick_front()
             self.close()
             if not whole:
                 self._b.message.emit("That was the last chapter. " + (
@@ -314,12 +321,13 @@ class Review(PartsEditor):
         if s is None:
             return
         cur, rows = self._index(), []
+        e = self._b.entry_by_uid(self._uid)
         for i, x in enumerate(self._sections()):
             name = x.title or ("Front pages" if x.kind == SectionKind.FRONT_MATTER else "No name")
             rows.append({"si": i, "label": f"{x.number}  {name}" if x.number else name,
                          "rangeText": f"p. {x.start_page}", "current": i == cur,
                          "mark": "ask" if self._rows_of(i) else "out" if not x.included
-                         else "seen" if x.start_page in self._seen else ""})
+                         else "seen" if chapterticks.looked(e, x) else ""})
         self._chapters.set_rows(rows)
         self._qi = max(0, min(self._qi, len(self._questions()) - 1))
         q = self._sync_question()
@@ -518,7 +526,13 @@ class Review(PartsEditor):
     def _take_snapshot(self, e: "BookEntry") -> None:
         self._snap = {"sections": copy.deepcopy(e.plan.sections), "suggestions": copy.deepcopy(e.plan.suggestions),
                       "taken": list(e.suggestions_taken), "dismissed": list(e.suggestions_dismissed),
-                      "pages": self._page_states(e), "doubts": list(e.page_doubts)}
+                      "pages": self._page_states(e), "doubts": list(e.page_doubts),
+                      "seen": list(e.chapters_seen), "state": e.edits, "kept": self._not_put_back(e)}
+
+    @staticmethod
+    def _not_put_back(e: "BookEntry") -> tuple:
+        """What Cancel leaves as it is: his page order and rescans, and the pages' other fixes."""
+        return e.plan.page_edits.copy(), {(f.page, f.kind, f.applied) for f in e.plan.fixes if f.kind not in PAGE_KINDS}
 
     def kept_sections(self, e: "BookEntry") -> list[Section] | None:
         """The chapters Cancel would put back. What the part search (or a turned page's) finds
@@ -562,7 +576,11 @@ class Review(PartsEditor):
         """Cancel: nothing changed = closes; else asks first (his work is not thrown away unasked)."""
         n = self._change_count()
         if n == 0:
+            e, snap = self._b.entry_by_uid(self._uid), self._snap
             self.close()
+            if e is not None and snap and e.chapters_seen != snap["seen"]:
+                e.chapters_seen = list(snap["seen"])
+                self._b.show_ticks()
             return
         self.askFirst.emit("cancel", f"Leave without your {n} change{'s' if n != 1 else ''} since Review opened? "
                                      "They are thrown away (Ctrl+Z brings them back).")
@@ -593,6 +611,10 @@ class Review(PartsEditor):
         e.page_doubts = sorted(e.page_doubts + back, key=lambda d: d.page)
         e.plan.sections, e.plan.suggestions = snap["sections"], snap["suggestions"]
         e.suggestions_taken, e.suggestions_dismissed = snap["taken"], snap["dismissed"]
+        e.chapters_seen = list(snap["seen"])
+        order, fixes = self._not_put_back(e)
+        if order == snap["kept"][0] and snap["kept"][1] <= fixes:       # (the page checks may have added some)
+            bookstate.go_back(e, snap["state"])
         self.close()
         b._sel = b._sel if b._sel < len(e.plan.sections) else -1
         b._look_if_unanswered(e)

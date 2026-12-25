@@ -35,7 +35,7 @@ from splitplus.ui import partsout
 
 log = get_logger("splitplus.ui.turnedparts")
 
-SAME = 0.004        # a line this close to another on the same page is that line (partsvm.SAME)
+SAME = partnames.TOP_SAME        # a line this close to another on the same page is that line (partsvm.SAME)
 
 
 def turns_of(plan: BookPlan) -> dict[int, int]:
@@ -104,10 +104,6 @@ def read_pages(pdf_path: str | Path, pages: list[int], turns: dict[int, int],
     return got, failed
 
 
-def _at_top(s: Section, x: SubSection) -> bool:
-    return x.start_page == s.start_page and abs(x.start_y - s.start_y) < SAME
-
-
 def _sig(x: SubSection) -> tuple:
     return (x.start_page, round(x.start_y, 4), x.title, x.short, x.kind)
 
@@ -131,11 +127,11 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int], rul
     old = list(s.subsections)
     # his lines, guesses on other pages, and the part at the chapter's very top (it starts
     # where the chapter does: no cut measured on the page) stay as they are
-    keep = [x for x in old if x.by_hand or x.start_page not in turned or _at_top(s, x)]
+    keep = [x for x in old if x.by_hand or x.start_page not in turned or partnames.at_top(s, x)]
     fresh = finder._parts_of(s, read)   # the finder's rules, on the pages read again only
     merged = sorted(keep, key=lambda x: (x.start_page, x.start_y))
     added: list[SubSection] = []
-    for h in sorted((h for h in fresh if h.start_page in turned and not _at_top(s, h)),
+    for h in sorted((h for h in fresh if h.start_page in turned and not partnames.at_top(s, h)),
                     key=lambda x: (x.start_page, x.start_y)):
         if any(x.start_page == h.start_page and abs(x.start_y - h.start_y) < SAME for x in merged):
             continue                    # a line is there already (his wins, as in _keep_hand_parts)
@@ -155,9 +151,9 @@ def _merge_chapter(s: Section, read: dict[int, PageLines], turned: set[int], rul
               if not (any(x is a for a in added) and finder.stray_answers(merged, i))]
     added = [a for a in added if any(a is x for x in merged)]
     partnames.apply_rules(added, {**(rules or {}), **partnames.chapter_rules(s)})
-    if added and not any(_at_top(s, x) for x in merged):
+    if added and not any(partnames.at_top(s, x) for x in merged):
         # the chapter had no guesses before: its opening part goes with them, as the finder does
-        top = fresh[0] if fresh and _at_top(s, fresh[0]) else SubSection(
+        top = fresh[0] if fresh and partnames.at_top(s, fresh[0]) else SubSection(
             s.start_page, s.start_y, SubKind.THEORY, "Theory", Certainty.SURE, finder.LEAD_WHY, "Theory")
         merged.insert(0, top)
     if [_sig(x) for x in merged] == [_sig(x) for x in old]:
@@ -205,7 +201,7 @@ def _without_part_way(why: str, p: int) -> str:
 
 
 def _his_line_on(prev: Section, s: Section, p: int) -> bool:
-    return any(x.by_hand and x.start_page == p and not _at_top(s, x) for x in prev.subsections + s.subsections)
+    return any(x.by_hand and x.start_page == p and not partnames.at_top(s, x) for x in prev.subsections + s.subsections)
 
 
 def remeasure_starts(plan: BookPlan, pages: dict[int, PageLines],

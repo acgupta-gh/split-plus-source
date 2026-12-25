@@ -52,6 +52,8 @@ class BookEntry:
     unanswered: list = field(default_factory=list)
     # where each part he has looked at begins (partrows): its tick in the chapter list
     parts_seen: list = field(default_factory=list)
+    # ... and each chapter, the same way (chapterticks)
+    chapters_seen: list = field(default_factory=list)
     # parts left out of the export (partsout): where the pages went when the screen was last brought
     # up to date (None = nothing is left out), what he has still to be told of that, and where the
     # parts his last export left out begin, until the first part search has answered
@@ -94,10 +96,16 @@ class BookEntry:
     table_kept: bool = False             # ... in an earlier session: no Undo step here takes it back
     learned_turns: dict = field(default_factory=dict)   # page -> degrees put back from his last export          # look for that record when added (False: he chose how to open it)
     # his edits (plan, turns, part lines) since the last finished export: closing the window or
-    # an update asks first while any book has some. A count, not a flag: an edit made WHILE an
-    # export writes is not covered by it (the export works on a copy taken when it started).
+    # an update asks first while any book has some. The number of the state the book is in, not a
+    # flag: an edit made WHILE an export writes is not covered by it (the export works on a copy
+    # taken when it started), and Undo back to the exported state is that state again (ui/bookstate.py)
     edits: int = 0
     exported_edits: int = 0
+    last_edit: int = 0                 # the highest number given: none is used twice
+    moves: int = 0                     # edits, Undos and Redos made: "did the plan change while this was open?"
+    exported_key: str = ""             # what the files were made from (bookstate.files_key); "" = nothing written
+    went_back: bool = False            # Undo or Redo brought the exported state back: bookstate.check
+    differs: int = -1                  # ... and it was not what the files hold: the number it has since
     exported_parts: bool = False       # that export also wrote the parts as files (the bar says so)
     restoring: dict | None = None      # open last time and not read back yet: its row in keepopen's list
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
@@ -105,6 +113,14 @@ class BookEntry:
     @property
     def unexported(self) -> bool:
         return self.edits != self.exported_edits
+
+    def changed(self) -> None:
+        """An edit: the book is in a state it was never in before."""
+        self.moves += 1
+        self.new_number()
+
+    def new_number(self) -> None:
+        self.last_edit = self.edits = max(self.last_edit, self.edits, self.exported_edits) + 1
 
     @property
     def has_plan(self) -> bool:

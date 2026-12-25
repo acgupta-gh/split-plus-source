@@ -341,6 +341,7 @@ ApplicationWindow {
     // 2.10: move the page in view one page earlier / later in its chapter's file (All pages)
     Key { sequence: "Alt+Left"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(-1) }
     Key { sequence: "Alt+Right"; enabled: win.keysOn && win.view === 6; onActivated: app.movePageBy(1) }
+    Key { sequence: "Ctrl+N"; autoRepeat: false; enabled: win.keysOn && win.view === 6; onActivated: app.chapterStart.toggle() }
     Key { sequence: "Ctrl+Left"; onActivated: win.partFront ? app.partView.nudgeStart(-1) : app.nudgeStart(-1) }
     Key { sequence: "Ctrl+Right"; onActivated: win.partFront ? app.partView.nudgeStart(1) : app.nudgeStart(1) }
     Key { sequence: "Ctrl+Shift+Left"; onActivated: win.partFront ? app.partView.nudgeEnd(-1) : app.nudgeEnd(-1) }
@@ -549,6 +550,46 @@ ApplicationWindow {
         acceptText: "Open folder"
         rejectText: "Close"
         onAccepted: app.openOutputFolder()
+        bottomPadding: resultNotes.visible ? 24 : 12     // (the empty place for notes adds a gap of 12)
+        // What is said goes in the box as before; many notes go in a list that scrolls, so the
+        // buttons stay in view. Its height is fixed: one taken from the text can go round in circles.
+        function say(what) {
+            const cut = what.indexOf("\n\n")
+            const many = cut >= 0 && (what.length > 900 || what.split("\n").length > 10)
+            text = many ? what.slice(0, cut) : what
+            resultNotes.notes = many ? what.slice(cut + 2) : ""
+            resultNotes.scrollTo(0)
+        }
+        ScrollView {
+            id: resultNotes
+            objectName: "resultNotes"
+            property string notes: ""
+            visible: notes !== ""
+            Layout.fillWidth: true
+            Layout.preferredHeight: 260
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.vertical.policy: ScrollBar.AlwaysOn    // (there is more than fits)
+            // the keys scroll it wherever the focus is; the focus itself stays on the box, as before
+            function scrollTo(y) {
+                contentItem.contentY = Math.max(0, Math.min(y, contentItem.contentHeight - contentItem.height))
+            }
+            function scrollBy(d) { scrollTo(contentItem.contentY + d) }
+            Shortcut { enabled: resultNotes.visible; sequence: "Up"; onActivated: resultNotes.scrollBy(-40) }
+            Shortcut { enabled: resultNotes.visible; sequence: "Down"; onActivated: resultNotes.scrollBy(40) }
+            Shortcut { enabled: resultNotes.visible; sequence: "PgUp"; onActivated: resultNotes.scrollBy(-240) }
+            Shortcut { enabled: resultNotes.visible; sequence: "PgDown"; onActivated: resultNotes.scrollBy(240) }
+            Shortcut { enabled: resultNotes.visible; sequence: "Home"; onActivated: resultNotes.scrollTo(0) }
+            Shortcut { enabled: resultNotes.visible; sequence: "End"; onActivated: resultNotes.scrollTo(1e9) }
+            Label {
+                width: resultNotes.availableWidth
+                text: resultNotes.notes
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                lineHeight: 1.15
+                color: Theme.text
+            }
+        }
     }
     AskDialog {
         id: errorDialog
@@ -765,6 +806,7 @@ ApplicationWindow {
                     ["Ctrl+E", "Export"], ["F8", "Next question"],
                     ["F5", "Find the chapters again"], ["Shift+F5", "Stop finding them"],
                     ["Ctrl+W", "Remove the book"], ["Alt+Up / Down", "Previous / next book"], ["Alt+Left / Right", "All pages: move the page earlier / later"],
+                    ["Ctrl+N", "All pages: a chapter starts here / not a start"],
                     ["Ctrl+1 … 5", "Chapters, All pages, Check (Questions), History, By chapter"],
                     ["Ctrl+6, Ctrl+7", "Check: Auto fixes, Bad pages (Ctrl+Tab: next tab)"],
                     ["Ctrl+Up / Down", "Previous / next chapter"],
@@ -849,7 +891,7 @@ ApplicationWindow {
         function onConfirmExport(text) { confirmDialog.text = text; confirmDialog.open() }
         function onBatchFinished(text) {
             resultDialog.title = "Export all ready books"
-            resultDialog.text = text
+            resultDialog.say(text)
             resultDialog.acceptText = app.lastExportFolder !== "" ? "Open last folder" : ""
             resultDialog.open()
         }
@@ -859,9 +901,10 @@ ApplicationWindow {
         function onReanalyseAsked(uid, text) { reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open() }
         function onWelcomeAsked() { welcomeDialog.open() }
         function onExportFinished(text, ok) {
-            if (ok && app.openAfterExport) { win.showToast(text); return }   // the folder opened itself
+            // the folder opened itself; several notes stay in the box until he has read them
+            if (ok && app.openAfterExport && text.indexOf("\n") < 0) { win.showToast(text); return }
             resultDialog.title = ok ? "Export finished" : "Export did not finish"
-            resultDialog.text = text
+            resultDialog.say(text)
             resultDialog.acceptText = app.lastExportFolder !== "" ? "Open folder" : ""
             resultDialog.open()
         }

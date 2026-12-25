@@ -24,12 +24,23 @@ Item {
         ViewHeader {
             Layout.fillWidth: true
             title: "All pages"
+            subtitleLines: 2
             subtitle: !app.hasBook ? "Pick a book on the left."
                       : !app.hasPlan ? "The pages show here once the book is read."
                       : app.bookShort + "  ·  " + app.pageCount + " pages"
                         + (app.markedCount ? "  ·  " + app.markedCount + " to look at" : "")
                         + (app.checkingPages ? "  ·  pages still being checked" : "")
                         + "  ·  " + (app.pickedCount ? app.pickedCount + " picked" : "click a page to pick it")
+            ActionButton {
+                objectName: "startHereButton"
+                visible: app.hasPlan
+                enabled: app.chapterStart.can
+                glyph: "\uE8A5"
+                text: app.chapterStart.shortText
+                ToolTip.visible: hovered
+                ToolTip.text: app.chapterStart.hint + "  (Ctrl+N)"
+                onClicked: { app.chapterStart.toggle(); grid.forceActiveFocus() }
+            }
             ActionButton {
                 objectName: "pickMarkedButton"
                 visible: app.hasPlan
@@ -116,6 +127,7 @@ Item {
                     required property string markText
                     required property bool picked
                     required property string start
+                    required property bool startMid
                     readonly property bool here: app.currentPage === page
                     width: grid.cellWidth
                     height: grid.cellHeight
@@ -208,10 +220,11 @@ Item {
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: tile.start !== "" ? "Starts: " + tile.start : " "
+                            text: tile.start !== "" ? (tile.startMid ? "Part-way: " : "Starts: ") + tile.start : " "
                             elide: Text.ElideRight
-                            font.pixelSize: 10
-                            color: Theme.faint
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: Theme.text
                         }
                     }
 
@@ -308,6 +321,13 @@ Item {
         MenuEntry { text: "Pick all pages"; keys: "Ctrl+A"; onTriggered: app.pickAllPages() }
         MenuEntry { text: "Pick the marked pages"; enabled: app.markedCount > 0; onTriggered: app.pickMarkedPages() }
         MenuLine {}
+        MenuEntry {
+            objectName: "gridMenuStart"
+            text: app.chapterStart.text
+            keys: "Ctrl+N"
+            enabled: app.chapterStart.can
+            onTriggered: app.chapterStart.toggle()
+        }
         // (was "Show this page large", which opened a page panel this place does not have)
         MenuEntry {
             objectName: "gridMenuChapter"

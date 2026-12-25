@@ -27,7 +27,7 @@ import pymupdf
 from .. import appinfo
 from ..fingerprint import fingerprint
 from ..log import get_logger
-from ..models import BookPlan, FixKind, Section, SectionKind, SubSection
+from ..models import BookPlan, FixKind, Section, SectionKind, SubSection, at_top, top_line
 from ..pageedits import PageEdits, open_source
 from . import asbook, compress, index, naming, pages, safewrite, textlayer
 from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
@@ -39,7 +39,6 @@ MANIFEST_NAME = "split_manifest.json"
 INDEX_SUFFIX = "Index"          # "<book> - Index.pdf" / ".csv"
 OCR_THREADS = 8
 CAP_MARGIN = 0.94  # pack to 94% of the cap; the saved size is then checked
-TOP_SAME = 0.004   # a part this close to the chapter's own start is at its top (partsvm.SAME)
 
 
 class ExportStatus(str, Enum):
@@ -73,13 +72,16 @@ class ExportedFile:
     inserted_pages: list[list] = field(default_factory=list)   # [after book page, "file, page"]
     straightened_pages: list[list] = field(default_factory=list)  # [book page, degrees]: his hand tilt
     recipe: str = ""              # what it was made from (_recipe): "Only the missing files" checks it
+    part_kind: str = ""           # a part file: its standard kind ("MCQs", partnames.key_of); "" = unnamed
+    of_chapter: str = ""          # a part file: its chapter's own file, as `name` without ".pdf"
 
     def to_dict(self) -> dict[str, Any]:
         # only when there are any: a book with none of his page fixes keeps the manifest it had
         extra = {k: v for k, v in (("moved_pages", self.moved_pages), ("replaced_pages", self.replaced_pages),
                                    ("inserted_pages", self.inserted_pages),
                                    ("straightened_pages", self.straightened_pages),
-                                   ("recipe", self.recipe)) if v}
+                                   ("recipe", self.recipe), ("part_kind", self.part_kind),
+                                   ("of_chapter", self.of_chapter)) if v}
         return {
             "name": self.name, "kind": self.kind, "title": self.title, "part": self.part,
             "book_part": self.book_part, "number": self.number, "number_text": self.number_text,
@@ -106,7 +108,8 @@ class ExportedFile:
                    number=d.get("number"), number_text=str(d.get("number_text") or ""),
                    moved_pages=listed("moved_pages"), replaced_pages=listed("replaced_pages"),
                    inserted_pages=listed("inserted_pages"), straightened_pages=listed("straightened_pages"),
-                   recipe=str(d.get("recipe") or ""))
+                   recipe=str(d.get("recipe") or ""), part_kind=str(d.get("part_kind") or ""),
+                   of_chapter=str(d.get("of_chapter") or ""))
 
 
 @dataclass
@@ -166,6 +169,8 @@ class _Job:
     recipe: str = ""                 # what it is made from (_set_recipes)
     rows: list | None = None         # a part file's pages when his move crosses a part line (2.10 review #5)
     left_out: bool = False           # a part he left out: planned like the others (names, moves), never written
+    part_kind: str = ""              # a part's kind, and the chapter it is cut from: only recorded (library/gather)
+    chapter: "_Job | None" = field(default=None, repr=False, compare=False)
 
     @property
     def sections(self) -> list[Section]:
@@ -390,14 +395,18 @@ def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> li
         pattern = naming.with_part(pattern, label)
         stem = naming.fit_stem(folder, pattern, book, num, title)
         segs = [_seg(x, crop, _part_label(x)) for x in group]
-        jobs.append(_Job(kind, title or stem, folder, stem, segs, part, num, str(s.number or "").strip()))
+        own = _Job(kind, title or stem, folder, stem, segs, part, num, str(s.number or "").strip())
+        jobs.append(own)
         if s.kind == SectionKind.CHAPTER and (o.subsection_files or (o.drawn_parts and any(x.by_hand for x in s.subsections))):
             # "Parts as files": every part line cuts (the chapter's own rule); off, only the
             # lines he drew make files
-            jobs.extend(_sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
-                                  book, num, title or stem, crop, part,
-                                  only_hand=None if o.subsection_files else True,
-                                  rescans=plan.page_edits.replaced))
+            subs = _sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
+                             book, num, title or stem, crop, part,
+                             only_hand=None if o.subsection_files else True,
+                             rescans=plan.page_edits.replaced)
+            for j in subs:
+                j.chapter = own
+            jobs.extend(subs)
     _unique_stems(jobs, reserved={naming.safe_name(f"{book} - {INDEX_SUFFIX}").lower()}, book_dir=book_dir)
     return jobs
 
@@ -441,8 +450,9 @@ def chapter_parts(s: Section, only_hand: bool | None = None, rescans: Collection
 
     Every bit of the chapter is in exactly one part: the stretch before the first
     sub-section (when the first does not begin where the chapter does) is a part
-    of its own. It takes the name of the sub-section at the chapter's very top
-    ("Theory"), a guess or not, as the parts editor shows it; with none there it
+    of its own. A sub-section at the chapter's very top ("Theory"; within a hair
+    of its start: models.top_line), a guess or not, cutting or not, IS that first
+    part, which begins exactly where the chapter does; with none there it
     has no sub-section (None) and so no name. A sub-section that begins at the
     very foot of a page begins at the top of the next. Parts with nothing in them
     are left out. Fewer than two parts = the chapter is one piece.
@@ -459,8 +469,11 @@ def chapter_parts(s: Section, only_hand: bool | None = None, rescans: Collection
     if only_hand is None:
         only_hand = bool(getattr(s, "hand_only", False))
     subs = sorted(s.subsections, key=lambda x: (x.start_page, x.start_y))
+    top = top_line(s)
     marks: list[tuple[tuple[int, float], SubSection | None]] = []
     for sub in subs:
+        if at_top(s, sub):
+            continue
         if not sub.by_hand and (only_hand or not getattr(sub, "cut", True)):
             continue
         a = at(sub.start_page, sub.start_y)
@@ -468,13 +481,11 @@ def chapter_parts(s: Section, only_hand: bool | None = None, rescans: Collection
             a = max(start, (a[0], 0.0))
             if any(m == a and x is not None and x.by_hand for m, x in marks):
                 continue
+        if a == start and top is not None and top.by_hand:
+            continue
         if start <= a < end:
             marks.append((a, sub))
     if not marks or marks[0][0] > start:
-        # the chapter's first part: named by the sub-section at its top (as the editor's
-        # _sub_at_top), even a finder's guess, which never cuts but names the part it opens
-        top = next((x for x in subs if x.start_page == s.start_page
-                    and abs(x.start_y - s.start_y) < TOP_SAME), None)
         marks.insert(0, (start, top))
     out: list[tuple[int, float, int, float, SubSection | None]] = []
     for k, (a, sub) in enumerate(marks):
@@ -525,6 +536,7 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
               rescans: Collection[int] = ()) -> list[_Job]:
     """One extra file per part of a chapter, in a folder named like the chapter
     (or in pfolder when given: a chapter file split later)."""
+    from ..subsections import partnames
     parts = chapter_parts(s, only_hand=only_hand, rescans=rescans if crop else ())
     if len(parts) < 2:
         return []
@@ -543,7 +555,8 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
             if sub is not None and sub.title else []
         seg = _Seg(s, p0, y0, p1, y1, shown, mark)
         out.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
-                        str(s.number or "").strip(), left_out=part_left_out(s, sub)))
+                        str(s.number or "").strip(), left_out=part_left_out(s, sub),
+                        part_kind=partnames.key_of(sub) if name else ""))
     return out
 
 
@@ -940,6 +953,9 @@ class _Run:
                 inserted_pages=[[it.page, it.source_name] for it in group if it.inserted],
                 straightened_pages=[[it.page, round(it.tilt, 2)] for it in group if it.tilt],
                 recipe=job.recipe,
+                part_kind=job.part_kind,
+                of_chapter=(job.chapter.folder / job.chapter.stem).relative_to(self.book_dir).as_posix()
+                if job.chapter is not None else "",
             )
             self.files.append(f)
             log.info("file written", extra={"file": f.name, "pages": f.page_count,

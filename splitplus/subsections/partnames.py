@@ -19,7 +19,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from typing import Iterable
 
-from ..models import Section, SectionKind, SubKind, SubSection
+from ..models import TOP_SAME, Section, SectionKind, SubKind, SubSection, at_top, top_line
 from .headings import HEADINGS, Heading, compact, match_heading
 
 # keys 1-9 first (his most used), then every other kind the finder knows
@@ -156,10 +156,6 @@ def chapters_of(sections: Iterable[Section]) -> list[Section]:
     return [s for s in sections if s.kind == SectionKind.CHAPTER]
 
 
-def at_top(s: Section, sub: SubSection) -> bool:
-    return sub.start_page == s.start_page and abs(sub.start_y - s.start_y) < 0.004
-
-
 def guesses(s: Section) -> list[SubSection]:
     return [x for x in s.subsections if not x.by_hand]
 
@@ -231,7 +227,7 @@ def settle_left_out(s: Section) -> None:
     """The parts he left out that had to be looked for again (Section.left_out_at): the guess found
     at that place is left out as before; the chapter's own start is its first part. A place where
     nothing is found yet waits. Never a line of his: those carry their own mark."""
-    top = next((x for x in s.subsections if at_top(s, x)), None)
+    top = top_line(s)
     waits = []
     for p, y in s.left_out_at or []:
         p, y = int(p), float(y)
@@ -383,7 +379,8 @@ def kind_word(kind: SubKind) -> str:
 
 
 __all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
-           "name_of", "key_of", "set_name", "chapters_of", "at_top", "guesses", "rules_of", "apply_rules",
+           "name_of", "key_of", "set_name", "chapters_of", "at_top", "top_line", "TOP_SAME", "guesses",
+           "rules_of", "apply_rules",
            "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "taken_by", "parts_stay", "settle_left_out",
            "left_out_places", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",
            "carry_over"]

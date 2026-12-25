@@ -7,6 +7,7 @@ RowLayout {
     id: root
     property string title: ""
     property string subtitle: ""
+    property int subtitleLines: 1        // 2: a line too long for the room left goes on below instead of being cut
     property string note: ""             // a small amber note beside the title (e.g. the stand-in finder)
     default property alias extra: right.data
 
@@ -35,7 +36,10 @@ RowLayout {
             }
         }
         Label {
+            objectName: "viewSubtitle"
             visible: root.subtitle !== ""
+            wrapMode: root.subtitleLines > 1 ? Text.WordWrap : Text.NoWrap
+            maximumLineCount: root.subtitleLines
             Layout.fillWidth: true
             text: root.subtitle
             elide: Text.ElideRight

@@ -203,7 +203,6 @@ def test_1_with_pages_not_cut_a_rescan_does_not_move_a_part(made):
     assert [(r["page"], r["toPage"]) for r in files(b, 0)] == [(j[0], j[2]) for j in want]
 
 
-@pytest.mark.xfail(strict=True, reason="chapter_parts (export) makes the sliver; older than the part rows, listed for his pick")
 def test_1_a_line_a_hair_below_the_chapters_start_is_its_first_part(made):
     """partnames.at_top and Review call this line the chapter's top; two rows with one key also
     stop step() for good."""

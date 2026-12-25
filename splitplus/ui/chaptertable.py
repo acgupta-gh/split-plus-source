@@ -221,7 +221,7 @@ class ChapterTable(QObject):
         self._start: list[Row] = []
         self._uid = -1
         self._n = 0
-        self._edits = -1
+        self._moves = -1
         self._cur = -1
         self._listed = False
 
@@ -270,7 +270,7 @@ class ChapterTable(QObject):
             return
         if self._b._chapter_file_refuses():
             return
-        self._uid, self._n, self._edits = e.uid, e.plan.page_count, e.edits
+        self._uid, self._n, self._moves = e.uid, e.plan.page_count, e.moves
         self._listed = len(e.plan.listed) >= 3
         self._rows = rows_of(e.plan, e.engine_plan[0] if e.engine_plan else None)
         self._start = copy.deepcopy(self._rows)
@@ -357,7 +357,7 @@ class ChapterTable(QObject):
             return False
         if e and e.uid == self._uid and self._b._exporting_now(e):
             return False                    # the table stays open: nothing he typed is lost
-        if not e or not e.has_plan or e.uid != self._uid or e.edits != self._edits:
+        if not e or not e.has_plan or e.uid != self._uid or e.moves != self._moves:
             self._b.message.emit("The plan changed while the table was open, so nothing was used. Open it again.")
             self.close()
             return False

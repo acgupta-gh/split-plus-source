@@ -35,7 +35,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -47,7 +47,7 @@ from ..export import naming, safewrite
 from ..export.exporter import MANIFEST_NAME
 from ..log import get_logger
 from ..pagecopy import copy_pages
-from . import held
+from . import gather, held
 from .coc import CocInfo, parse_coc_name
 from .coc import sort_key as coc_sort_key
 
@@ -78,6 +78,7 @@ class BookChapter:
     start_page: int | None = None   # first source page, to recognise it after a re-split
     book_part: str = ""
     number_text: str = ""        # as printed in the plan ("V"), "" when unnumbered
+    parts: tuple[gather.BookPart, ...] = ()   # its part files in the record, in page order
 
     @property
     def path(self) -> Path:
@@ -120,8 +121,8 @@ def read_split_book(folder: str | Path) -> SplitBook:
     """Read a split book's chapters from its split_manifest.json.
 
     Only real chapters are returned (no index, front matter, appendix, paper
-    or sub-section files). Manifests written before 2.1 carry no book name or
-    chapter number: the name then comes from the options or the source file,
+    or sub-section files); a chapter's part files are in its `parts`. Manifests
+    written before 2.1 carry no book name or chapter number: the name then comes from the options or the source file,
     the number from the file name ("Ch-05"). Raises BookReadError."""
     folder = Path(folder)
     mpath = folder / MANIFEST_NAME
@@ -147,6 +148,7 @@ def read_split_book(folder: str | Path) -> SplitBook:
     chapters: list[BookChapter] = []
     seen_keys: dict[str, int] = {}
     pending: dict[str, Any] | None = None   # parts of one size-capped chapter, being gathered
+    homes: list[gather.Home] = []           # the same chapters, as its part files are matched to them
 
     def flush() -> None:
         nonlocal pending
@@ -159,6 +161,7 @@ def read_split_book(folder: str | Path) -> SplitBook:
         chapters.append(BookChapter(name, fp, key, pending["number"], pending["title"],
                                     tuple(pending["paths"]), pending["start"], pending["book_part"],
                                     pending["number_text"]))
+        homes.append(pending["home"])
         pending = None
 
     for e in data["files"]:
@@ -181,11 +184,18 @@ def read_split_book(folder: str | Path) -> SplitBook:
         if (part is not None and part > 1 and pending is not None and pending["title"] == title
                 and pending["book_part"] == bpart):
             pending["paths"].append(path)
+            pending["home"].bands.update(gather.bands(e))
             continue
         flush()
         pending = {"title": title, "number": number, "paths": [path], "start": start,
-                   "book_part": bpart, "number_text": str(e.get("number_text") or "")}
+                   "book_part": bpart, "number_text": str(e.get("number_text") or ""),
+                   "home": gather.Home(gather.stem_of(e), title, e.get("number"), bpart, gather.bands(e))}
     flush()
+    try:
+        chapters = [replace(ch, parts=p) if p else ch
+                    for ch, p in zip(chapters, gather.file_parts(data["files"], homes, folder))]
+    except Exception:  # noqa: BLE001  an odd part entry must not cost him the book's chapters
+        log.exception("part files of a split book not read", extra={"path": str(mpath)})
     return SplitBook(folder, name, fp, source_name, chapters, str(data.get("status") or "done"))
 
 
@@ -785,7 +795,8 @@ class MadeFiles:
     Such a file may be replaced by a newer one of the same name (temp then rename), but
     only while its bytes are still exactly the ones Split+ wrote. A file it did not make,
     or one changed since, is never touched (the new one gets ' (2)'). `owners` says which
-    book's chapter a copy is (its fingerprint, chapter and piece): two books of one name have
+    book's chapter a copy is (its fingerprint, chapter and piece; for one kind of part also the kind
+    and which part, and for its joined PDF the kind): two books of one name have
     files of one name, and each replaces only its own (review of 2.14, point 18). A copy with
     no owner on record (made before 2.14.4) is not replaced. A damaged record is set aside and the record starts empty, which only means nothing is replaced."""
     path: Path
@@ -834,7 +845,7 @@ class MadeFiles:
 
     def may_replace(self, p: Path, owner: str = "") -> bool:
         """True when p is a file Split+ wrote in an EARLIER run, for this owner and no other
-        ("" = a joined PDF, which has none), and it still holds exactly those bytes. A file written in this run is never replaced (two chapters given one
+        ("" = a joined PDF of whole chapters, which has none), and it still holds exactly those bytes. A file written in this run is never replaced (two chapters given one
         name keep both, as ' (2)')."""
         key = self._key(p)
         rec = self.files.get(key)
@@ -1007,9 +1018,12 @@ def chapter_folder_name(cmap: ChapterMap, cid: str) -> str:
 def collect_chapter_folders(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Path,
                             progress: Progress | None = None,
                             cancel: Cancel | None = None,
-                            made: MadeFiles | None = None) -> CollectResult:
+                            made: MadeFiles | None = None, kind: str = "") -> CollectResult:
     """Copy every placed chapter of these books into
     <root>\\<Subject>\\<NN Chapter>\\<Book> - Ch N - Title.pdf.
+
+    kind ("MCQs"): only each chapter's part files of that kind, into a folder of that name in the
+    chapter's: ...\\<NN Chapter>\\MCQs\\<Book> - Ch N - Title - MCQs.pdf (several: "(part 1)").
 
     Only chapters he has placed (confirmed) are copied. His files are never
     deleted or replaced: an identical copy already there is skipped, a
@@ -1018,15 +1032,23 @@ def collect_chapter_folders(chapter_map: ChapterMap, books: Sequence[SplitBook],
     saved at the end). A missing source or a name too long for Windows is
     reported and the rest carry on."""
     try:
-        return _collect(chapter_map, books, root, progress, cancel, made)
+        return _collect(chapter_map, books, root, progress, cancel, made, kind)
     finally:
         if made is not None:
             made.save()
 
 
+def _whole(ch: BookChapter) -> list[gather.Copy]:
+    """The chapter's own file(s), as they are copied into its folder."""
+    pattern = "{book} - Ch {num} - {title}" if ch.number is not None else "{book} - {title}"
+    return [gather.Copy(src, pattern, ch.label, f"{ch.fingerprint}|{ch.key}|{k}",
+                        ch.title + (f" - Part {k}" if len(ch.paths) > 1 else ""))
+            for k, src in enumerate(ch.paths, start=1)]
+
+
 def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Path,
              progress: Progress | None, cancel: Cancel | None,
-             made: MadeFiles | None) -> CollectResult:
+             made: MadeFiles | None, kind: str = "") -> CollectResult:
     root = Path(root)
     res = CollectResult(root=root)
     subject_dir = root / naming.safe_name(chapter_map.subject, "Subject")
@@ -1037,39 +1059,39 @@ def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Pa
             if cid is not None:
                 jobs.append((ch, cid))
     jobs.sort(key=lambda j: chapter_map.position(j[1]))
-    total = max(1, sum(len(ch.paths) for ch, _ in jobs))
+    todo = [(_whole(ch) if not kind else gather.copies(ch, kind), ch, cid) for ch, cid in jobs]
+    total = max(1, sum(len(files) for files, _, _ in todo))
     done = 0
     log.info("chapter folders started", extra={"subject": chapter_map.subject, "chapters": len(jobs),
-                                                "root": str(root)})
+                                                "kind": kind, "root": str(root)})
     try:
-        for ch, cid in jobs:
+        for files, ch, cid in todo:
             folder = subject_dir / chapter_folder_name(chapter_map, cid)
-            for k, src in enumerate(ch.paths, start=1):
+            if kind:
+                folder = folder / gather.file_word(kind)
+            for c in files:
+                src = c.src
                 if cancel and cancel():
                     raise _Cancelled()
                 if progress:
-                    progress(min(0.99, done / total), f"{ch.label}")
+                    progress(min(0.99, done / total), c.label)
                 done += 1
-                title = ch.title + (f" - Part {k}" if len(ch.paths) > 1 else "")
                 try:
-                    if ch.number is not None:
-                        stem = naming.fit_stem(folder, "{book} - Ch {num} - {title}", ch.book, ch.number, title)
-                    else:
-                        stem = naming.fit_stem(folder, "{book} - {title}", ch.book, 0, title)
+                    stem = naming.fit_stem(folder, c.pattern, ch.book, ch.number or 0, c.title or ch.title)
                 except naming.PathTooLong as e:
-                    res.problems.append(f"'{ch.label}' was not copied: {e}.")
+                    res.problems.append(f"'{c.label}' was not copied: {e}.")
                     continue
                 if not src.is_file():
-                    res.problems.append(f"'{ch.label}' was not copied: its file '{src.name}' is no longer in "
+                    res.problems.append(f"'{c.label}' was not copied: its file '{src.name}' is no longer in "
                                         f"'{src.parent}'. Split the book again or put the file back.")
                     continue
                 final = folder / (stem + ".pdf")
                 try:
-                    written, _, _ = _copy(src, final, cancel, made, f"{ch.fingerprint}|{ch.key}|{k}")
+                    written, _, _ = _copy(src, final, cancel, made, c.owner)
                 except OSError as e:
                     log.warning("chapter copy failed", exc_info=True,
                                 extra={"source": str(src), "target": str(final)})
-                    res.problems.append(f"'{ch.label}' was not copied: {_why(e)}. Nothing half-written "
+                    res.problems.append(f"'{c.label}' was not copied: {_why(e)}. Nothing half-written "
                                         "was left behind.")
                     if e.errno == errno.ENOSPC:
                         break
@@ -1120,7 +1142,8 @@ def _level_safe(toc: list[list], offset: int, first_page: int, last_page: int) -
 
 def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: str = "",
                   overwrite: bool = False, progress: Progress | None = None,
-                  cancel: Cancel | None = None, made: MadeFiles | None = None) -> MergeResult:
+                  cancel: Cancel | None = None, made: MadeFiles | None = None,
+                  owner: str = "") -> MergeResult:
     """Join one chapter from several books into one PDF.
 
     Books go in the order given (chapters_in() gives book order). Each book
@@ -1129,7 +1152,7 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
     nothing is written. The file is written to a temp name and then renamed;
     an existing file is kept and this one gets ' (2)' unless overwrite, or unless
     `made` says Split+ wrote it in an earlier run and it is unchanged since (audit F6).
-    The caller saves `made`."""
+    owner: what `made` records it as, for a PDF of one kind of part. The caller saves `made`."""
     out_path = Path(out_path)
     if not chapters:
         return MergeResult(False, "No chapters to join.")
@@ -1187,7 +1210,7 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
         pages = merged.page_count
         merged.close()
         merged = None
-        old = None if overwrite else _replaceable(out_path, made)
+        old = None if overwrite else _replaceable(out_path, made, owner)
         if made is not None:
             size, sha = _hash(tmp)
         if old is not None:      # the file Split+ made here before, unchanged: replaced
@@ -1196,7 +1219,7 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
             final = safewrite.finalize(tmp, out_path, overwrite, protect=tuple(sources))
         tmp = None
         if made is not None:
-            made.add(final, size, sha)
+            made.add(final, size, sha, owner)
     except OSError as e:
         log.warning("chapter join failed", exc_info=True, extra={"target": str(out_path)})
         return MergeResult(False, f"Could not write '{out_path.name}': {_why(e)}. Nothing half-written was "

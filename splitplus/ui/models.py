@@ -43,6 +43,7 @@ from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.chaptersvm import ChapterFolders
 from splitplus.ui.chaptertable import ChapterTable
 from splitplus.ui.partrows import SUB_KIND_LABEL, PartRows, rows_of
+from splitplus.ui.chapterstart import ChapterStart
 from splitplus.ui.partsplanvm import PartsPlan
 from splitplus.ui.joinsetsvm import JoinSets
 from splitplus.ui.joinvm import JoinParts, pages_continue, suggestion_text
@@ -56,7 +57,7 @@ from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CH
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane, Latest
 from splitplus.ui import needs as needwords
-from splitplus.ui import partanswer, partsout, turnedparts
+from splitplus.ui import batchwords, bookstate, chapterticks, partanswer, partsout, turnedparts
 from splitplus.ui.partanswer import keep_hand_parts as _keep_hand_parts, plan_shape as _plan_shape  # noqa: F401
 from splitplus.ui import pagefix, pagesteps
 from splitplus.ui.pagesteps import LEFT_OUT_BY_YOU, TURNED_BY_YOU, UNLEARN_STEP, is_tilt_doubt as _is_tilt_doubt
@@ -187,6 +188,7 @@ class Backend(QObject):
     """Everything the main window needs; one object, exposed to QML as `app`."""
 
     stateChanged = Signal()
+    ticksChanged = Signal()              # a "looked at" tick only: the plan is as it was
     # how far along the book in front is, and nothing else: stateChanged makes the window read
     # some 60 values again, far too much several times a second (19 Dec 2026: it froze)
     progressChanged = Signal()
@@ -245,6 +247,7 @@ class Backend(QObject):
         self._batch_done: list[str] = []
         self._batch_failed: list[str] = []
         self._batch_skipped: list[str] = []
+        self._batch_notes: list[tuple[str, str]] = []     # (book, what its export had to say)
         self._batch_running = False      # "Export all ready books" is under way (its summary is due)
         self._undo: dict[int, list[tuple]] = {}    # per book uid: (sections, suggestions, sel, what) before each edit
         self._redo: dict[int, list[tuple]] = {}    # per book uid: (step, taken, dismissed) of each edit undone
@@ -261,7 +264,7 @@ class Backend(QObject):
         self.message.connect(self._heard)
         self._chapters_only = False      # "Export chapters" was pressed: no part files, not even of lines he drew
         self._export_note = ""            # said after the export (it went to a new folder, and why)
-        self._export_edits = 0           # the book's edit count when the running export took its copy
+        self._export_edits = 0           # the book's state (bookstate) when the running export took its copy
         self._add_batches = 0            # books added together share a number (BookEntry.batch)
         self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
         self._entries: list[BookEntry] = list(entries or [])
@@ -292,6 +295,7 @@ class Backend(QObject):
         self._need = -1                  # selected row of Needs you
         self._page = 0                   # the page the Pages tab acts on (0 = none)
         self._bridge = Bridge(self)
+        self.stateChanged.connect(self.ticksChanged)
         self.stateChanged.connect(self.progressChanged)     # another book, another state: its progress too
         self.exportChanged.connect(self.exportProgressed)
         self._intake = Lane("intake")
@@ -308,6 +312,7 @@ class Backend(QObject):
         self._keep = KeepOpen(self, open_books_dir) if open_books_dir else None
         if self._keep:
             self.stateChanged.connect(self._keep.soon)
+            self.ticksChanged.connect(self._keep.soon)
         # export state (one export at a time, any book)
         self._export_uid = 0
         self._export_progress = 0.0
@@ -326,7 +331,7 @@ class Backend(QObject):
                                      "stateText", "progress", "badge"], self)
         self._sections = DictListModel(
             ["index", "title", "subtitle", "rangeText", "countText", "certainty", "thumb", "included",
-             "subCount", "subsections", "partHeader"], self)
+             "subCount", "subsections", "partHeader", "looked"], self)
         self._needs = DictListModel(["needIndex", "kind", "itemIndex", "sectionIndex", "page", "title", "why",
                                      "rangeText", "actionText", "turn"], self)
         # the same questions as cards, look-alikes together (splitplus/ui/needs.py)
@@ -336,7 +341,7 @@ class Backend(QObject):
         self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
         self._rescan = DictListModel(["row", "page", "printed", "why", "where", "kind", "fixText", "done"], self)
         # "All pages" (2.4): one row per page of the book, for the grid where he turns pages
-        self._grid = DictListModel(["page", "turn", "leftOut", "mark", "markText", "picked", "start"], self)
+        self._grid = DictListModel(["page", "turn", "leftOut", "mark", "markText", "picked", "start", "startMid"], self)
         self._picked: set[int] = set()   # pages picked in the grid (click / Shift / Ctrl)
         self._anchor = 0                 # the page a Shift+click range runs from
         self.folderScanVm = FolderScan(self)
@@ -348,6 +353,7 @@ class Backend(QObject):
         self.partsVm = Review(self)           # Review: every chapter, its questions and its parts (2.4, 2.9)
         self.partRowsVm = PartRows(self)      # a part picked in the chapter list (24 Dec 2026)
         self.chapterTableVm = ChapterTable(self)   # every chapter's first page, typed in one table
+        self.chapterStartVm = ChapterStart(self)   # All pages: "A chapter starts here" (25 Dec 2026)
         self.partsPlanVm = PartsPlan(self)         # each kind of part named once for the whole book (18 Dec 2026)
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
@@ -382,6 +388,7 @@ class Backend(QObject):
     partView = Property(QObject, lambda s: s.partRowsVm, constant=True)
     chapterTable = Property(QObject, lambda s: s.chapterTableVm, constant=True)
     partsPlan = Property(QObject, lambda s: s.partsPlanVm, constant=True)
+    chapterStart = Property(QObject, lambda s: s.chapterStartVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -564,6 +571,7 @@ class Backend(QObject):
         for x in self._entries:           # (the book in front: below, once his lines have taken over)
             if x is not e:
                 self._keep_left_out(x)
+                bookstate.check(x)
         sections, needs, fixes, rescan = [], [], [], []
         if e and e.has_plan:
             self._check_turned_parts(e)    # a page turned since its parts were looked for
@@ -572,6 +580,7 @@ class Backend(QObject):
                 partnames.give_way(s)      # a guess beside a line he just placed, or in a book kept open by 2.14 or before
             self._keep_left_out(e, self._line_moved)
             self._line_moved = None
+            bookstate.check(e)
             has_parts = any(getattr(x, "part", "") for x in plan.sections)
             last_part = ""
             for i, s in enumerate(plan.sections):
@@ -608,7 +617,7 @@ class Backend(QObject):
                                  "countText": _plural(s.page_count, "page"),
                                  "certainty": s.certainty.value, "thumb": s.start_page,
                                  "included": s.included, "subCount": len(subs), "subsections": subs,
-                                 "partHeader": head})
+                                 "partHeader": head, "looked": chapterticks.looked(e, s)})
             for problem in e.plan_problems():     # blocks export: first in the list
                 needs.append(self._problem_row(plan, problem, len(needs)))
             for i, s in enumerate(plan.sections):
@@ -716,11 +725,14 @@ class Backend(QObject):
         starts: dict[int, str] = {}
         for s in plan.sections:
             starts.setdefault(s.start_page, s.title or (f"Chapter {s.number}" if s.number else s.kind.value.replace("_", " ").capitalize()))
+        mid = {s.start_page for s in plan.sections if s.start_y > 0} - {
+            s.start_page for s in plan.sections if s.start_y <= 0}       # begins part-way down
         rows = []
         for p in range(1, plan.page_count + 1):
             mark, text = marks.get(p, ("", ""))
             rows.append({"page": p, "turn": turns.get(str(p), 0), "leftOut": p in left, "mark": mark,
-                         "markText": text, "picked": p in self._picked, "start": starts.get(p, "")})
+                         "markText": text, "picked": p in self._picked, "start": starts.get(p, ""),
+                         "startMid": p in mid})
         return rows
 
     def _refresh_grid(self) -> None:
@@ -1739,7 +1751,7 @@ class Backend(QObject):
                                          "time are not exported and will be lost. The PDF is not touched.")
             return
         if e.has_plan and e.unexported and e.uid != self._export_uid:
-            n = max(1, e.edits - e.exported_edits)
+            n = bookstate.count(e, self._undo.get(e.uid, []), self._redo.get(e.uid, []))
             self.removeAsked.emit(e.uid, f"Remove “{book_short(e.name)}” from the list? Your {_plural(n, 'change')} "
                                          "to it are not exported and will be lost. The PDF is not touched.")
             return
@@ -1849,7 +1861,7 @@ class Backend(QObject):
             self.message.emit(f"'{e.name}' is still being opened where you left off. Try again in a moment.")
             return
         if e.has_plan and e.unexported:
-            n = max(1, e.edits - e.exported_edits)
+            n = bookstate.count(e, self._undo.get(e.uid, []), self._redo.get(e.uid, []))
             self.reanalyseAsked.emit(e.uid, f"Find the chapters of “{book_short(e.name)}” again? Your "
                                             f"{_plural(n, 'change')} to it are not exported and will be lost. "
                                             "The PDF is not touched.")
@@ -1888,6 +1900,7 @@ class Backend(QObject):
         e.report, e.parts_running, e.parts_done = None, False, False
         e.guess_turns, e.turns_checking = {}, False
         e.parts_seen = []
+        e.chapters_seen = []
         e.page_asked, e.suggestions_said = [], []
         e.recalled = e.recalled_aside = None
         e.part_pages, e.answered, e.unanswered = {}, [], []
@@ -2065,6 +2078,7 @@ class Backend(QObject):
         self._undo.pop(e.uid, None)       # edits to the plan this one replaces cannot be undone into it
         self._redo.pop(e.uid, None)
         e.exported_edits = e.edits        # ... and are gone: nothing of his is left unexported
+        e.exported_key, e.went_back = "", False
         if extra is None:
             extra = (corrections.starts_of(plan.sections), (copy.deepcopy(plan.sections), list(plan.suggestions)),
                      None)
@@ -2418,7 +2432,8 @@ class Backend(QObject):
         e = self._entry()
         if not e or not e.has_plan:
             return
-        e.edits += 1
+        what = bookstate.words(what, e)
+        e.changed()
         self._join_note = ""
         self._clear_redo(e)
         stack = self._undo.setdefault(e.uid, [])
@@ -2434,7 +2449,8 @@ class Backend(QObject):
         e = self._entry()
         if not e or not e.has_plan:
             return
-        e.edits += 1
+        what = bookstate.words(what, e)
+        e.changed()
         self._clear_redo(e)
         stack = self._undo.setdefault(e.uid, [])
         stack.append((sections, None, self._sel, what, (turns, doubts)))
@@ -2477,7 +2493,10 @@ class Backend(QObject):
         """The edit was refused: drop the copy taken for it."""
         e = self._entry()
         if e and self._undo.get(e.uid):
-            self._undo[e.uid].pop()
+            was = bookstate.state_of(self._undo[e.uid].pop())
+            if was is not None:
+                e.edits = was
+                e.moves -= 1
             if self._redo_aside and self._redo_aside[0] == e.uid:      # nothing was changed: Redo stays
                 self._redo[e.uid] = self._redo_aside[1]
             self._redo_aside = None
@@ -2541,9 +2560,9 @@ class Backend(QObject):
         self._step_done(e, step[3], "Redone")
 
     def _step_done(self, e: BookEntry, what: str, word: str) -> None:
-        e.edits += 1
         if what == TABLE_STEP:             # his table's word stands only while a table step does (B8)
             e.table_used = e.table_kept or any(st[3] == TABLE_STEP for st in self._undo.get(e.uid, []))
+        bookstate.go_back(e, getattr(what, "back_to", None))
         self._look_if_unanswered(e)
         self.left_out_as_is(e)
         self._refresh_plan()
@@ -2555,6 +2574,7 @@ class Backend(QObject):
         for Redo, Redo's for Undo). Only what the step holds is touched: turns and questions the
         page checks added meanwhile on other pages stay."""
         secs, sugg, sel, what, pages = step
+        what = bookstate.words(what, e)       # the opposite step comes back to the book as it is now
         back_pages = None
         if what == UNLEARN_STEP and e.recalled_aside is not None:     # what his last export says counts again, or no more
             now = (e.recalled, e.learned_turns, e.page_asked)
@@ -2762,6 +2782,7 @@ class Backend(QObject):
         j = self._sel + (-1 if start else 1)
         if 0 <= j < len(secs):
             neighbour = secs[j]
+        was = [(x, chapterticks.place(x)) for x in (s, neighbour) if x is not None]
         if start:
             new = s.start_page + delta
             if not 1 <= new <= s.end_page:
@@ -2795,6 +2816,8 @@ class Backend(QObject):
             if neighbour is not None:
                 _rehome_parts(s, neighbour)
         s.source = "manual"
+        for x, at in was:
+            chapterticks.moved(e, x, at)
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         return True
@@ -2886,7 +2909,7 @@ class Backend(QObject):
         e.recalled, e.learned_turns = None, {}
         e.page_asked = e.page_asked + [d for d in again if (d.page, d.why) not in asked]
         self._fix = -1
-        e.edits += 1
+        e.changed()
         e.learned = None
         self._sel = -1
         if not e.parts_running:
@@ -2900,15 +2923,44 @@ class Backend(QObject):
 
     @Slot()
     def markLooksRight(self) -> None:
-        s = self._section()
+        e, s = self._entry(), self._section()
         if s and s.certainty == Certainty.SURE:
-            return                         # nothing to change: no empty Undo step (audit 2.9 B11)
+            if chapterticks.tick(e, s):    # no edit: no empty Undo step (audit 2.9 B11)
+                self.show_ticks()
+            return
         if s:
             self._remember(f"“looks right” on “{self._name_of(s)}”")
             learned.answer(s)
             s.why = ""
+            chapterticks.tick(e, s)
             self._refresh_plan()
             self.selectedSectionChanged.emit()
+
+    @Slot(result=bool)
+    def sectionLooked(self) -> bool:
+        """For the chapter's menu, asked as it opens."""
+        e, s = self._entry(), self._section()
+        return bool(e and e.has_plan and s and chapterticks.looked(e, s))
+
+    @Slot()
+    def markNotLooked(self) -> None:
+        e, s = self._entry(), self._section()
+        if s and chapterticks.untick(e, s):
+            self.show_ticks()
+
+    def show_ticks(self) -> None:
+        """A tick changed and nothing else: the rows and the count, not the whole plan."""
+        e = self._entry()
+        if e and e.has_plan:
+            self._sections.set_rows([{**r, "looked": chapterticks.looked(e, e.plan.sections[r["index"]])}
+                                     for r in self._sections.rows])
+        self.ticksChanged.emit()
+
+    def _chapters_seen_text(self) -> str:
+        e = self._entry()
+        return chapterticks.count_text(e) if e and e.has_plan else ""
+
+    chaptersSeenText = Property(str, _chapters_seen_text, notify=ticksChanged)
 
     @Slot()
     def toggleIncluded(self) -> None:
@@ -3241,7 +3293,8 @@ class Backend(QObject):
         e.page_doubts = sorted(e.page_doubts + back_doubts, key=lambda d: d.page)
         self._fix = -1 if changes or back_fixes else self._fix
         e.plan.page_edits = new
-        e.edits += 1
+        what = bookstate.words(what, e)
+        e.changed()
         self._clear_redo(e)
         stack = self._undo.setdefault(e.uid, [])
         stack.append((None, None, self._sel, what, EditsStep(changes, doubts, old, (back_fixes, back_doubts))))
@@ -3633,15 +3686,17 @@ class Backend(QObject):
             except ValueError:
                 pass
             new.certainty, new.why = Certainty.SURE, ""
+            chapterticks.tick(e, new)                # "yes" confirms the new one
         else:                                        # a section starts there already: it is right
             self._remember(f"“yes” to “{g.title or 'a possible start'}”")
             s.title = s.title or g.title
             learned.answer(s)
             s.why = ""
+            chapterticks.tick(e, s)
         if g.page:
             e.suggestions_taken.append(g.page)       # only now: a refused one was not taken
         e.suggestions_said.append(g)
-        e.edits += 1
+        e.changed()
         e.plan.suggestions.pop(i)
         self._refresh_plan()
 
@@ -3696,6 +3751,7 @@ class Backend(QObject):
             self.moveStartTo(page)
             if s.start_page == page:
                 s.certainty, s.why = Certainty.SURE, ""
+                chapterticks.tick(e, s)
                 self._refresh_plan()
                 self.selectedSectionChanged.emit()
 
@@ -3718,6 +3774,8 @@ class Backend(QObject):
                 x = x if group == "start" else x.subsections[r["itemIndex"]]
                 learned.answer(x)
                 x.why = "" if group == "start" else x.why
+                if group == "start":
+                    chapterticks.tick(e, x)
         elif group in ("missing", "nopage"):
             self._remember(f"“no” to {_plural(n, 'possible start')}" if group == "missing"
                            else f"“OK” to {_plural(n, 'title')} not found")
@@ -4127,6 +4185,11 @@ class Backend(QObject):
         lib = None if e.whole_file else self.library()    # a chapter file is not a book of the history
         self._export_uid = e.uid
         self._export_edits = e.edits     # what this export covers (later edits stay unexported)
+        try:
+            self._export_key = bookstate.files_key(plan)
+        except Exception:  # noqa: BLE001  the files come first
+            log.exception("the exported plan could not be noted", extra={"book": e.name})
+            self._export_key = bookstate.UNKNOWN
         self._export_parts = not self._chapters_only and self._part_files_to_write(e) > 0
         self._export_progress, self._export_stage = 0.0, "Starting"
         self._export_cancel = threading.Event()
@@ -4209,25 +4272,39 @@ class Backend(QObject):
             return
         todo, skipped = [], []
         for e in self._entries:
-            name = book_short(e.name)
-            if self._learned_unseen(e) and e.has_plan and not e.running:
-                skipped.append(f"{name} (starts learned from other books: open it once to check)")
-            elif not self._is_ready(e):
-                skipped.append(f"{name} (still has questions)" if e.has_plan and not e.running
-                               else f"{name} (not ready yet)")
-            elif self.settings.if_split == "ask" and _has_files(
-                    self._book_dir_for(e.plan.pdf_path, self.settings.export_options())):
-                skipped.append(f"{name} (already split here)")
-            elif self.settings.if_split == "replace" and self._changed_by_him(e):
-                skipped.append(f"{name} (you changed files there: export it by itself)")
+            why, detail = self._left_out_of_run(e)
+            if why:
+                skipped.append((book_short(e.name), why, detail))
             else:
                 todo.append(e.uid)
         if not todo:
-            self.message.emit("No book is ready to export: each one still has questions or is being read.")
+            self.message.emit(batchwords.nothing_to_do(skipped))
             return
-        self._batch, self._batch_done, self._batch_failed, self._batch_skipped = todo, [], [], skipped
+        self._batch, self._batch_done, self._batch_failed, self._batch_notes = todo, [], [], []
+        self._batch_skipped = [batchwords.skipped_text(*x) for x in skipped]
         self._batch_running = True
         self._next_in_batch()
+
+    def _left_out_of_run(self, e: BookEntry) -> tuple[str, str]:
+        """(why this book is not in the run (batchwords), its own words), ("", "") when it is."""
+        if not e.has_plan:
+            return (batchwords.HELD if e.state == BookState.HELD else batchwords.STOPPED
+                    if e.state in (BookState.FAILED, BookState.CANCELLED) else batchwords.READING), ""
+        if e.running:
+            return batchwords.READING, ""
+        if self._learned_unseen(e):
+            return batchwords.LEARNED, ""
+        if not self._is_ready(e):
+            if e.needs_count():
+                return batchwords.QUESTIONS, ""
+            why = self._export_blocker(e)
+            return (batchwords.BLOCKED, why) if why else (batchwords.READING, "")     # its parts are being looked for
+        if self.settings.if_split == "ask" and _has_files(
+                self._book_dir_for(e.plan.pdf_path, self.settings.export_options())):
+            return batchwords.SPLIT, ""
+        if self.settings.if_split == "replace" and self._changed_by_him(e):
+            return batchwords.CHANGED, ""
+        return "", ""
 
     def _next_in_batch(self) -> None:
         while self._batch:
@@ -4241,14 +4318,10 @@ class Backend(QObject):
             self._start_export(e, self.settings.if_split)
             return
         done, failed, skipped = self._batch_done, self._batch_failed, self._batch_skipped
+        notes, self._batch_notes = self._batch_notes, []
         self._batch_done, self._batch_failed, self._batch_skipped = [], [], []
         self._batch_running = False
-        lines = [f"{_plural(len(done), 'book')} exported" + (": " + ", ".join(done) if done else "") + "."]
-        if failed:
-            lines.append("Did not finish: " + "; ".join(failed) + ".")
-        if skipped:
-            lines.append("Skipped: " + ", ".join(skipped) + ".")
-        self.batchFinished.emit(" ".join(lines))
+        self.batchFinished.emit(batchwords.summary(done, failed, skipped, notes))
 
     @Slot()
     def exportKeepBoth(self) -> None:
@@ -4370,12 +4443,11 @@ class Backend(QObject):
                 text += f" {_plural(result.left_out, 'part')} left out."
             if self._export_note:
                 text += " " + self._export_note
-            if result.warnings:
-                text += " Note: " + result.warnings[0]
+            text = batchwords.with_warnings(text, result.warnings)
             e = self.entry_by_uid(uid)
             if e:
                 e.exported_to = folder
-                e.exported_edits = self._export_edits
+                e.exported_edits, e.exported_key, e.went_back = self._export_edits, self._export_key, False
                 e.exported_parts = self._export_parts
             self.historyVm.refresh()
             if self.settings.open_after_export and folder and os.path.isdir(folder) and not self._batch_running:
@@ -4393,6 +4465,7 @@ class Backend(QObject):
             name = book_short(e.name) if e else "a book"
             if result.status == ExportStatus.DONE:
                 self._batch_done.append(name)
+                self._batch_notes += [(name, x) for x in batchwords.notes_of(result, self._export_note)]
             else:
                 self._batch_failed.append(f"{name} ({text})")
             self._next_in_batch()

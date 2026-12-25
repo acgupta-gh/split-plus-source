@@ -102,6 +102,8 @@ Item {
         objectName: "chapterMenu"
         readonly property bool rowOpen: !!app.partView.openChapters[String(app.selectedSection)]
         property int rowParts: 0       // set as the menu is opened
+        property bool rowLooked: false
+        onAboutToShow: rowLooked = app.sectionLooked()
         // in working order (his pick, 19 Dec 2026): look and name, its pages, cut and join, parts and export
         MenuEntry {
             objectName: "chapterMenuPartsEditor"
@@ -119,9 +121,11 @@ Item {
         }
         MenuEntry {
             objectName: "chapterMenuLooksRight"
-            text: "Looks right"; keys: "Ctrl+Enter"
-            enabled: app.sectionWhy !== ""
-            onTriggered: app.markLooksRight()
+            // one line for both: a chapter already ticked can be un-ticked here
+            text: chapterMenu.rowLooked ? "Not looked at yet" : "Looks right"
+            keys: chapterMenu.rowLooked ? "" : "Ctrl+Enter"
+            enabled: app.selectedSection >= 0
+            onTriggered: chapterMenu.rowLooked ? app.markNotLooked() : app.markLooksRight()
         }
         MenuLine {}
         // a chapter file stays one chapter: its start, end, cut, join and leave-out are greyed
@@ -414,24 +418,40 @@ Item {
                 RowLayout {
                     id: partsBar
                     objectName: "partsBar"
-                    visible: app.partView.anyParts
+                    visible: app.partView.anyParts || app.chaptersSeenText !== ""
                     anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 4; leftMargin: 14; rightMargin: 8 }
-                    height: 28
+                    height: Math.max(28, seenLines.implicitHeight + 4)
                     spacing: 8
-                    Label {
-                        objectName: "partsSeen"
+                    ColumnLayout {      // two short lines: side by side they were cut at 1100 wide
+                        id: seenLines
                         Layout.fillWidth: true
-                        readonly property int out: app.partView.leftOutCount
-                        text: app.partView.partCount
-                              ? app.partView.seenCount + " of " + app.partView.partCount + " parts looked at"
-                                + (out ? "  ·  " + out + " left out" : "")
-                              : out ? "Every part is left out" : "The parts here are bookmarks only"
-                        elide: Text.ElideRight
-                        font.pixelSize: 12
-                        color: Theme.subtext
+                        spacing: 0
+                        Label {
+                            objectName: "chaptersSeen"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: app.chaptersSeenText
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            color: Theme.subtext
+                        }
+                        Label {
+                            objectName: "partsSeen"
+                            visible: app.partView.anyParts
+                            Layout.fillWidth: true
+                            readonly property int out: app.partView.leftOutCount
+                            text: app.partView.partCount
+                                  ? app.partView.seenCount + " of " + app.partView.partCount + " parts looked at"
+                                    + (out ? "  ·  " + out + " left out" : "")
+                                  : out ? "Every part is left out" : "The parts here are bookmarks only"
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            color: Theme.subtext
+                        }
                     }
                     ActionButton {
                         objectName: "showAllParts"
+                        visible: app.partView.anyParts
                         flat: true
                         implicitHeight: 28
                         font.pixelSize: 12

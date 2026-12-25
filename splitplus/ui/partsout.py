@@ -26,7 +26,7 @@ from splitplus.export.exporter import chapter_parts, part_left_out, part_rows
 from splitplus.models import PageEdits, Section, SectionKind, SubSection
 from splitplus.subsections import partnames
 
-HAIR = 0.004             # of a page: the same place
+HAIR = partnames.TOP_SAME             # of a page: the same place
 Rows = list[tuple[int, float, float]]
 
 
@@ -337,7 +337,7 @@ def rehome(sections: list[Section]) -> None:
     chapters = partnames.chapters_of(sections)
 
     def holds(s: Section, at: tuple[int, float]) -> bool:
-        return (s.start_page, s.start_y - 0.004) <= at < (s.end_page, s.end_y - 0.004)
+        return (s.start_page, s.start_y - HAIR) <= at < (s.end_page, s.end_y - HAIR)
     for s in chapters:
         stay, go = [], []
         for p, y in s.left_out_at or []:

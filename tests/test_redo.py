@@ -93,6 +93,8 @@ def _edits(b, e, tmp_path):
         ("split", lambda: (b.selectSection(len(e.plan.sections) - 1),
                            b.splitSectionAt(e.plan.sections[-1].start_page + 2))),
         ("join", lambda: (b.selectSection(1), b.mergeWithNext())),
+        ("a chapter starts here", lambda: (b.pickPage(3, False, False), b.chapterStart.toggle())),
+        ("not a chapter start", lambda: b.chapterStart.toggle()),
     ]
 
 
