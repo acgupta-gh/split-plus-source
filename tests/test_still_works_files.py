@@ -249,7 +249,7 @@ def test_other_name_patterns_and_shared_pages_whole(tmp_path):
            include_front_matter=True, index_file=False, bookmarks=False)
     got = pdfs(r.out_dir)
     assert {n: [pg[0].split("-")[1] for pg in pp] for n, pp in got.items() if "/" in n} == {
-        "04 Ledger - Part A/Untitled.pdf": ["2"], "04 Ledger - Part A/MCQs.pdf": ["3", "4"],
+        "04 Ledger - Part A/Part 1.pdf": ["2"], "04 Ledger - Part A/MCQs.pdf": ["3", "4"],
         "04 Ledger - Part A/Case - Source.pdf": ["4", "5"], "04 Ledger - Part A/MCQs (2).pdf": ["6"],
         "02 Journal/Theory.pdf": ["6", "7"], "02 Journal/Answers.pdf": ["8", "9"]}
     assert all(len(pg) == LINES for pp in got.values() for pg in pp)              # nothing is cut

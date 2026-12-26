@@ -60,6 +60,10 @@ class BookEntry:
     left_was: object = None
     left_told: dict | None = None
     left_given: list = field(default_factory=list)
+    # his moved / replaced pages do not fit the chapters and parts as they are now: why, as the export
+    # would say it (with parts, chapters alone); whether he has still to be told (Backend._look_at_moves)
+    moves_off: tuple = ("", "")
+    moves_say: bool = False
     uid: int = field(default_factory=lambda: next(_ids))
     analyse_cancel: threading.Event = field(default_factory=threading.Event)
     quality_cancel: threading.Event = field(default_factory=threading.Event)

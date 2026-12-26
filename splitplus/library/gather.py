@@ -178,6 +178,7 @@ class Copy:
     label: str
     owner: str
     title: str = ""              # "" = the chapter's own
+    family: str = ""             # what the owners of all this chapter's copies (of this kind) begin with
 
 
 def copies(ch: "BookChapter", kind: str) -> list[Copy]:
@@ -187,12 +188,13 @@ def copies(ch: "BookChapter", kind: str) -> list[Copy]:
     word = file_word(kind).replace("{", "(").replace("}", ")")
     head = "{book} - Ch {num} - {title} - " if ch.number is not None else "{book} - {title} - "
     out = []
+    family = f"{ch.fingerprint}|{ch.key}|part:{kind.casefold()}|"
     for n, part in enumerate(parts, start=1):
         which = f" (part {n})" if len(parts) > 1 else ""
         for k, src in enumerate(part.paths, start=1):
             piece = f" - Part {k}" if len(part.paths) > 1 else ""
             out.append(Copy(src, head + word + which + piece, f"{ch.label} - {kind}{which}",
-                            f"{ch.fingerprint}|{ch.key}|part:{kind.casefold()}|{n}|{k}"))
+                            f"{family}{n}|{k}", family=family))
     return out
 
 

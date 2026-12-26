@@ -527,7 +527,7 @@ def part_folder_pattern(chapter_pattern: str) -> str:
 
 
 def _part_folder(folder: Path, pattern: str, book: str, num: int, title: str) -> Path:
-    return folder / naming.fit_stem(folder, part_folder_pattern(pattern), book, num, title)
+    return folder / naming.fit_folder(folder, part_folder_pattern(pattern), book, num, title)
 
 
 def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_pattern: str,
@@ -547,6 +547,8 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
         name = naming.clean(sub.label) if sub is not None and (sub.short or sub.title) else ""
         lit = name.replace("{", "(").replace("}", ")")
         pat = part_pattern.replace("{pnum}", str(n)).replace("{part}", lit)
+        if not name and not naming.clean(pat.replace("{title}", title)):
+            pat = f"Part {n}"            # names made of the part's name alone, and it has none
         stem = naming.fit_stem(pfolder, pat, book, num, title)
         if not crop:
             y0, y1 = 0.0, 1.0
@@ -618,6 +620,14 @@ def _save_pdf(doc: pymupdf.Document, f) -> None:
     doc.save(f, garbage=3, deflate=True)
 
 
+def _mark_name(s: Section, sub: SubSection) -> str:
+    """A part's bookmark; a line with no name is called as its file is ("Part 2")."""
+    if (sub.title or sub.short).strip():
+        return sub.title if sub.title.strip() else sub.short
+    n = next((k for k, x in enumerate(chapter_parts(s), start=1) if x[4] is sub), 0)
+    return f"Part {n}" if n else "Part"
+
+
 def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> list[list]:
     """Bookmarks for one saved file: its sub-sections; a combined paper +
     marking scheme file gets one entry per part (sub-sections below them)."""
@@ -641,7 +651,7 @@ def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> l
             at = (sub.start_page, sub.start_y)
             if at < first:   # began in an earlier part of a size-capped file
                 if nxt is None or (nxt.start_page, nxt.start_y) > first:
-                    toc.append([level, sub.title, idx[0] + 1])
+                    toc.append([level, _mark_name(seg.section, sub), idx[0] + 1])
                 continue
             # where its own first page is in the file (his moves may put a later page before
             # it: 2.10 review #9); else the first page after it, as before
@@ -651,7 +661,7 @@ def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> l
             if hit is None:
                 continue
             it, pg = items[hit], doc[hit]
-            entry: list = [level, sub.title, hit + 1]
+            entry: list = [level, _mark_name(seg.section, sub), hit + 1]
             if it.page == sub.start_page and sub.start_y > it.y0 and pg.rotation == 0:
                 y = (sub.start_y - it.y0) / max(1e-6, it.y1 - it.y0) * pg.rect.height
                 entry.append({"kind": pymupdf.LINK_GOTO, "to": pymupdf.Point(0, max(0.0, y - 4)),
@@ -1055,14 +1065,14 @@ def _parts_follow_moves(jobs: list[_Job], ed: PageEdits) -> set[tuple]:
     return done
 
 
-def _check_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> dict[str, Any]:
-    """His moved, replaced and inserted pages (2.10), checked before anything is written;
-    returns his rescan files, opened read only. A move acts inside one file: every file
+NOTHING_WRITTEN = " Nothing was written."
+
+
+def _place_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> None:
+    """Put his moves into the files, or refuse. A move acts inside one file: every file
     that holds any of its pages must hold all of them, as whole pages of one part (a
     chapter start or part line moved in between since makes it refused, with the reason)."""
     ed = plan.page_edits
-    if ed.empty:
-        return {}
     if o.whole_file:
         raise _Refused("Moved, replaced or inserted pages cannot be used when a chapter file is split; "
                        "make those fixes when splitting the book.")
@@ -1088,6 +1098,32 @@ def _check_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> dic
                 raise _Refused(f"Page {p} is replaced by your rescan, but a chapter or part line cuts it "
                                "part-way down. Take the rescan off, or move the line to the page's top. "
                                "Nothing was written.")
+
+
+def page_edits_refused(plan: BookPlan, o: ExportOptions, book_dir: Path) -> str:
+    """Why this export would refuse his moved or replaced pages as the plan stands now, "" when it
+    would not: the screen asks after every change, so he hears it when it happens and not first at
+    the export (26 Dec 2026). The export's own steps, nothing read or written."""
+    if plan.page_edits.empty:
+        return ""
+    try:
+        jobs = _all_jobs(plan, o, book_dir.name, book_dir)
+    except (_Refused, naming.PathTooLong):
+        return ""                            # for another reason, not about his pages
+    try:
+        _place_page_edits(plan, jobs, o)
+    except _Refused as e:
+        return str(e).removesuffix(NOTHING_WRITTEN)
+    return ""
+
+
+def _check_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> dict[str, Any]:
+    """His moved, replaced and inserted pages (2.10), checked before anything is written;
+    returns his rescan files, opened read only."""
+    ed = plan.page_edits
+    if ed.empty:
+        return {}
+    _place_page_edits(plan, jobs, o)
     sources: dict[str, Any] = {}
     wanted = [(p, s) for p, s in ed.replaced.items()] + ed.added()
     try:
@@ -1599,6 +1635,12 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 if todo:
                     run.ocr = _OcrPool(source, todo)
             book_dir.mkdir(parents=True, exist_ok=True)
+            base = book_dir.resolve()             # what a crashed export left half-written
+            recorded = [_recorded_path(base, f) for f in _old_record(book_dir)]
+            left = sum(safewrite.sweep(d) for d in {base, *(Path(j.folder).resolve() for j in jobs),
+                                                    *(at.parent for at in recorded if at is not None)})
+            if left:
+                log.info("unfinished files of a stopped export removed", extra={"count": left})
             if old_files and not o.only_missing:
                 run.current = MANIFEST_NAME
                 was = _mark_being_replaced(jobs, book_dir, old_files)

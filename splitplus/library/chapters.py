@@ -876,6 +876,23 @@ class MadeFiles:
             if rec is not None and owner and owner not in rec.setdefault("owners", []):
                 rec["owners"].append(owner)
 
+    def out_of_date(self, folder: Path, family: str, begins: str) -> list[Path]:
+        """The copies in this folder that Split+ made earlier for this chapter (its owners begin with
+        `family`, its names with `begins`: the book) and did not make, or find the same, in this run:
+        the chapter's parts are fewer, more or named otherwise now. Never one he changed since, one
+        another book counts on, or a file Split+ did not make."""
+        out = []
+        try:
+            there = sorted(p for p in folder.iterdir() if p.name.startswith(begins)) if folder.is_dir() else []
+        except OSError:
+            return out
+        for p in there:
+            owners = self.files.get(self._key(p), {}).get("owners", [])
+            if len(owners) == 1 and owners[0].startswith(family) \
+                    and re.fullmatch(r"\d+(\|\d+)?", owners[0][len(family):]) and self.may_replace(p, owners[0]):
+                out.append(p)
+        return out
+
     def save(self) -> None:
         """Atomic (temp then rename). A failure is logged, never fatal: a file left out
         of the record only means it is not replaced next time."""
@@ -902,6 +919,7 @@ class MadeFiles:
 class CollectResult:
     written: list[Path] = field(default_factory=list)
     skipped: list[Path] = field(default_factory=list)    # an identical copy was already there
+    removed: list[Path] = field(default_factory=list)    # Split+'s own older copies the new ones took the place of
     problems: list[str] = field(default_factory=list)
     cancelled: bool = False
     root: Path | None = None
@@ -915,6 +933,8 @@ class CollectResult:
         parts = [f"{len(self.written)} file(s) copied"]
         if self.skipped:
             parts.append(f"{len(self.skipped)} already there")
+        if self.removed:
+            parts.append(f"{len(self.removed)} old cop{'y' if len(self.removed) == 1 else 'ies'} taken away")
         if self.problems:
             parts.append(f"{len(self.problems)} problem(s)")
         text = ", ".join(parts) + "."
@@ -1028,8 +1048,10 @@ def collect_chapter_folders(chapter_map: ChapterMap, books: Sequence[SplitBook],
     Only chapters he has placed (confirmed) are copied. His files are never
     deleted or replaced: an identical copy already there is skipped, a
     different file of that name makes this one ' (2)'. With `made`, a copy Split+
-    wrote earlier and unchanged since is replaced by the new one (the record is
-    saved at the end). A missing source or a name too long for Windows is
+    wrote earlier and unchanged since is replaced by the new one, and goes when the
+    chapter's files are named otherwise now ("MCQs" -> "MCQs (part 1)", "(part 2)"),
+    once all the new ones are there (26 Dec 2026; the record is saved at the end).
+    A missing source or a name too long for Windows is
     reported and the rest carry on."""
     try:
         return _collect(chapter_map, books, root, progress, cancel, made, kind)
@@ -1042,7 +1064,8 @@ def _whole(ch: BookChapter) -> list[gather.Copy]:
     """The chapter's own file(s), as they are copied into its folder."""
     pattern = "{book} - Ch {num} - {title}" if ch.number is not None else "{book} - {title}"
     return [gather.Copy(src, pattern, ch.label, f"{ch.fingerprint}|{ch.key}|{k}",
-                        ch.title + (f" - Part {k}" if len(ch.paths) > 1 else ""))
+                        ch.title + (f" - Part {k}" if len(ch.paths) > 1 else ""),
+                        family=f"{ch.fingerprint}|{ch.key}|")
             for k, src in enumerate(ch.paths, start=1)]
 
 
@@ -1062,6 +1085,8 @@ def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Pa
     todo = [(_whole(ch) if not kind else gather.copies(ch, kind), ch, cid) for ch, cid in jobs]
     total = max(1, sum(len(files) for files, _, _ in todo))
     done = 0
+    swept: set[Path] = set()
+    arrived: dict[tuple[Path, str, str], bool] = {}     # (folder, family, book): are all its copies there?
     log.info("chapter folders started", extra={"subject": chapter_map.subject, "chapters": len(jobs),
                                                 "kind": kind, "root": str(root)})
     try:
@@ -1069,8 +1094,13 @@ def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Pa
             folder = subject_dir / chapter_folder_name(chapter_map, cid)
             if kind:
                 folder = folder / gather.file_word(kind)
+            if folder not in swept:
+                swept.add(folder)
+                safewrite.sweep(folder)           # what a crash left half-written
             for c in files:
                 src = c.src
+                mine = (folder, c.family, naming.clean(ch.book) + " - ")
+                all_there, arrived[mine] = arrived.get(mine, True), False       # until it is
                 if cancel and cancel():
                     raise _Cancelled()
                 if progress:
@@ -1096,15 +1126,25 @@ def _collect(chapter_map: ChapterMap, books: Sequence[SplitBook], root: str | Pa
                     if e.errno == errno.ENOSPC:
                         break
                     continue
+                arrived[mine] = all_there
                 if written is None:
                     res.skipped.append(final)
                 else:
                     res.written.append(written)
+        for (folder, family, begins), ok in arrived.items():
+            for old in made.out_of_date(folder, family, begins) if ok and made is not None else ():
+                try:
+                    os.remove(old)
+                except OSError:                   # open in another program: it stays
+                    log.warning("old chapter copy not removed", exc_info=True, extra={"file": str(old)})
+                    continue
+                res.removed.append(old)
     except _Cancelled:
         res.cancelled = True
     if progress and not res.cancelled:
         progress(1.0, "Done")
     log.info("chapter folders finished", extra={"subject": chapter_map.subject, "written": len(res.written),
+                                                 "removed": len(res.removed),
                                                  "skipped": len(res.skipped), "problems": len(res.problems),
                                                  "cancelled": res.cancelled})
     return res

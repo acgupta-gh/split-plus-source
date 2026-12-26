@@ -10,6 +10,8 @@ MAX_PATH = 240
 # room kept for " - Part 12" and " (12)" added after the name is chosen
 SUFFIX_ROOM = len(" - Part 999 (999)")
 MIN_STEM = 12
+# the folder of a chapter's parts, made shorter so that its files fit in it: what they get, what it keeps
+PART_NAME_ROOM, PART_FOLDER_LEN, MIN_PART_FOLDER = 40, 20, 8
 
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x08\x0b\x0c\x0e-\x1f]+')  # tab/newline become plain spaces
 _SPACES = re.compile(r"\s+")
@@ -69,14 +71,38 @@ def render(pattern: str, book: str, num: int, title: str) -> str:
     return safe_name(out)
 
 
-def fit_stem(folder: Path, pattern: str, book: str, num: int, title: str) -> str:
+def room_in(folder: Path) -> int:
+    """How long a file's name (without ending) may be in this folder."""
+    return MAX_PATH - len(os.path.abspath(folder)) - 1 - SUFFIX_ROOM - len(".pdf")
+
+
+def fit_folder(folder: Path, pattern: str, book: str, num: int, title: str) -> str:
+    """The name of a folder made in `folder` that part files go into. A long chapter title used to
+    take all the room, and the export was refused ("path too long") where the chapters alone fit
+    (26 Dec 2026): only then the folder's name is made shorter. Every other name stays as it was."""
+    name = fit_stem(folder, pattern, book, num, title)
+    room = room_in(folder)
+    if room - 1 - len(name) >= MIN_STEM:
+        return name
+    most = max(room - 1 - PART_NAME_ROOM, min(PART_FOLDER_LEN, room - 1 - MIN_STEM))
+    if most < MIN_PART_FOLDER:
+        raise PathTooLong(
+            f"the output folder path is too long for the folders the parts go into "
+            f"({len(os.path.abspath(folder))} characters); choose a folder with a shorter path, or use "
+            "Export chapters, which still fits")
+    return fit_stem(folder, pattern, book, num, title, most)
+
+
+def fit_stem(folder: Path, pattern: str, book: str, num: int, title: str, most: int = MAX_PATH) -> str:
     """Render the name, shortening the title first and then the book name so
-    that folder + name + any part/copy suffix + '.pdf' stays under MAX_PATH."""
-    budget = MAX_PATH - len(os.path.abspath(folder)) - 1 - SUFFIX_ROOM - len(".pdf")
+    that folder + name + any part/copy suffix + '.pdf' stays under MAX_PATH
+    (and the name itself no longer than `most`)."""
+    budget = room_in(folder)
     if budget < MIN_STEM:
         raise PathTooLong(
             f"the output folder path is too long for Windows ({len(os.path.abspath(folder))} characters); "
             "choose a folder with a shorter path")
+    budget = min(budget, most)
     stem = render(pattern, book, num, title)
     if len(stem) <= budget:
         return stem

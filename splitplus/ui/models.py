@@ -27,7 +27,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from splitplus import appinfo
 from splitplus.engine.ranges import check_plan
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
-from splitplus.export.exporter import other_book_in, rescanned_guesses
+from splitplus.export.exporter import other_book_in, page_edits_refused, rescanned_guesses
 from splitplus.export.options import COMPRESSIONS, Compression, ExportOptions, MidPage
 from splitplus.subsections import partnames
 from splitplus.fingerprint import fingerprint
@@ -571,6 +571,7 @@ class Backend(QObject):
         for x in self._entries:           # (the book in front: below, once his lines have taken over)
             if x is not e:
                 self._keep_left_out(x)
+                self._look_at_moves(x)
                 bookstate.check(x)
         sections, needs, fixes, rescan = [], [], [], []
         if e and e.has_plan:
@@ -580,6 +581,7 @@ class Backend(QObject):
                 partnames.give_way(s)      # a guess beside a line he just placed, or in a book kept open by 2.14 or before
             self._keep_left_out(e, self._line_moved)
             self._line_moved = None
+            self._look_at_moves(e)
             bookstate.check(e)
             has_parts = any(getattr(x, "part", "") for x in plan.sections)
             last_part = ""
@@ -1241,6 +1243,31 @@ class Backend(QObject):
         back exactly (Undo, Redo, Review's Cancel): nothing is altered and nothing said."""
         e.left_was = e.left_told = None
 
+    def _look_at_moves(self, e: BookEntry) -> None:
+        """After EVERY change to the plan: do his moved and replaced pages still fit it? A start or a
+        part line put among them made the export refuse, and he first heard of it there (26 Dec
+        2026). Asks the exporter itself; books with no such pages are not looked at."""
+        if not e.has_plan or not (e.plan.page_edits.orders or e.plan.page_edits.replaced):
+            e.moves_off, e.moves_say = ("", ""), False
+            return
+        try:
+            o = self.settings.export_options()
+            alone = dataclasses.replace(o, subsection_files=False, drawn_parts=False)
+            there = self._book_dir_for(e.plan.pdf_path, o)
+            chapters = page_edits_refused(e.plan, alone, there)
+            now = (chapters or (page_edits_refused(e.plan, dataclasses.replace(o, subsection_files=True), there)
+                                if self._parts_chosen(e) else ""), chapters)
+        except Exception:  # noqa: BLE001  the export looks again and says it
+            log.exception("moved pages not checked", extra={"book": e.name})
+            now = ("", "")
+        if now[0] and now[0] != e.moves_off[0]:
+            e.moves_say = True
+            if not self._shut and not self._say_timer.isActive():
+                self._say_timer.start()
+        elif not now[0]:
+            e.moves_say = False
+        e.moves_off = now
+
     def _heard(self, text: str) -> None:
         self._said = text
         if not self._shut and not self._say_timer.isActive():
@@ -1262,6 +1289,16 @@ class Backend(QObject):
                 text = f"In '{e.name}': {text}"
             elif not first and told["his"]:
                 text += " Ctrl+Z undoes it."
+            first = f"{first} {text}" if first else text
+            self.message.emit(first)
+        for e in self._entries:
+            say, e.moves_say = e.moves_say, False
+            if not say or not e.has_plan:
+                continue
+            what = "this book" if e.moves_off[1] else "this book's chapters + parts"
+            text = f"{e.moves_off[0]} Until then {what} cannot be exported."
+            if self._entry() is not e:
+                text = f"In '{e.name}': {text}"
             first = f"{first} {text}" if first else text
             self.message.emit(first)
 
@@ -1427,6 +1464,8 @@ class Backend(QObject):
                     "(tick Front matter too under Output > More).")
         if e.plan.check():
             return "The plan has a problem: " + e.plan.check()[0]
+        if e.moves_off[1]:                # (refused with the parts only: "Export chapters" still works)
+            return e.moves_off[1]
         if e.whole_file and not self._hand_parts(e) and self._parts_out(e):
             return ("Every part of this chapter file is left out, so there is nothing to write: "
                     "put one back in the export first.")

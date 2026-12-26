@@ -5,22 +5,71 @@ and only then renamed to its final name, so a crash, a full disk or a cancel
 never leaves a half-written file under a real name. An existing file is never
 replaced unless the caller asked for overwrite; otherwise the new file gets
 " (2)", " (3)"...
+
+A crash (or the power going) can leave the temporary file itself behind: its name says which
+process was writing it, and the next export into that folder takes it away (sweep).
 """
 from __future__ import annotations
 
 import hashlib
 import itertools
 import os
+import re
+import time
 import uuid
 from pathlib import Path
 from typing import BinaryIO
 
 TEMP_PREFIX = "~splitplus-"
 TEMP_SUFFIX = ".tmp"
+_TEMP = re.compile(re.escape(TEMP_PREFIX) + r"(?:([0-9a-f]{1,8})-)?[0-9a-f]{12}" + re.escape(TEMP_SUFFIX))
+UNNUMBERED_AGE = 3600.0          # 2.16 and before did not say who was writing: an hour without a change
+ANY_AGE = 86400.0                # a process number is used again by Windows: a day old is nobody's
 
 
 def temp_path_in(folder: Path) -> Path:
-    return folder / f"{TEMP_PREFIX}{uuid.uuid4().hex[:12]}{TEMP_SUFFIX}"
+    return folder / f"{TEMP_PREFIX}{os.getpid():x}-{uuid.uuid4().hex[:12]}{TEMP_SUFFIX}"
+
+
+def _running(pid: int) -> bool:
+    """Is there a process with this number? True when that cannot be told."""
+    if pid == os.getpid():
+        return True
+    try:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        k.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        k.CloseHandle.argtypes = (ctypes.c_void_p,)
+        h = k.OpenProcess(0x00100000, 0, pid)                 # SYNCHRONIZE
+        if not h:
+            return ctypes.get_last_error() != 87              # ERROR_INVALID_PARAMETER: no such process
+        try:
+            return k.WaitForSingleObject(h, 0) != 0           # 0 = it has ended
+        finally:
+            k.CloseHandle(h)
+    except Exception:  # noqa: BLE001  cannot tell: leave the file
+        return True
+
+
+def sweep(folder: Path) -> int:
+    """Take away the unfinished files a crashed export left in this folder (not in the folders
+    inside it): only names temp_path_in gives, and only when nobody is writing them. Never fails."""
+    gone = 0
+    try:
+        for p in list(folder.iterdir()):
+            m = _TEMP.fullmatch(p.name)
+            if m is None or not p.is_file():
+                continue
+            age = time.time() - p.stat().st_mtime
+            if age < ANY_AGE and (age < UNNUMBERED_AGE if m[1] is None else _running(int(m[1], 16))):
+                continue
+            remove_quietly(p)
+            gone += not p.exists()
+    except OSError:                  # no such folder, or not to be read: nothing to take away
+        pass
+    return gone
 
 
 def flush_and_hash(f: BinaryIO) -> tuple[int, str]:

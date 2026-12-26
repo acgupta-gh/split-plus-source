@@ -4,6 +4,22 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.16.1] - 2026-12-26
+
+- **A long chapter name no longer stops the export of its parts.** Split+ shortens the name of
+  that chapter's parts folder, only where Windows would have refused the path; every other
+  name stays as it was. If the folder you export to is itself too deep, the message says that
+  "Export chapters" still fits.
+- **A part without a name is called "Part 1", "Part 2"...**, in its file name and its bookmark,
+  instead of "Untitled".
+- **By chapter: out-of-date copies are taken away.** When a book is exported again under new file
+  names, Split+ removes its own older copies of that chapter once all the new ones are there,
+  and says how many. A copy you changed, or that belongs to another book, is kept.
+- **A page move that no longer works is said at once**, when a later change breaks it, and not
+  only when you export. If only the parts are affected, "Export chapters" stays open.
+- Half-written files left behind by a crash are cleared at the next export into that folder.
+- Checks: full (tools.checks)
+
 ## [2.16.0] - 2026-12-25
 
 - **"Export all ready" gives the true reason** when there is nothing to export: already split,
