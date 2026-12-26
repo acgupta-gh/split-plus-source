@@ -48,6 +48,7 @@ Item {
         partMenu.page = page
         partMenu.check = check
         partMenu.partTitle = title
+        partMenu.named = app.partView.countNamed(title, leftOut)
         partMenu.popup(at, x, y)
     }
 
@@ -190,6 +191,7 @@ Item {
         property bool cuts: false
         property bool leftOut: false
         property string partTitle: ""
+        property int named: 0          // parts of this name in the book that are as this one is (left out, or not)
         MenuEntry {
             text: partMenu.partTitle + "  ·  from p. " + partMenu.page
             enabled: false
@@ -229,6 +231,13 @@ Item {
                 app.partView.select(partMenu.si, partMenu.k)
                 app.partView.toggleLeftOut()
             }
+        }
+        MenuEntry {
+            objectName: "partMenuLeaveAll"
+            text: (partMenu.leftOut ? "Put every “%1” back (%2 parts)" : "Leave out every “%1” (%2 parts)").arg(partMenu.partTitle).arg(partMenu.named)
+            visible: partMenu.cuts && partMenu.named > 1
+            height: visible ? implicitHeight : 0
+            onTriggered: app.partView.leaveOutNamed(partMenu.partTitle, !partMenu.leftOut)
         }
         MenuEntry {
             objectName: "partMenuEdit"

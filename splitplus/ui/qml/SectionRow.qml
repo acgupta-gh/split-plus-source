@@ -291,8 +291,9 @@ ItemDelegate {
                         Label {
                             id: partName
                             objectName: "partRowTitle"
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 0
+                            readonly property bool alone: partLine.modelData.said === ""
+                            Layout.fillWidth: alone            // the name is never cut short for the heading beside it
+                            Layout.preferredWidth: alone ? 0 : Math.min(implicitWidth, partLine.width * 0.45)
                             Layout.minimumWidth: 0
                             // "2  MCQs"; a part with no name is just "Part 2"
                             text: (partLine.modelData.n > 0 && partLine.modelData.name !== ""
@@ -302,6 +303,19 @@ ItemDelegate {
                             font.weight: partLine.inFront ? Font.DemiBold : Font.Normal
                             font.strikeout: partLine.modelData.leftOut     // as a chapter left out
                             color: partLine.written ? Theme.text : Theme.faint
+                        }
+                        Label {      // two parts of one name: the heading the book prints over this one
+                            objectName: "partRowSaid"
+                            visible: partLine.modelData.said !== ""
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 0
+                            text: "“" + partLine.modelData.said + "”"
+                            elide: Text.ElideRight
+                            ToolTip.visible: over.containsMouse && truncated
+                            ToolTip.delay: 500
+                            ToolTip.text: "In the book: " + text
+                            font.pixelSize: 11
+                            color: Theme.faint
                         }
                         Label {
                             objectName: "partRowBookmark"

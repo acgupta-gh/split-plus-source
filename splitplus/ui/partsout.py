@@ -38,6 +38,23 @@ def files_left(s: Section, only_hand: bool | None = None, rescans: Collection[in
     return len(parts), sum(1 for x in parts if part_left_out(s, x[4]))
 
 
+def files_of(s: Section, rescans: Collection[int] = ()) -> list[SubSection | None]:
+    """The parts of a chapter that get a file of their own now (None = a first part no line names)."""
+    parts = chapter_parts(s, rescans=rescans) if s.kind == SectionKind.CHAPTER and not s.whole else []
+    return [x[4] for x in parts] if len(parts) > 1 else []
+
+
+def leave(s: Section, sub: SubSection | None, out: bool) -> bool:
+    """Leave one part of files_of out of the export, or put it back. False = it was so already."""
+    if part_left_out(s, sub) == out:
+        return False
+    if sub is not None:
+        sub.left_out = out
+    else:
+        s.first_left_out = out
+    return True
+
+
 def any_mark(sections: Iterable[Section]) -> bool:
     """Is any part of these chapters left out, or waiting to be? (Asked after every change.)"""
     for s in sections:

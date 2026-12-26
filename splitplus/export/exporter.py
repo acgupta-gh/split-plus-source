@@ -36,6 +36,9 @@ from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, Expor
 log = get_logger("splitplus.export")
 
 MANIFEST_NAME = "split_manifest.json"
+LEFT = "left_behind"             # in it: older files a Replace could not take away (_left_behind)
+RECORD_BUSY = ("What the last export wrote into this folder cannot be read just now: another program is using its "
+               "record (split_manifest.json), or it is only online. Try again in a moment, or export with Keep both.")
 INDEX_SUFFIX = "Index"          # "<book> - Index.pdf" / ".csv"
 OCR_THREADS = 8
 CAP_MARGIN = 0.94  # pack to 94% of the cap; the saved size is then checked
@@ -750,6 +753,7 @@ class _Run:
         self.book = ""                     # the book's display name, as used in the file names
         self.removed: list[Path] = []      # old files a Replace took away (not written again)
         self.kept: list[ExportedFile] = []  # the last export's files that stay in the folder, still listed
+        self.left: list[dict] = []         # older files to take away (_left_behind): in the record only
         self.sources: dict[str, Any] = {}  # his rescan files (2.10), opened once, read only
 
     def listed(self) -> list[ExportedFile]:
@@ -999,6 +1003,8 @@ def _write_manifest(run: _Run, status: ExportStatus, fp: str, o: ExportOptions) 
         "index_files": [p.relative_to(run.book_dir).as_posix() for p in run.index_paths],
         "warnings": run.warnings,
     }
+    if run.left:
+        payload[LEFT] = run.left
     data = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
     return safewrite.atomic_write_bytes(run.book_dir / MANIFEST_NAME, data, o.overwrite, run.protect())
 
@@ -1176,19 +1182,28 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
 
 
 def _old_manifest(book_dir: Path) -> dict:
-    """The last export's split_manifest.json in book_dir; {} when there is none or it cannot be read."""
+    """The last export's split_manifest.json in book_dir; {} when there is none or it is damaged.
+    Raises held.Busy when it is there and cannot be read just now (another program holds it, or it
+    is only online): that is not "no record" (audit 2.16: Replace then lost its guards, and another
+    PDF's files could be written over)."""
+    from ..library import held               # (library imports this module)
     try:
-        data = json.loads((book_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(held.read_text(book_dir / MANIFEST_NAME))
+    except (FileNotFoundError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
+def _dicts(x: Any) -> list[dict]:
+    return [f for f in x if isinstance(f, dict)] if isinstance(x, list) else []
+
+
 def _old_record(book_dir: Path) -> list[dict]:
     """The files the last export into book_dir listed (its split_manifest.json); [] when there
-    is none or it cannot be read (then nothing is ever removed)."""
-    files = _old_manifest(book_dir).get("files")
-    return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+    is none or it is damaged (then nothing is ever removed). Among them, marked LEFT, the older
+    ones a Replace could not take away. Raises held.Busy (_old_manifest)."""
+    data = _old_manifest(book_dir)
+    return _dicts(data.get("files")) + [{**f, LEFT: True} for f in _dicts(data.get(LEFT))]
 
 
 def other_book_in(book_dir: Path, fingerprint: str) -> bool:
@@ -1354,7 +1369,10 @@ def _mark_being_replaced(jobs: list[_Job], book_dir: Path, old: list[dict]) -> b
     path = book_dir / MANIFEST_NAME
     was = path.read_bytes()
     data = _old_manifest(book_dir)
-    data["files"] = [{k: v for k, v in f.items() if k != "recipe"} if id(f) in over else f for f in old]
+    now = [{k: v for k, v in f.items() if k != "recipe"} if id(f) in over else f for f in old]
+    data["files"] = [f for f in now if not f.get(LEFT)]
+    if data.get(LEFT):
+        data[LEFT] = [{k: v for k, v in f.items() if k != LEFT} for f in now if f.get(LEFT)]
     safewrite.atomic_write_bytes(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"), True)
     return was
 
@@ -1364,8 +1382,9 @@ def _record_stopped(run: _Run, status: ExportStatus, fp: str, o: ExportOptions, 
     """The export stopped half-way: the record says which files are new and which are the last
     export's. Never raises: the reason it stopped is what he must read."""
     try:
-        if run.files and (status is ExportStatus.CANCELLED or o.overwrite):
+        if run.files:                # a first export too: "Only the missing files" can then go on from it
             run.kept = _still_there(run, old, [])            # nothing was taken away
+            run.left = _left_behind(run, old, [])
             return _write_manifest(run, status, fp, o)
         if was is not None:                                  # nothing written: as it was
             safewrite.atomic_write_bytes(run.book_dir / MANIFEST_NAME, was, True)
@@ -1464,13 +1483,29 @@ def _still_there(run: _Run, old: list[dict], gone: list[Path]) -> list[ExportedF
     out: list[ExportedFile] = []
     for f in old:
         path = _recorded_path(base, f)
-        if path is None or os.path.normcase(str(path)) in skip:
+        if path is None or f.get(LEFT) or os.path.normcase(str(path)) in skip:
             continue
         try:
             if path.is_file():
                 out.append(ExportedFile.from_dict(f, base))
         except (OSError, KeyError, TypeError, ValueError):
             log.warning("old file not listed again", extra={"file": path.name})
+    return out
+
+
+def _left_behind(run: _Run, old: list[dict], gone: list[Path]) -> list[dict]:
+    """The record's list of older files that do not belong here any more: the ones this Replace is
+    about to take away, and the ones an earlier Replace could not. One that is open in a PDF reader
+    stays; it was forgotten for good (audit 2.16), now the next Replace takes it away."""
+    base = run.book_dir.resolve()
+    new = {os.path.normcase(str(p.resolve())) for p in run.written}
+    going = {os.path.normcase(str(p)) for p in gone}
+    out: list[dict] = []
+    for f in old:
+        path = _recorded_path(base, f)
+        key = os.path.normcase(str(path))
+        if path is not None and key not in new and (key in going or (f.get(LEFT) and path.is_file())):
+            out.append({k: v for k, v in f.items() if k != LEFT})
     return out
 
 
@@ -1488,8 +1523,9 @@ def _going(run: _Run, old: list[dict], whole: bool, parts: bool, changed: bool =
 def _prune_old_files(run: _Run, gone: list[Path]) -> list[Path]:
     """Replace: after the new files and record are in place, the old export's files this one did
     not write again go (_going). A folder left empty goes too. Never fails the export: a file
-    that cannot be removed is left where it is."""
+    that cannot be removed is left where it is, said, and still in the record (_left_behind)."""
     removed: list[Path] = []
+    stay: list[Path] = []
     try:
         base = run.book_dir.resolve()
         for path in gone:
@@ -1497,6 +1533,8 @@ def _prune_old_files(run: _Run, gone: list[Path]) -> list[Path]:
                 os.remove(path)
             except OSError:
                 log.warning("old file not removed", exc_info=True, extra={"file": path.name})
+                if path.exists():
+                    stay.append(path)
                 continue
             removed.append(path)
         for d in sorted({p.parent for p in removed}, key=lambda p: len(p.parts), reverse=True):
@@ -1509,6 +1547,12 @@ def _prune_old_files(run: _Run, gone: list[Path]) -> list[Path]:
         log.exception("old files not checked")
     if removed:
         log.info("old files removed", extra={"count": len(removed)})
+    if stay:
+        one = len(stay) == 1
+        run.warnings.append(f"'{stay[0].name}'" + ("" if one else f" and {len(stay) - 1} more")
+                            + f" from the last export could not be taken away: {'is it' if one else 'are they'} "
+                            f"open in another program? Close {'it' if one else 'them'}; the next Replace takes "
+                            f"{'it' if one else 'them'} away.")
     run.removed = removed
     return removed
 
@@ -1523,6 +1567,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
     page upright (any rotate fix already applied) as an RGB uint8 numpy array
     (H, W, 3) and returns an RGB (H, W, 3) or grey (H, W) uint8 array.
     """
+    from ..library.held import Busy          # (library imports this module)
     t0 = time.perf_counter()
     o = options or ExportOptions()
     source, out_dir = Path(source_pdf), Path(out_dir)
@@ -1618,6 +1663,8 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                                "cleaning step was supplied. Nothing was written.")
         except naming.PathTooLong as e:
             raise _Refused(str(e)[0].upper() + str(e)[1:] + ".")
+        except Busy:
+            raise _Refused(f"{RECORD_BUSY} Nothing was written.")
 
         run = _Run(src, source, book_dir, plan, o, fixes, cleaner, progress, cancel, total_pages)
         run.book = book
@@ -1636,7 +1683,10 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.ocr = _OcrPool(source, todo)
             book_dir.mkdir(parents=True, exist_ok=True)
             base = book_dir.resolve()             # what a crashed export left half-written
-            recorded = [_recorded_path(base, f) for f in _old_record(book_dir)]
+            try:
+                recorded = [_recorded_path(base, f) for f in _old_record(book_dir)]
+            except Busy:
+                recorded = []                     # only where to look for them
             left = sum(safewrite.sweep(d) for d in {base, *(Path(j.folder).resolve() for j in jobs),
                                                     *(at.parent for at in recorded if at is not None)})
             if left:
@@ -1673,6 +1723,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     gone = _going(run, old_files, o.whole_file, parts)
                     stale = _going(run, old_files, o.whole_file, parts, changed=True)
                 run.kept = _still_there(run, old_files, gone + stale)
+                run.left = _left_behind(run, old_files, gone)
             if o.index_file and run.files and not o.whole_file:
                 _write_index(run, book, o)
             run.current = MANIFEST_NAME

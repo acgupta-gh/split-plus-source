@@ -361,6 +361,7 @@ Rectangle {
                                 required property int n
                                 required property int key
                                 required property string name
+                                required property string said
                                 required property string rangeText
                                 required property bool selected
                                 required property bool guess
@@ -385,10 +386,10 @@ Rectangle {
                                     Label {
                                         id: partName
                                         Layout.fillWidth: true
-                                        text: partRow.name !== "" ? partRow.name : "no name"
+                                        text: partRow.name === "" ? "no name" : partRow.name + (partRow.said !== "" ? "  ·  “" + partRow.said + "”" : "")
                                         elide: Text.ElideRight
                                         ToolTip.visible: rowMouse.containsMouse && truncated
-                                        ToolTip.text: partRow.name
+                                        ToolTip.text: partName.text
                                         font.pixelSize: 12
                                         font.italic: partRow.name === "" || partRow.guess
                                         color: partRow.name === "" ? Theme.faint : (partRow.guess ? Theme.subtext : Theme.text)

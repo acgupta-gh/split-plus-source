@@ -389,7 +389,9 @@ def test_write_failure_leaves_no_partial_file(tmp_path, book, monkeypatch):
     r = export_book(textbook_plan(book), book, tmp_path / "o", LOSSLESS)
     assert r.status == ExportStatus.FAILED
     assert "Physics Book - Ch-02 - Force - Laws.pdf" in r.message and "disk is full" in r.message
-    assert all_files(tmp_path / "o") == ["Physics Book/Physics Book - Ch-01 - Motion.pdf"]
+    # the record says what is there, so "Only the missing files" can go on from it (audit 2.16, finding 8)
+    assert all_files(tmp_path / "o") == ["Physics Book/Physics Book - Ch-01 - Motion.pdf",
+                                         "Physics Book/split_manifest.json"]
     assert temps(tmp_path) == []
 
 

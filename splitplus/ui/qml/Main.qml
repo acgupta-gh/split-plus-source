@@ -52,6 +52,11 @@ ApplicationWindow {
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
                                        || app.chapterTable.isOpen || straightenDialog.visible || app.partsPlan.isOpen
+    // a chapter file that waited does not come to the front now (Backend._screen_free)
+    readonly property bool screenBusy: dialogOpen || typing || existingDialog.visible || rescanPicker.visible
+                                       || fileDialog.visible || addFolderDialog.visible || joinFileDialog.visible
+                                       || joinSetsFolderDialog.visible || chapterFileDialog.visible
+    onScreenBusyChanged: app.setScreenBusy(screenBusy)
     // Review has its own keys (Ctrl+Z among them): the window's are off while it is open
     readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet

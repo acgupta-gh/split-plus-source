@@ -26,6 +26,8 @@ class Heading:
 
 # the length of each word of a compact form: "CHAPTERTEST" -> (7, 4)
 _WORDS: dict[str, tuple[int, ...]] = {}
+# the same form as a person writes it: "CASESTUDIES" -> "Case Studies"
+SAID: dict[str, str] = {}
 
 
 def _c(*words: str) -> tuple[str, ...]:
@@ -34,6 +36,7 @@ def _c(*words: str) -> tuple[str, ...]:
         parts = [re.sub(r"[^A-Z]", "", x) for x in w.upper().split()]
         out.append("".join(parts))
         _WORDS[out[-1]] = tuple(len(x) for x in parts if x)
+        SAID.setdefault(out[-1], w)
     return tuple(out)
 
 
@@ -167,6 +170,7 @@ class Match:
     text: str           # the line as read
 
     form: int = 0       # letters in the heading's wording that was matched
+    wording: str = ""   # that wording, letters only (SAID has it as words)
 
     @property
     def sure(self) -> bool:
@@ -276,7 +280,7 @@ def _match(line: str, text: str) -> Match | None:
             # letters of the heading read, less a penalty for letters missing or extra
             key = matched - 0.5 * (len(form) - matched) - 0.3 * extra
             if best_key is None or key > best_key:
-                best, best_key = Match(h, score, extra, text, len(form)), key
+                best, best_key = Match(h, score, extra, text, len(form), form), key
     return best
 
 

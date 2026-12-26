@@ -4,6 +4,30 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.17.0] - 2026-12-27
+
+- **Two parts of the same kind can be told apart.** Where a chapter has, say, "Competency Based
+  Questions" and "Case Study Based Questions", the chapter list, Review and the panel on the right
+  show the heading printed in the book, and the Parts plan has a row for each, so each can have
+  its own name.
+- **Leave out one kind of part in every chapter, in one step.** Tick "Leave out" in the Parts plan,
+  or right-click a part and choose "Leave out every…". The chapters' own files still hold those
+  pages, and Ctrl+Z puts it back.
+- **Pages that cannot be read are never passed over silently.** They are read again, and if that
+  fails Split+ names them and asks about the parts beside them. A page whose picture is damaged
+  is no longer taken for a blank page.
+- **Your work stays yours.** "Join and find chapters" keeps a book with changes you have not
+  exported; a chapter file that was waiting no longer takes the screen while you work on
+  something else; a name you are typing is not wiped; a name such as "Competency Based
+  Questions" stays as you typed it.
+- **Exporting again is safer.** A file held for a moment by another program no longer stops the
+  export. An old file that could not be removed because it was open is named, and goes at the
+  next Replace. If the record of the last export cannot be read, nothing is written over. After
+  an export that stopped half-way, "Only the missing files" goes on from there.
+- "Open output folder" opens the folder of the book in front. The Parts plan says plainly where
+  the pages of a kind that is not cut go.
+- Checks: full (tools.checks)
+
 ## [2.16.1] - 2026-12-26
 
 - **A long chapter name no longer stops the export of its parts.** Split+ shortens the name of

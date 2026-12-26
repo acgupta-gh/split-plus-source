@@ -17,10 +17,11 @@ import copy
 import re
 from collections import Counter
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Iterable
 
 from ..models import TOP_SAME, Section, SectionKind, SubKind, SubSection, at_top, top_line
-from .headings import HEADINGS, Heading, compact, match_heading
+from .headings import HEADINGS, SAID, Heading, compact, match_heading
 
 # keys 1-9 first (his most used), then every other kind the finder knows
 FIRST: tuple[str, ...] = ("Theory", "MCQs", "Assertion-Reason", "Case-Based", "Very Short Answer",
@@ -66,6 +67,50 @@ def standard(name: str) -> str:
     return h.short if h is not None else " ".join(str(name or "").split())
 
 
+# words that say nothing about WHICH kind of part it is
+_PLAIN = {"question", "type", "based", "and", "the", "of", "for", "in", "or", "a"}
+
+
+def _words(text: str) -> set[str]:
+    """The words that carry the meaning, without their plural s."""
+    out = {w.rstrip("s") or w for w in re.findall(r"[a-z0-9]+", re.sub(r"['’]", "", (text or "").lower()))}
+    return {"study" if w == "studie" else w for w in out} - _PLAIN
+
+
+def _own_words(name: str, h: Heading, near: bool = False) -> bool:
+    """Is `name` this list name in other letters ("exercise", "Case Study"), with no word of its
+    own? "Competency Based Questions" is read as "Case-Based" too, but it is another name.
+    near: a misspelt word counts as the word it is close to."""
+    known = _words(h.short) | _words(h.title) | ({"study"} if h.kind is SubKind.CASE_STUDY else set())
+    for w in _words(name) - known:
+        if not near or max((SequenceMatcher(None, w, k, autojunk=False).ratio() for k in known), default=0.0) < 0.75:
+            return False
+    return True
+
+
+def typed(name: str) -> str:
+    """A name as he typed or picked it: a spelling of a list name is written as the list has it; one
+    with a word of its own stays as he typed it (audit 2.16: "Competency Based Questions" became
+    "Case-Based" without a word). heading_of still says which kind it is."""
+    text = " ".join(str(name or "").split())
+    h = heading_of(text)
+    if h is None or not (_own_words(text, h) or _norm(text).startswith("assertionreason")):
+        return text
+    return h.short
+
+
+def hint(name: str) -> str:
+    """The list name the box picks for him while he types (Enter takes it), or "": what he typed is
+    a spelling of it or a misspelling, not a name with a word of its own."""
+    text = " ".join(str(name or "").split())
+    near = closest(text)
+    if not near or near == text:
+        return ""
+    if heading_of(text) is not None:
+        return near if typed(text) == near else ""
+    return near if len(text.split()) == 1 or _own_words(text, _BY_SHORT[near], near=True) else ""
+
+
 def closest(name: str) -> str:
     """The list name a typed name most likely means ("Asserson Reasoning Question" ->
     "Assertion-Reason"), or "" when it is not close to any: the box offers it as he types."""
@@ -92,10 +137,10 @@ def names_offered(his: Iterable[str]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for x in list(his) + list(STANDARD):
-        k = _norm(standard(x))
+        k = _norm(typed(x))
         if k and k not in seen:
             seen.add(k)
-            out.append(standard(x))
+            out.append(typed(x))
     return out
 
 
@@ -132,6 +177,75 @@ def key_of(sub: SubSection) -> str:
     return standard(name_of(sub))
 
 
+# ---- two parts of one kind in a chapter (audit 2.16, 22) -----------------------------------
+# "Competency Based Questions" and "Case Study Based Multiple Choice Questions" are both the kind
+# "Case-Based": the heading printed in the book tells them apart, on the screens and in the plan.
+
+_WHY = re.compile(r"heading (?:read as )?'(.+?)' on page \d")      # books kept open since before `printed`
+
+
+@lru_cache(maxsize=4096)
+def _wording(text: str) -> str:
+    m = match_heading(text)
+    return m.wording if m is not None else ""
+
+
+def wording_of(sub: SubSection) -> str:
+    """The wording of the heading it was found by, letters only, whatever OCR made of it; "" = a line
+    he drew himself, or a part no heading names."""
+    text = sub.printed
+    if not text:
+        m = _WHY.search(sub.why or "") or _WHY.search(sub.answered or "")
+        text = m.group(1) if m else ""
+    return _wording(text) if text else ""
+
+
+def said(sub: SubSection) -> str:
+    """The heading as the book prints it: "Competency Based Questions", or ""."""
+    return SAID.get(wording_of(sub), "")
+
+
+def told_apart(subs: Iterable[SubSection | None]) -> list[str]:
+    """For each part of a chapter: the printed heading, only where another part beside it has the same
+    name and another heading; "" otherwise."""
+    subs = list(subs)
+    words: dict[str, set[str]] = {}
+    for x in subs:
+        if x is not None:
+            words.setdefault(name_of(x).casefold(), set()).add(wording_of(x))
+    return [said(x) if x is not None and len(words[name_of(x).casefold()]) > 1 else "" for x in subs]
+
+
+def alike(sections: Iterable[Section]) -> dict[str, set[str]]:
+    """The kinds that stand twice in some chapter under different headings, and those headings: each
+    is a row of its own in the parts plan. Headings that never meet in one chapter are the same part
+    in other words, and stay one row."""
+    out: dict[str, set[str]] = {}
+    for s in chapters_of(sections):
+        if s.whole:
+            continue
+        here: dict[str, set[str]] = {}
+        for x in s.subsections:
+            k = key_of(x)
+            if k:
+                here.setdefault(k, set()).add(wording_of(x))
+        for k, words in here.items():
+            if len(words) > 1:
+                out.setdefault(k, set()).update(words - {""})
+    return out
+
+
+def row_key(sub: SubSection, split: dict[str, set[str]]) -> str:
+    """Its row of the parts plan: its kind, and its heading where the kind has more than one."""
+    k = key_of(sub)
+    w = wording_of(sub) if k in split else ""
+    return f"{k}|{w}" if w and w in split[k] else k
+
+
+def kind_of_row(key: str) -> str:
+    return key.partition("|")[0]
+
+
 def set_name(sub: SubSection, name: str, keep_kind: bool = False) -> None:
     """Name a part. A list name gives it that name's bookmark title, short file name and kind
     (a line he placed is "Theory" until named; "MCQs" makes it an objective part). A name of
@@ -141,7 +255,8 @@ def set_name(sub: SubSection, name: str, keep_kind: bool = False) -> None:
     was = key_of(sub)
     h = heading_of(name)
     if h is not None:
-        sub.title, sub.short = h.title, h.short
+        his = typed(name) != h.short         # that kind, in words of his own
+        sub.title, sub.short = (name, name) if his else (h.title, h.short)
         if not keep_kind:
             sub.kind, sub.group = h.kind, h.short
         else:
@@ -165,13 +280,16 @@ def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
     that kind are (chapters where only his lines cut are not counted). Given to guesses found
     later, and kept in the export record so the book reopens the same."""
     seen: dict[str, Counter] = {}
+    sections = list(sections)
+    split = alike(sections)                # a kind under two headings: a rule for each, beside the kind's own
     for s in chapters_of(sections):
         if s.hand_only or s.whole:
             continue
         for x in guesses(s):
             k = key_of(x)
             if k:
-                seen.setdefault(k, Counter())[(x.title, x.short, bool(x.cut))] += 1
+                for key in {k, row_key(x, split)}:
+                    seen.setdefault(key, Counter())[(x.title, x.short, bool(x.cut))] += 1
     out = {}
     for k, c in seen.items():
         (title, short, cut), _n = c.most_common(1)[0]
@@ -185,7 +303,7 @@ def apply_rules(subs: Iterable[SubSection], rules: dict) -> None:
         if x.by_hand:
             continue
         k = key_of(x)
-        r = rules.get(k) if k else None
+        r = (rules.get(f"{k}|{wording_of(x)}") or rules.get(k)) if k else None
         if not isinstance(r, dict):
             continue
         x.group = k
@@ -200,9 +318,10 @@ def chapter_rules(s: Section) -> dict[str, dict]:
     chapter's parts of its kind go (a kind he left uncut there stays uncut), before the book's way."""
     seen: dict[str, Counter] = {}
     for x in guesses(s):
-        k = key_of(x)
+        k, w = key_of(x), wording_of(x)
         if k:
-            seen.setdefault(k, Counter())[(x.title, x.short, bool(x.cut))] += 1
+            for key in [k] + ([f"{k}|{w}"] if w else []):
+                seen.setdefault(key, Counter())[(x.title, x.short, bool(x.cut))] += 1
     return {k: dict(zip(("title", "short", "cut"), c.most_common(1)[0][0])) for k, c in seen.items()}
 
 
@@ -313,6 +432,9 @@ def give_way(s: Section) -> int:
     if gone:
         s.subsections = [x for x in s.subsections if not any(x is g for g in gone)]
         for g in gone:
+            x = twin_of(g, his)
+            if x is not None and not x.printed and key_of(x) == key_of(g):
+                x.printed = g.printed            # the heading it stands at
             drop(s, g)
     return len(gone)
 

@@ -32,6 +32,8 @@ log = get_logger("splitplus.subsections")
 THREADS = 8
 CHUNK = 12            # pages a helper process takes at a time
 CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
+AGAIN_WAIT = 0.3      # seconds before the pages that failed are read once more
+GIVE_UP = 8           # so many failing again one after the other: the reader does not work here at all
 
 
 @dataclass
@@ -42,7 +44,7 @@ class SubsectionScan:
     pages_read: int = 0
     pages_ocr: int = 0
     ocr_seconds: float = 0.0     # summed over threads
-    failed_pages: int = 0
+    failed_pages: int = 0        # not read, after trying again (plan.parts_unread says which)
     read: dict = field(default_factory=dict)    # what was read now: (page, turn) -> PageLines
 
 
@@ -165,10 +167,11 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
     todo = [p for p in todo if p not in pages]
     remembered = len(pages)
     stop = False
+    failed: list[int] = []
 
     def take(p: int, pl: PageLines | None) -> None:
         if pl is None:
-            scan.failed_pages += 1
+            failed.append(p)
             return
         pages[p] = scan.read[p, rot.get(p, 0)] = pl
         if pl.method == "ocr":
@@ -200,6 +203,22 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
                 take(p, pl)
             if progress and finished:
                 progress(min(0.99, done / max(1, len(todo))), f"Looking for parts of chapters: page {done} of {len(todo)}")
+        # a page that fails on a busy PC reads well a moment later: once more, one at a time
+        again, failed[:] = sorted(failed), []
+        if again and not stop:
+            time.sleep(AGAIN_WAIT)
+        for i, p in enumerate(again):
+            if cancel and cancel():
+                stop = True
+            if stop or len(failed) == i >= GIVE_UP:
+                failed += again[i:]
+                break
+            try:
+                take(p, ex.submit(read, p).result())
+                log.info("page read the second time", extra={"page": p})
+            except Exception:
+                log.warning("page not read, tried again", exc_info=True, extra={"page": p})
+                take(p, None)
     finally:
         ex.shutdown(wait=True, cancel_futures=True)
         for d in docs:
@@ -217,7 +236,9 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
     for s in out.sections:
         if s.kind == SectionKind.CHAPTER and s.included:
             s.subsections = _parts_of(s, pages)
-    if scan.failed_pages:
+    out.parts_unread = sorted(failed)
+    scan.failed_pages = len(failed)
+    if failed:
         out.notes.append(f"{scan.failed_pages} page(s) could not be read while looking for parts of chapters.")
     scan.seconds = round(time.perf_counter() - t0, 2)
     if progress:
@@ -596,7 +617,8 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
                 why = f"the answers start at '{m.text}' on page {p}"
             elif not sure:
                 why = f"heading read as '{m.text}' on page {p}; check that a new part '{h.title}' starts here"
-            new = SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK, why, h.short)
+            new = SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK, why, h.short,
+                             printed=m.text if h is m.heading else "")
             if not inside_part(hits, new):
                 hits.append(new)
     return [h for i, h in enumerate(hits) if not stray_answers(hits, i)], inside

@@ -93,7 +93,7 @@ Panel {
                 objectName: "partInfo"
                 height: 26
                 verticalAlignment: Text.AlignVCenter
-                text: root.pv.countText + (root.pv.leftOut ? "  ·  left out of the export" : "")
+                text: root.pv.countText + (root.pv.printed !== "" ? "    in the book: “" + root.pv.printed + "”" : "") + (root.pv.leftOut ? "  ·  left out of the export" : "")
                 font.pixelSize: 13
                 color: root.pv.leftOut ? Theme.check : Theme.subtext
             }

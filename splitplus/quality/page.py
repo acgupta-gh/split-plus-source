@@ -274,6 +274,14 @@ def mark_reads_as_number(page, gray: np.ndarray, m: PageMetrics, use_ocr: bool) 
     return False
 
 
+# what the PDF library says when it could not draw a picture (it says it, and draws nothing)
+_PICTURE_FAILED = re.compile(r"image|jpeg|jpx|jbig2|fax|flate|zlib|lzw|read error", re.I)
+
+
+def picture_failed(warnings: str) -> bool:
+    return bool(_PICTURE_FAILED.search(warnings or ""))
+
+
 SCANNED_COVER = 0.5     # share of the page under pictures for it to count as scanned
 
 
@@ -331,11 +339,16 @@ def analyse_pdf_page(doc, index: int, dpi: int = WORK_DPI, audit: bool = False,
         m.scanned = m.has_images and picture_cover(page) >= SCANNED_COVER
         m.text_chars, m.text_rotation, m.text_rotation_share, m.says_blank, words = text_layer_info(page)
         m._words = words            # kept off the dataclass, like _sig: only the audit needs it
+        pymupdf.TOOLS.reset_mupdf_warnings()
         pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+        said = pymupdf.TOOLS.mupdf_warnings()
         gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
         if pix.stride != pix.width:
             gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, : pix.width]
         analyse_image(gray, dpi, m)
+        if m.has_images and (m.clusters == 0 or m.small_mark_only) and picture_failed(said):
+            # a damaged picture is drawn as white paper: that is not a blank page (26 Dec 2026)
+            raise ValueError(f"its picture is damaged: {said.splitlines()[0]}")
         if m.small_mark_only and m.text_chars < 15:
             m.mark_number = mark_reads_as_number(page, gray, m, use_ocr)
         if audit:

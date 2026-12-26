@@ -7,7 +7,21 @@ import QtQuick.Layouts
 Panel {
     id: root
 
+    property string shown: ""             // the book and chapter the two boxes show, and with what
+    property string shownTitle: ""
+    property string shownNumber: ""
+    // a name being typed stays while the same chapter is in front (audit 2.16: the end of any book's part
+    // search wiped it); a box he has not typed in shows what the plan holds now
+    function refreshName() {
+        const typed = (titleField.activeFocus && titleField.text !== shownTitle)
+                      || (numberField.activeFocus && numberField.text !== shownNumber)
+        if (!typed || shown !== app.bookUid + ":" + app.selectedSection)
+            resetName()
+    }
     function resetName() {
+        shown = app.bookUid + ":" + app.selectedSection
+        shownTitle = app.sectionTitle
+        shownNumber = app.sectionNumber
         titleField.text = app.sectionTitle
         numberField.text = app.sectionNumber
         titleField.cursorPosition = 0      // a long name shows its start, not its end
@@ -22,7 +36,7 @@ Panel {
     Component.onCompleted: resetName()
     Connections {
         target: app
-        function onSelectedSectionChanged() { root.resetName() }
+        function onSelectedSectionChanged() { root.refreshName() }
         function onRenameRequested() {
             if (root.visible && app.selectedSection >= 0) {
                 titleField.forceActiveFocus()

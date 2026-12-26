@@ -113,6 +113,7 @@ class BookEntry:
     exported_parts: bool = False       # that export also wrote the parts as files (the bar says so)
     restoring: dict | None = None      # open last time and not read back yet: its row in keepopen's list
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
+    added_at: tuple = ()               # what was in front when it was added (Backend._at_work)
 
     @property
     def unexported(self) -> bool:

@@ -76,6 +76,8 @@ class SubSection:
     # "Leave this part out" (24 Dec 2026): it still begins here, so the parts beside it stay as
     # they are, but it gets no file of its own. The chapter's own file keeps its pages
     left_out: bool = False
+    # the line of the book it was found by, as read: tells two parts of one kind apart (partnames.said)
+    printed: str = ""
 
     @property
     def label(self) -> str:
@@ -211,6 +213,7 @@ class BookPlan:
     listed: list[ListedChapter] = field(default_factory=list)     # the book's contents page, chapter by chapter
     mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
     unread: list[int] = field(default_factory=list)   # pages whose picture could not be read, after trying again
+    parts_unread: list[int] = field(default_factory=list)   # ... and those the part search could not read
     # his moves, replaced and inserted pages (2.10): applied only when files are written
     page_edits: PageEdits = field(default_factory=PageEdits)
     # names / cut of each kind of part from his last export of this book: given to guesses

@@ -24,7 +24,7 @@ from splitplus.export.exporter import chapter_parts, part_left_out
 from splitplus.log import get_logger
 from splitplus.models import Certainty, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import partnames
-from splitplus.ui import needs as needwords
+from splitplus.ui import needs as needwords, partsout
 
 if TYPE_CHECKING:
     from splitplus.ui.books import BookEntry
@@ -73,6 +73,9 @@ def rows_of(s: Section, whole_file: bool = False, rescans=()) -> list[dict[str, 
             if r["toPage"] < r["page"]:
                 r["toPage"], r["toY"] = r["page"], 1.0
             _say_pages(r)
+    subs = [s.subsections[r["k"]] if r["k"] >= 0 else None for r in out]
+    for r, text in zip(out, partnames.told_apart(subs)):
+        r["said"] = text
     return out
 
 
@@ -91,7 +94,7 @@ def _row(k: int, n: int, of: int, sub: SubSection | None, p0: int, y0: float, p1
          "kind": SUB_KIND_LABEL.get(sub.kind, str(sub.kind.value).replace("_", " ").capitalize()) if sub is not None else "",
          "check": sub is not None and sub.certainty == Certainty.CHECK and not out, "leftOut": out,
          "page": p0, "fromY": float(y0), "toPage": p1, "toY": float(y1),
-         "cuts": n > 0, "top": n == 1, "last": n > 0 and n == of, "place": _place(p0, y0)}
+         "said": "", "cuts": n > 0, "top": n == 1, "last": n > 0 and n == of, "place": _place(p0, y0)}
     _say_pages(r)
     return r
 
@@ -181,6 +184,7 @@ class PartRows(QObject):
     title = Property(str, lambda s: s._get("title", ""), notify=changed)
     name = Property(str, lambda s: s._get("name", ""), notify=changed)          # what the name box holds
     kind = Property(str, lambda s: s._get("kind", ""), notify=changed)
+    printed = Property(str, lambda s: s._printed(), notify=changed)             # the book's own heading, where it differs
     heading = Property(str, lambda s: s._heading(), notify=changed)             # "Part 2 of 7 in “Death of a Partner”"
     countText = Property(str, lambda s: s._get("countText", ""), notify=changed)
     startPage = Property(int, lambda s: s._get("page", 0), notify=changed)
@@ -226,6 +230,10 @@ class PartRows(QObject):
             return ""
         chapter = self._b._name_of(self._section)
         return f"Part {r['n']} of {len(self._files())} in “{chapter}”" if r["cuts"] else f"Bookmark only, in “{chapter}”"
+
+    def _printed(self) -> str:
+        text = partnames.said(self._sub) if self._sub is not None else ""
+        return "" if text.casefold() in (self._get("title", "").casefold(), self._get("long", "").casefold()) else text
 
     def _neighbour(self, by: int) -> dict[str, Any] | None:
         """The part file before (-1) or after (1) the one in front."""
@@ -576,7 +584,7 @@ class PartRows(QObject):
         """His name for the part in front ("" = none: its file is "Part 2"), as in Review."""
         if self._row is None:
             return
-        name = partnames.standard(name)[:80]
+        name = partnames.typed(name)[:80]
         if name == self._row["name"] and (self._sub is None or self._sub.by_hand or not name):
             return
         if self._editable() is None:
@@ -643,6 +651,40 @@ class PartRows(QObject):
             text = (f"“{name}” is left out: it gets no file of its own. The chapter's own file still holds its pages."
                     + (" Every part of this chapter is left out now." if every else ""))
         self._say(text + " Ctrl+Z undoes it.")
+
+    # ---- one kind of part in every chapter (audit 2.16, 23) ----------------------------
+    def _named(self, name: str) -> list[tuple[Section, SubSection | None]]:
+        """Every part file of the book shown under this name."""
+        e = self._entry()
+        if e is None or e.whole_file or not name:
+            return []
+        rescans = self._b._whole_pages(e)
+        return [(s, x) for s in partnames.chapters_of(e.plan.sections) for x in partsout.files_of(s, rescans)
+                if x is not None and partnames.name_of(x).casefold() == name.casefold()]
+
+    @Slot(str, bool, result=int)
+    def countNamed(self, name: str, out: bool) -> int:
+        """How many parts of this name are left out (out) or exported: the menu says the number."""
+        return sum(1 for s, x in self._named(name) if part_left_out(s, x) == out)
+
+    @Slot(str, bool)
+    def leaveOutNamed(self, name: str, out: bool) -> None:
+        """Every part of this name, in every chapter, left out of the export or put back: one Undo step."""
+        e = self._entry()
+        if e is None or self._b._exporting_now(e):
+            return
+        todo = [(s, x) for s, x in self._named(name) if part_left_out(s, x) != out]
+        if not todo:
+            return
+        self._b._remember(f"{'leaving out' if out else 'putting back'} every part “{name}”")
+        for s, x in todo:
+            partsout.leave(s, x, out)
+        self._b.left_out_as_is(e)
+        self._b._refresh_plan()
+        n = len(todo)
+        self._say((f"“{name}” is left out in {n} chapter part{'' if n == 1 else 's'}: no file of its own. "
+                   "The chapters' own files still hold those pages." if out else
+                   f"“{name}” is back in the export ({n} part{'' if n == 1 else 's'}).") + " Ctrl+Z undoes it.")
 
     @Slot()
     def joinBefore(self) -> None:

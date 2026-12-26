@@ -3,7 +3,9 @@
 Naming parts chapter by chapter, one page at a time, was ~5 parts x 25 chapters of
 work per book. Here each KIND of part found in the book is one row ("MCQs, found in
 21 chapters"): its name, set ONCE (the list's short standard name by default, or
-his own), and whether it is cut into files of its own. Done applies the rows to
+his own), whether it is cut into files of its own, and whether those files are left out
+of the export (26 Dec 2026). A kind that stands twice in a chapter under two printed
+headings has a row for each heading (partnames.alike). Done applies the rows to
 every chapter. Chapters where a part of that kind is not as the row says (a name
 he gave it in Review, a line of his where the row says "do not cut", a chapter
 where only his lines cut since an export before 2.13) are listed: "Review them"
@@ -21,6 +23,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from splitplus.log import get_logger
 from splitplus.models import Section, SectionKind
 from splitplus.subsections import partnames
+from splitplus.ui import partsout
 from splitplus.ui.listmodel import DictListModel
 
 if TYPE_CHECKING:
@@ -36,17 +39,22 @@ def _plural(n: int, word: str) -> str:
 
 class _Row:
     def __init__(self, key: str) -> None:
-        self.key = key
+        self.key = key                     # partnames.row_key: the kind, and its heading when it has two
         self.chapters: list[int] = []      # plan section indexes holding a part of this kind
         self.name = ""
         self.cut = True
         self.was_name = ""
         self.was_cut = True
+        self.out: bool | None = False      # left out of the export: True, False, None = in some chapters only
+        self.was_out: bool | None = False
+        self.outs = 0                      # how many of its files are left out now
+        self.files = 0                     # how many files it makes now
         self.use_here = False              # "Use the plan there too": the chapters that differ follow it
 
     @property
     def changed(self) -> bool:
-        return self.name != self.was_name or self.cut != self.was_cut or self.use_here
+        return self.name != self.was_name or self.cut != self.was_cut or self.use_here \
+            or self.out != self.was_out
 
 
 class PartsPlan(QObject):
@@ -59,8 +67,9 @@ class PartsPlan(QObject):
         self._b = backend
         self._uid = -1
         self._rows: list[_Row] = []
+        self._split: dict[str, set[str]] = {}      # kinds with a row for each printed heading
         self._current = -1
-        self._model = DictListModel(["key", "name", "found", "cut", "differ", "differText", "changed",
+        self._model = DictListModel(["key", "name", "printed", "found", "cut", "out", "outText", "canLeave", "differ", "differText", "changed",
                                      "current", "canCut", "useHere"], self)
         # "Keep whole, no parts", every chapter in one list (19 Dec 2026): [plan index, tick, as it was]
         self._whole: list[list] = []
@@ -91,16 +100,26 @@ class PartsPlan(QObject):
                 return "The parts are still being looked for. Open this again in a moment."
             return "No parts found in this book. In Review (F9) you can click where each part begins."
         n = len({i for r in self._rows for i in r.chapters})
-        return (f"{_plural(len(self._rows), 'kind')} of part in {_plural(n, 'chapter')}. "
+        kinds = len({partnames.kind_of_row(r.key) for r in self._rows})
+        return (f"{_plural(kinds, 'kind')} of part in {_plural(n, 'chapter')}. "
                 "Set each name once; it is used in every chapter.")
 
     # ---- the rows ---------------------------------------------------------------
     def _parts_of(self, s: Section, key: str) -> list["SubSection"]:
-        return [x for x in s.subsections if partnames.key_of(x) == key]
+        return [x for x in s.subsections if partnames.row_key(x, self._split) == key]
+
+    def _files_of(self, r: _Row) -> list[tuple[Section, "SubSection"]]:
+        """The files parts of this row make now, in every chapter."""
+        e = self._entry()
+        rescans = self._b._whole_pages(e) if e is not None else ()
+        secs = self._sections()
+        return [(secs[i], x) for i in r.chapters for x in partsout.files_of(secs[i], rescans)
+                if x is not None and partnames.row_key(x, self._split) == r.key]
 
     def _read(self) -> None:
         """One row per kind of part in the chapters, as most of its guesses are now."""
         secs = self._sections()
+        self._split = partnames.alike(secs)
         rows: dict[str, _Row] = {}
         votes: dict[str, dict[str, int]] = {}           # names: the guesses decide, his lines break ties
         cuts: dict[str, dict[bool, int]] = {}           # cut: the guesses only (his lines always cut)
@@ -108,7 +127,7 @@ class PartsPlan(QObject):
             if s not in partnames.chapters_of([s]) or s.whole:
                 continue
             for x in s.subsections:
-                k = partnames.key_of(x)
+                k = partnames.row_key(x, self._split)
                 if not k:
                     continue
                 r = rows.setdefault(k, _Row(k))
@@ -125,9 +144,13 @@ class PartsPlan(QObject):
         for k, r in rows.items():
             name = max(votes[k].items(), key=lambda kv: kv[1])[0]
             c = cuts.get(k) or {True: 1}
-            r.name = r.was_name = name or k
+            r.name = r.was_name = name or partnames.kind_of_row(k)
             r.cut = r.was_cut = c.get(True, 0) >= c.get(False, 0)
-        self._rows = sorted(rows.values(), key=lambda r: (order.get(r.key, len(order)), r.key.lower()))
+            files = self._files_of(r)
+            r.files, r.outs = len(files), sum(1 for _s, x in files if x.left_out)
+            r.out = r.was_out = None if 0 < r.outs < r.files else r.outs > 0
+        self._rows = sorted(rows.values(), key=lambda r: (order.get(partnames.kind_of_row(r.key), len(order)),
+                                                          r.key.lower()))
 
     def _differ(self, r: _Row) -> list[tuple[int, str]]:
         """(section index, why) for each chapter Done would NOT bring in line with the row: his own
@@ -155,6 +178,17 @@ class PartsPlan(QObject):
             if why:
                 out.append((i, why))
         return out
+
+    def _printed(self, r: _Row) -> str:
+        """The heading this row stands for, where its kind has a row for each."""
+        w = r.key.partition("|")[2]
+        return f"in the book: “{partnames.SAID.get(w, w)}”" if w else ""
+
+    def _can_leave(self, r: _Row) -> bool:
+        """Only a part with a file of its own can be left out of the export."""
+        if r.cut and not r.was_cut:
+            return True
+        return r.files > 0 and (r.cut or any(x.by_hand for _s, x in self._files_of(r)))
 
     def _chapter_name(self, i: int) -> str:
         s = self._sections()[i]
@@ -188,7 +222,11 @@ class PartsPlan(QObject):
                 text = f"{_plural(len(d), 'chapter')} differ: {names}" + ("…" if len(d) > 2 else "")
             else:
                 text = ""
-            out.append({"key": r.key, "name": r.name, "found": f"in {_plural(len(r.chapters), 'chapter')}",
+            out.append({"key": r.key, "name": r.name, "printed": self._printed(r),
+                        "found": f"in {_plural(len(r.chapters), 'chapter')}",
+                        "out": 1 if r.out is None else 2 if r.out else 0,        # Qt's own numbers for a tick box
+                        "outText": f"left out in {r.outs} of {r.files}" if r.out is None else "",
+                        "canLeave": self._can_leave(r),
                         "cut": r.cut, "differ": len(d), "differText": text, "changed": r.changed,
                         "current": j == self._current, "useHere": r.use_here,
                         # the part at a chapter's top never cuts (the chapter starts there)
@@ -221,7 +259,7 @@ class PartsPlan(QObject):
     def close(self) -> None:
         if self._uid >= 0:
             self._uid = -1
-            self._rows, self._whole = [], []
+            self._rows, self._whole, self._split = [], [], {}
             self._model.set_rows([])
             self._whole_model.set_rows([])
             self.openChanged.emit()
@@ -254,7 +292,7 @@ class PartsPlan(QObject):
     def setName(self, j: int, text: str) -> None:
         """A row's name: a list name (or a spelling of one) as the list has it; else as typed."""
         r = self._row(j)
-        name = partnames.standard(text)[:80]
+        name = partnames.typed(text)[:80]
         if r is None or not name or name == r.name:
             if r is not None and not name:
                 self._b.message.emit("A kind of part needs a name. Esc or Cancel keeps the old one.")
@@ -271,6 +309,14 @@ class PartsPlan(QObject):
             self._publish()
 
     @Slot(int, bool)
+    def setOut(self, j: int, on: bool) -> None:
+        """Leave this kind out of the export in every chapter, or have it in every chapter."""
+        r = self._row(j)
+        if r is not None and r.out is not bool(on):
+            r.out = bool(on)
+            self._publish()
+
+    @Slot(int, bool)
     def setUseHere(self, j: int, on: bool) -> None:
         r = self._row(j)
         if r is not None and self._differ(r) and r.use_here != bool(on):
@@ -282,7 +328,7 @@ class PartsPlan(QObject):
         """The row back to how the book has it."""
         r = self._row(j)
         if r is not None and r.changed:
-            r.name, r.cut, r.use_here = r.was_name, r.was_cut, False
+            r.name, r.cut, r.out, r.use_here = r.was_name, r.was_cut, r.was_out, False
             self._publish()
 
     @Slot(int)
@@ -315,8 +361,7 @@ class PartsPlan(QObject):
 
     @Slot(str, result=str)
     def nameHint(self, text: str) -> str:
-        near = partnames.closest(text)
-        return near if near and near != " ".join(str(text or "").split()) else ""
+        return partnames.hint(text)
 
     @Slot(str, result=list)
     def nameChoices(self, text: str) -> list:
@@ -341,7 +386,9 @@ class PartsPlan(QObject):
         secs = e.plan.sections
         was_only = {i for i, s in enumerate(secs) if s.hand_only}     # before any row changes them
         n = 0
-        for r in todo:
+        named = [r for r in todo if r.name != r.was_name or r.cut != r.was_cut or r.use_here]
+        leave = [r for r in todo if r.out is not None and r.out != r.was_out]
+        for r in named:
             differ = {i for i, _w in self._differ(r)}
             for i in r.chapters:
                 s = secs[i]
@@ -369,12 +416,36 @@ class PartsPlan(QObject):
         for i, on in whole:
             secs[i].keep_whole = on
         log.info("parts plan used", extra={"book": e.name, "kinds": len(todo), "changes": n, "whole": len(whole)})
+        split, chosen = self._split, [(r.name, r.key, r.out, list(r.chapters)) for r in leave]
         self.close()
         self._b._refresh_plan()
+        # after the names and cuts are in force: only then is it known which parts have a file of their
+        # own. What a cut taken away did to parts left out before is told, not lost
+        also = self._b.left_words(e) if chosen else ""
+        left = self._leave_out(e, split, chosen) if chosen else []
         self._b.selectedSectionChanged.emit()
-        did = ([f"These parts are used in every chapter ({_plural(len(todo), 'kind')} of part)."] if todo else []) \
-            + ([f"{_plural(len(whole), 'chapter')} changed to whole or to parts."] if whole else [])
+        did = ([f"These parts are used in every chapter ({_plural(len(named), 'kind')} of part)."] if named else []) \
+            + left + ([also] if also else []) + ([f"{_plural(len(whole), 'chapter')} changed to whole or to parts."] if whole else [])
         self._b.message.emit(" ".join(did) + " Ctrl+Z puts it back.")
+
+    def _leave_out(self, e, split: dict, chosen: list[tuple[str, str, bool, list[int]]]) -> list[str]:
+        """Part of Done, in the same Undo step: the rows whose files he left out or put back."""
+        rescans, secs, said = self._b._whole_pages(e), e.plan.sections, []
+        files = {i: partsout.files_of(secs[i], rescans) for i in {i for c in chosen for i in c[3]}}
+        for name, key, out, chapters in chosen:
+            mine = [(secs[i], x) for i in chapters for x in files[i]
+                    if x is not None and partnames.row_key(x, split) == key]
+            n = sum(1 for s, x in mine if partsout.leave(s, x, out))
+            if not mine:
+                said.append(f"“{name}” has no file of its own in any chapter, so there was none to leave out.")
+            elif out:
+                said.append(f"“{name}” is left out of the export ({_plural(n, 'part')}): no files of its own. "
+                            "The chapters' own files still hold those pages.")
+            else:
+                said.append(f"“{name}” is back in the export ({_plural(n, 'part')}).")
+        self._b.left_out_as_is(e)
+        self._b._refresh_plan()
+        return said
 
 
 __all__ = ["PartsPlan"]

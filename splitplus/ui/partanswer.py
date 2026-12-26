@@ -17,7 +17,7 @@ import copy
 
 from splitplus.models import BookPlan, Certainty, Section, SectionKind
 from splitplus.subsections import finder, partnames
-from splitplus.ui import partsout
+from splitplus.ui import partsout, turnedparts
 from splitplus.ui.turnedparts import SAME, StartMove, apply_moves
 
 
@@ -91,6 +91,40 @@ def take(current: list[Section], found: list[Section], searched: list[Section],
         cur.first_left_out, cur.left_out_at = new.first_left_out, new.left_out_at
     partsout.rehome(current)
     return moves
+
+
+def doubt_unread(sections: list[Section], pages: list[int]) -> None:
+    """Pages the part search could not read: whatever may begin on one is in doubt (26 Dec 2026; a
+    part was missing, or a chapter's last lines went into the next chapter's file, still "sure").
+    The chapter that starts with such a page may begin part-way down it; else the part that holds
+    the page may end on it, or the chapter when it has no parts (or that part is his own line).
+    What he said "looks right" to is not asked again."""
+    lost = set(pages)
+    if not lost:
+        return
+
+    def ask(x, text: str) -> None:
+        if text not in x.answered and not (x.certainty == Certainty.CHECK and text in x.why):
+            x.certainty = Certainty.CHECK
+            x.why = "; ".join(w for w in (x.why, text) if w)
+    at_start = {s.start_page for prev, s in turnedparts._pairs(sections)
+                if s.start_page in lost and finder._adjacent(prev, s)}
+    for s in sections:
+        p = s.start_page
+        if p in at_start and s.included and f"Page {p} could not be read" not in s.why + s.answered:
+            ask(s, f"Page {p} could not be read, so this may begin part-way down it: check where it starts")
+        if s.kind != SectionKind.CHAPTER or not s.included or s.whole or s.hand_only:
+            continue
+        inside: dict[int, list[int]] = {}           # which part (-1 = the chapter itself) -> its unread pages
+        for q in sorted(lost):
+            if not s.start_page <= q <= s.end_page or q in at_start:
+                continue
+            i = max((i for i, x in enumerate(s.subsections) if (x.start_page, x.start_y) <= (q, 0.0)), default=-1)
+            inside.setdefault(-1 if i < 0 or s.subsections[i].by_hand else i, []).append(q)
+        for i, qs in inside.items():
+            ask(s if i < 0 else s.subsections[i],
+                f"{'Page' if len(qs) == 1 else 'Pages'} {', '.join(map(str, qs))} could not be read: "
+                f"check whether a new part begins there")
 
 
 def into_copy(copied: list[Section], live: list[Section], moves: list[StartMove] | None = None,

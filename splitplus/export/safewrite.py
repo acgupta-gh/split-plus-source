@@ -24,6 +24,7 @@ TEMP_PREFIX = "~splitplus-"
 TEMP_SUFFIX = ".tmp"
 _TEMP = re.compile(re.escape(TEMP_PREFIX) + r"(?:([0-9a-f]{1,8})-)?[0-9a-f]{12}" + re.escape(TEMP_SUFFIX))
 UNNUMBERED_AGE = 3600.0          # 2.16 and before did not say who was writing: an hour without a change
+RENAME_TRIES = 20                # a file held for a moment (a virus scan, OneDrive): tried again, 0.1 s apart
 ANY_AGE = 86400.0                # a process number is used again by Windows: a day old is nobody's
 
 
@@ -100,6 +101,22 @@ def _same(a: Path, b: Path) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
+def _patiently(do, tmp: Path, final: Path) -> None:
+    """os.rename / os.replace, tried again for about two seconds while another program holds one of
+    the two (audit 2.16: one short lock on one file stopped the whole export). A name that is
+    taken is no lock: said at once."""
+    for left in range(RENAME_TRIES, -1, -1):
+        try:
+            do(tmp, final)
+            return
+        except FileExistsError:
+            raise
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
 def finalize(tmp: Path, final: Path, overwrite: bool = False, protect: tuple[Path, ...] = ()) -> Path:
     """Rename tmp to final (or 'final (2)', ...). Returns the name used.
 
@@ -107,7 +124,7 @@ def finalize(tmp: Path, final: Path, overwrite: bool = False, protect: tuple[Pat
     is never replaced, even with overwrite.
     """
     if overwrite and not any(_same(final, p) for p in protect) and not final.is_dir():
-        os.replace(tmp, final)
+        _patiently(os.replace, tmp, final)
         return final
     for n in itertools.count(1):
         cand = final if n == 1 else final.with_name(f"{final.stem} ({n}){final.suffix}")
@@ -116,7 +133,7 @@ def finalize(tmp: Path, final: Path, overwrite: bool = False, protect: tuple[Pat
         try:
             # On Windows os.rename refuses to replace an existing file, so a
             # file that appeared since the check above is still never lost.
-            os.rename(tmp, cand)
+            _patiently(os.rename, tmp, cand)
         except FileExistsError:
             continue
         return cand

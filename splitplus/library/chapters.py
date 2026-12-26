@@ -130,7 +130,7 @@ def read_split_book(folder: str | Path) -> SplitBook:
         raise BookReadError(f"'{folder.name}' has no {MANIFEST_NAME}; it does not look like a book "
                             "split by Split+.")
     try:
-        data = json.loads(mpath.read_text(encoding="utf-8"))
+        data = json.loads(held.read_text(mpath))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         log.warning("manifest unreadable", extra={"path": str(mpath), "error": repr(e)})
         raise BookReadError(f"The split record in '{folder.name}' could not be read ({e}).")

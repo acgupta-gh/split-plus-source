@@ -310,7 +310,8 @@ def hand_parts_of(sections: Iterable[Any]) -> list[dict]:
                 kind = getattr(sub.kind, "value", str(sub.kind))
                 out.append({"page": int(sub.start_page), "y": round(float(sub.start_y), 5), "kind": kind,
                             "title": str(sub.title or ""), "short": str(sub.short or ""),
-                            "group": str(getattr(sub, "group", "") or "")})
+                            "group": str(getattr(sub, "group", "") or ""),
+                            "printed": str(getattr(sub, "printed", "") or "")})
     return out
 
 

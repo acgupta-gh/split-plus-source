@@ -3,7 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // The parts plan for the whole book (18 Dec 2026): each kind of part found in the book is
-// one row, named ONCE and ticked to be cut into files of its own or not. Done uses it in
+// one row, named ONCE, ticked to be cut into files of its own or not, and ticked to be left out
+// of the export (26 Dec 2026). A kind with two headings in a chapter has a row for each. Done uses it in
 // every chapter, one Undo step; Cancel / Esc change nothing (they ask first when a row was
 // changed). Chapters that differ are listed under their row. All logic is app.partsPlan's.
 Dialog {
@@ -56,7 +57,7 @@ Dialog {
             Layout.leftMargin: 20
             Layout.rightMargin: 20
             Layout.fillWidth: true
-            text: root.t.summary + " Untick “Cut” to keep a kind inside the chapter file (a bookmark only)."
+            text: root.t.summary + " Untick “Cut” to leave a kind at the end of the part before it (a bookmark only). Tick “Leave out” to export no file of that kind."
             wrapMode: Text.WordWrap
             font.pixelSize: 13
             color: Theme.subtext
@@ -73,6 +74,7 @@ Dialog {
             Label { Layout.preferredWidth: 220; text: "Name (in file names)"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.preferredWidth: 110; text: "Found"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.preferredWidth: 60; text: "Cut"; font.pixelSize: 12; color: Theme.subtext }
+            Label { Layout.preferredWidth: 66; text: "Leave out"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.fillWidth: true; text: "Chapters that differ"; font.pixelSize: 12; color: Theme.subtext }
         }
         ListView {
@@ -91,8 +93,12 @@ Dialog {
                 required property int index
                 required property string key
                 required property string name
+                required property string printed
                 required property string found
                 required property bool cut
+                required property int out
+                required property string outText
+                required property bool canLeave
                 required property int differ
                 required property string differText
                 required property bool changed
@@ -100,7 +106,7 @@ Dialog {
                 required property bool canCut
                 required property bool useHere
                 width: list.width - 14
-                height: 44
+                height: printed !== "" ? 60 : 44
                 radius: 6
                 color: row.current ? Theme.accentSoft : "transparent"
                 MouseArea {
@@ -115,6 +121,8 @@ Dialog {
                             rowMenu.differ = row.differ
                             rowMenu.changed = row.changed
                             rowMenu.useHere = row.useHere
+                            rowMenu.out = row.out
+                            rowMenu.canLeave = row.canLeave
                             rowMenu.popup(row, ev.x, ev.y)
                         }
                     }
@@ -122,20 +130,39 @@ Dialog {
                 RowLayout {
                     anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
                     spacing: 10
-                    NameBox {
-                        objectName: "partsPlanName" + row.index
+                    ColumnLayout {
                         Layout.preferredWidth: 220
-                        vm: root.t
-                        saved: row.name
-                        font.weight: row.changed ? Font.DemiBold : Font.Normal
-                        onActiveFocusChanged: if (activeFocus) root.t.select(row.index)
-                        onSave: function(name) { root.t.setName(row.index, name) }
-                        onDone: list.forceActiveFocus()
+                        Layout.maximumWidth: 220
+                        spacing: 1
+                        NameBox {
+                            objectName: "partsPlanName" + row.index
+                            Layout.fillWidth: true
+                            vm: root.t
+                            saved: row.name
+                            font.weight: row.changed ? Font.DemiBold : Font.Normal
+                            onActiveFocusChanged: if (activeFocus) root.t.select(row.index)
+                            onSave: function(name) { root.t.setName(row.index, name) }
+                            onDone: list.forceActiveFocus()
+                        }
+                        Label {      // two parts of this kind in one chapter: which heading this row is
+                            objectName: "partsPlanPrinted" + row.index
+                            visible: row.printed !== ""
+                            Layout.fillWidth: true
+                            leftPadding: 4
+                            text: row.printed
+                            elide: Text.ElideRight
+                            font.pixelSize: 11
+                            color: Theme.subtext
+                            ToolTip.visible: printedHover.hovered && truncated
+                            ToolTip.text: row.printed
+                            HoverHandler { id: printedHover }
+                        }
                     }
                     Label {
+                        objectName: "partsPlanFound" + row.index
                         Layout.preferredWidth: 110
-                        text: row.found
-                        font.pixelSize: 13
+                        text: row.found + (row.outText !== "" ? "\n" + row.outText : "")
+                        font.pixelSize: row.outText !== "" ? 11 : 13
                         color: Theme.subtext
                     }
                     CheckBox {
@@ -145,9 +172,24 @@ Dialog {
                         enabled: row.canCut
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
-                        ToolTip.text: row.canCut ? (row.cut ? "Each one is a file of its own" : "Kept inside the chapter file, as a bookmark")
+                        ToolTip.text: row.canCut ? (row.cut ? "Each one is a file of its own" : "Not a file of its own: its pages stay in the file of the part before it, with a bookmark")
                                                  : "This part opens each chapter: it is always the chapter's first part"
                         onToggled: root.t.setCut(row.index, checked)
+                    }
+                    CheckBox {      // half ticked = left out in some chapters only, and Done leaves it so
+                        objectName: "partsPlanOut" + row.index
+                        Layout.preferredWidth: 66
+                        tristate: true
+                        checkState: row.out
+                        nextCheckState: function() { return checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked }
+                        enabled: row.canLeave
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: !row.canLeave ? "It has no file of its own, so there is none to leave out"
+                                      : checkState === Qt.Checked ? "Left out in every chapter: no files of its own. The chapters' own files still hold its pages"
+                                      : checkState === Qt.PartiallyChecked ? "Left out in some chapters. Click to leave it out in every chapter"
+                                      : "Tick to leave it out of the export in every chapter"
+                        onClicked: root.t.setOut(row.index, checkState === Qt.Checked)     // toggled is not sent with nextCheckState
                     }
                     Label {
                         objectName: "partsPlanDiffer" + row.index
@@ -308,8 +350,11 @@ Dialog {
         property int differ: 0
         property bool changed: false
         property bool useHere: false
+        property int out: 0
+        property bool canLeave: false
         MenuEntry { objectName: "partsPlanMenuCut"; text: "Cut into files"; enabled: rowMenu.canCut && !rowMenu.cut; onTriggered: root.t.setCut(rowMenu.row, true) }
-        MenuEntry { objectName: "partsPlanMenuNoCut"; text: "Do not cut (a bookmark only)"; enabled: rowMenu.canCut && rowMenu.cut; onTriggered: root.t.setCut(rowMenu.row, false) }
+        MenuEntry { objectName: "partsPlanMenuNoCut"; text: "Do not cut (stays in the part before, a bookmark only)"; enabled: rowMenu.canCut && rowMenu.cut; onTriggered: root.t.setCut(rowMenu.row, false) }
+        MenuEntry { objectName: "partsPlanMenuOut"; text: rowMenu.out === Qt.Checked ? "Put back in the export in every chapter" : "Leave out of the export in every chapter"; enabled: rowMenu.canLeave; onTriggered: root.t.setOut(rowMenu.row, rowMenu.out !== Qt.Checked) }
         MenuLine {}
         MenuEntry { objectName: "partsPlanMenuUseHere"; text: rowMenu.useHere ? "Leave the chapters that differ as they are" : "Make the chapters that differ follow this row"; enabled: rowMenu.differ > 0; onTriggered: root.t.setUseHere(rowMenu.row, !rowMenu.useHere) }
         MenuEntry { objectName: "partsPlanMenuReview"; text: "Review the chapters that differ"; enabled: rowMenu.differ > 0; onTriggered: root.t.review(rowMenu.row) }

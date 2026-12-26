@@ -27,7 +27,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from splitplus import appinfo
 from splitplus.engine.ranges import check_plan
 from splitplus.export import PRESETS, ExportStatus, Preset, export_book, naming
-from splitplus.export.exporter import other_book_in, page_edits_refused, rescanned_guesses
+from splitplus.export.exporter import RECORD_BUSY, other_book_in, page_edits_refused, rescanned_guesses
 from splitplus.export.options import COMPRESSIONS, Compression, ExportOptions, MidPage
 from splitplus.subsections import partnames
 from splitplus.fingerprint import fingerprint
@@ -85,6 +85,12 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
+def _in_quotes(names: list[str]) -> str:
+    """'A', 'B' and 'C'"""
+    q = [f"'{x}'" for x in names]
+    return q[0] if len(q) == 1 else ", ".join(q[:-1]) + " and " + q[-1]
+
+
 FIX_LABEL = {FixKind.ROTATE: "Turned page {p}", FixKind.DROP_BLANK: "Left out blank page {p}",
              FixKind.CLEAN: "Cleaned page {p}"}
 BY_YOU = "Done by you."
@@ -117,6 +123,15 @@ def _unread_text(name: str, pages: list[int]) -> str:
     one = len(pages) == 1
     return (f"{'Page' if one else 'Pages'} {some} of '{name}' could not be read, though Split+ tried again. "
             f"Chapters that begin near {'it' if one else 'them'} are under {WORDS['needs']}. "
+            "“Find chapters again” (F5) tries once more.")
+
+
+def _parts_unread_text(name: str, pages: list[int]) -> str:
+    """Said once when the parts are found: which pages could not be read for them."""
+    some = ", ".join(map(str, pages[:8])) + (f" and {len(pages) - 8} more" if len(pages) > 8 else "")
+    one = len(pages) == 1
+    return (f"{'Page' if one else 'Pages'} {some} of '{name}' could not be read while looking for the parts, though "
+            f"Split+ tried again. What may begin on {'it' if one else 'them'} is under {WORDS['needs']}. "
             "“Find chapters again” (F5) tries once more.")
 
 
@@ -267,6 +282,7 @@ class Backend(QObject):
         self._export_edits = 0           # the book's state (bookstate) when the running export took its copy
         self._add_batches = 0            # books added together share a number (BookEntry.batch)
         self._screen_batches: set[int] = set()     # batches whose chapter file has taken the screen
+        self._screen_busy = False      # the window: a dialog is open, or he is typing (setScreenBusy)
         self._entries: list[BookEntry] = list(entries or [])
         self._demo = demo
         self._history_waits = False     # held by another program: read again until it can be
@@ -459,8 +475,8 @@ class Backend(QObject):
             pages = f"{pages} · chapter file"
         if e.repaired and pages:      # audit #11: never silent
             pages = f"{pages} · damaged file, repaired"
-        if e.plan.unread and pages:
-            k = len(e.plan.unread)
+        if (e.plan.unread or e.plan.parts_unread) and pages:
+            k = len({*e.plan.unread, *e.plan.parts_unread})
             pages = f"{pages} · {k} page{'s' if k > 1 else ''} not read"
         if e.join is not None:
             pages = f"{pages} · joined from {len(e.join.parts)} parts" if pages else f"Joined from {len(e.join.parts)} parts"
@@ -895,6 +911,7 @@ class Backend(QObject):
     bookExportDone = _p(lambda s: s._book_export_done(), bool)
     modeLabel = _p(lambda s: "Sample papers with marking schemes" if s._entry() and s._entry().plan.mode == BookMode.SAMPLE_PAPERS else "Chapters", str)
     standIn = _p(lambda s: not s.real_engine and not s._demo, bool)
+    bookUid = _p(lambda s: s._entry().uid if s._entry() else 0, int)
     bookShort = _p(lambda s: book_short(s._entry().name) if s._entry() else "", str)
     bookGroup = _p(lambda s: book_group(s._entry().name) if s._entry() else "", str)
     bookHeld = _p(lambda s: bool(s._entry() and s._entry().state == BookState.HELD), bool)
@@ -996,11 +1013,17 @@ class Backend(QObject):
             self.message.emit(f"'{Path(path).stem}' is already in the list.")
             return None
         keys = {os.path.normcase(os.path.abspath(p)) for p in parts}
+        # joined now, so not offered for joining again (a part that stays in the list would be)
+        self._join_dismissed.add(frozenset(os.path.normcase(p) for p in parts))
+        kept: list[str] = []
         for i in range(len(self._entries) - 1, -1, -1):
             x = self._entries[i]
             if x.join is None and os.path.normcase(os.path.abspath(x.plan.pdf_path)) in keys \
                     and x.uid != self._export_uid:
-                self.removeBook(i)
+                if (x.has_plan and x.unexported) or x.restoring is not None:
+                    kept.insert(0, x.name)       # his work is in it: only he takes it off the list
+                else:
+                    self.removeBook(i)
         self._join_suggest = []
         e = BookEntry(Path(path).stem, BookPlan(path, "", 0), progress=0.0, state=BookState.QUEUED,
                       stage="Waiting for its turn")
@@ -1010,7 +1033,9 @@ class Backend(QObject):
         log.info("joined book added", extra={"parts": len(parts), "pages": jb.total_pages})
         self.selectBook(len(self._entries) - 1)
         self.message.emit(f"Joined {len(parts)} parts into '{e.name}' ({jb.total_pages} pages). "
-                          "Its chapters are being found now.")
+                          "Its chapters are being found now."
+                          + (f" {_in_quotes(kept)} {'has' if len(kept) == 1 else 'have'} changes not exported, "
+                             f"so {'it stays' if len(kept) == 1 else 'they stay'} in the list." if kept else ""))
         return e
 
     def _suggest_joins(self) -> None:
@@ -1273,16 +1298,22 @@ class Backend(QObject):
         if not self._shut and not self._say_timer.isActive():
             self._say_timer.start()
 
+    @staticmethod
+    def left_words(e: BookEntry) -> str:
+        """What there is to tell of parts left out since the last notice (told once)."""
+        told, e.left_told = e.left_told, None
+        if told is None or not e.has_plan:
+            return ""
+        back, gone = partsout.changes(told["was"], told["now"], told["quiet"])
+        return partsout.words(back, gone, told["gone"], told["taken"])
+
     def _say_left_out(self) -> None:
         """When the edit is done and has said its own word: the pages that went from exported to left
         out or back, in the SAME notice (a second one hides the first)."""
         first, self._said = self._said, ""
         for e in self._entries:
-            told, e.left_told = e.left_told, None
-            if told is None or not e.has_plan:
-                continue
-            back, gone = partsout.changes(told["was"], told["now"], told["quiet"])
-            text = partsout.words(back, gone, told["gone"], told["taken"])
+            told = e.left_told
+            text = self.left_words(e)
             if not text:
                 continue
             if self._entry() is not e:
@@ -1730,7 +1761,8 @@ class Backend(QObject):
             known.add(key)
             e = BookEntry(Path(p).stem, BookPlan(p, "", 0), progress=0.0, state=BookState.QUEUED,
                           stage="Waiting for its turn", check_duplicates=not chosen,
-                          whole_file=bool(whole), detect_whole=whole is None, batch=self._add_batches)
+                          whole_file=bool(whole), detect_whole=whole is None, batch=self._add_batches,
+                          added_at=self._at_work())
             self._entries.append(e)
             added.append(e)
             self._start(e)
@@ -2150,6 +2182,12 @@ class Backend(QObject):
         e.learned_seen = self._entry() is e
         e.suggestions_taken, e.suggestions_dismissed = [], []
         e.state, e.progress, e.stage = BookState.READY, 1.0, ""
+        # a chapter file that waited comes to the front only when that takes nothing from him
+        # (audit 2.16: it closed the chapter table he was typing in, and Review of another book)
+        first = gen == 1 and e.whole_file and self._entry() is not e and e.batch not in self._screen_batches
+        waits = first and not self._screen_free(e)
+        if waits:
+            self._screen_batches.add(e.batch)
         # a chapter file's pages were checked when its book was split: no page checks again
         e.quality_running, e.quality_progress = not e.whole_file, 0.0
         e.quality_done = e.whole_file
@@ -2162,7 +2200,8 @@ class Backend(QObject):
             + ([e.learned.message(e.name)] if e.learned is not None else []) \
             + ([f"What you changed in '{e.name}' before could not be read just now: another program is using "
                 "that file. It is not lost: press F5 (Analyse again) in a moment to bring it back."]
-               if unread_fixes else [])
+               if unread_fixes else []) \
+            + ([f"'{e.name}' is ready: click it in the list to split it into parts."] if waits else [])
         if e.learned is not None and not e.learned.applied:      # only something to say: nothing to take back
             e.learned = e.recalled = None
         if say:         # (one message: a second one would take the first one's place)
@@ -2171,7 +2210,7 @@ class Backend(QObject):
         self._look_for_parts(e)
         if not e.whole_file:
             self._quality_lane.submit(lambda: self._quality_job(e, gen))
-        elif self._entry() is e or (gen == 1 and e.batch not in self._screen_batches):
+        elif self._entry() is e or (first and not waits):
             # a chapter file just added (it opens in a moment) or analysed again: in front, and
             # straight into the parts editor (the finder's guesses follow as dashed lines).
             # Of several added together only the first takes the screen; the others wait in
@@ -2180,6 +2219,22 @@ class Backend(QObject):
             if self._entry() is not e and e in self._entries:
                 self.selectBook(self._entries.index(e))
             self.wholeFileReady.emit(e.uid)
+
+    def _at_work(self) -> tuple:
+        """The book in front, the changes made to it so far and the chapter picked in it."""
+        x = self._entry()
+        return (x.uid, x.moves, self._sel) if x is not None else ()
+
+    def _screen_free(self, e: BookEntry) -> bool:
+        """May this chapter file, added a while ago, come to the front by itself? Not while a dialog
+        or Review is open or he types, nor once he picked or changed something since he added it."""
+        return not (self._screen_busy or self.partsVm.isOpen or self.chapterTableVm.isOpen
+                    or self.partsPlanVm.isOpen) and self._at_work() == e.added_at
+
+    @Slot(bool)
+    def setScreenBusy(self, on: bool) -> None:
+        """The window says when one of its dialogs is open or he is typing in a box."""
+        self._screen_busy = bool(on)
 
     @staticmethod
     def _put_back_page_fixes(plan: BookPlan, got: learned.Learned) -> None:
@@ -2283,7 +2338,14 @@ class Backend(QObject):
             was = self._copy_was(e, c)
             partanswer.into_copy(c, e.plan.sections, moves)
             self._copy_settle(e, c, was)
+        lost = list(getattr(found, "parts_unread", None) or [])
+        news = [p for p in lost if p not in e.plan.parts_unread and p not in e.plan.unread]
+        e.plan.parts_unread = lost
+        for secs in [e.plan.sections, *self._plan_copies(e)]:
+            partanswer.doubt_unread(secs, lost)
         self._settle(e, todo)
+        if news:
+            self.message.emit(_parts_unread_text(e.name, news))
         now = partanswer.shape_of(e.plan.sections)
         e.unanswered = [c for c in todo if partanswer.shape_of(c) != now]
         e.answered = []
@@ -2357,13 +2419,18 @@ class Backend(QObject):
                 e.guess_turns.pop(p, None)
         for c in copies if same else []:
             partanswer.into_copy(c, e.plan.sections, pages=same)
+        gone = sorted(failed & same)
+        e.plan.parts_unread = sorted((set(e.plan.parts_unread) - same) | set(gone))
+        for secs in [e.plan.sections, *copies]:
+            partanswer.doubt_unread(secs, gone)
         self._settle(e, copies)
         notes = [self._moves_text(moves)] if moves else []   # one notice: a second hides the first
+        if gone and not changed:
+            notes.append(_parts_unread_text(e.name, gone))
         for c, was in zip(copies, were):
             self._copy_settle(e, c, was)
         if changed:
             self.partsVm.guesses_changed(e.uid)
-            gone = sorted(failed & same)
             pp = ", ".join(map(str, changed))
             text = (f"Page {pp} was turned, so its part headings were looked for again: "
                     if len(changed) == 1 else
@@ -4166,13 +4233,16 @@ class Backend(QObject):
         said, self._existing_choice = self._existing_choice, ""
         choice = said or self.settings.if_split
         book_dir = self._book_dir_for(e.plan.pdf_path, self._options(e))
-        if choice in ("ask", "replace", "missing") and other_book_in(book_dir, e.plan.fingerprint):
-            # another PDF's export is there: never asked "Replace?", never written over (audit 2.9 F3)
-            self._start_export(e, "keep")
-            return
-        if _has_files(book_dir) and (choice == "ask" or (choice == "replace" and not said
-                                                         and self._changed_by_him(e))):
-            self._ask_existing(e, book_dir)     # "Already split: Replace" is no yes to losing his notes
+        try:
+            if choice in ("ask", "replace", "missing") and other_book_in(book_dir, e.plan.fingerprint):
+                # another PDF's export is there: never asked "Replace?", never written over (audit 2.9 F3)
+                choice = "keep"
+            elif _has_files(book_dir) and (choice == "ask" or (choice == "replace" and not said
+                                                               and self._changed_by_him(e))):
+                self._ask_existing(e, book_dir)     # "Already split: Replace" is no yes to losing his notes
+                return
+        except held.Busy:                # what is in the folder cannot be told: nothing is written over
+            self.message.emit(RECORD_BUSY)
             return
         self._start_export(e, choice)
 
@@ -4216,7 +4286,11 @@ class Backend(QObject):
         plan = copy.deepcopy(e.plan)       # he may keep editing while it writes
         there = self._book_dir_for(plan.pdf_path, self._options(e))
         self._export_note = ""
-        if choice in ("ask", "replace", "missing", "keep") and other_book_in(there, plan.fingerprint):
+        try:
+            theirs = choice in ("ask", "replace", "missing", "keep") and other_book_in(there, plan.fingerprint)
+        except held.Busy:                  # the export looks again, and refuses to write over anything
+            theirs = False
+        if theirs:
             choice = "keep"                # another PDF's files: a new folder, theirs untouched (F3)
             self._export_note = (f"{os.path.normpath(str(there))} holds the files of another PDF with "
                                  "the same name, so these went to a new folder.")
@@ -4341,8 +4415,11 @@ class Backend(QObject):
         if self.settings.if_split == "ask" and _has_files(
                 self._book_dir_for(e.plan.pdf_path, self.settings.export_options())):
             return batchwords.SPLIT, ""
-        if self.settings.if_split == "replace" and self._changed_by_him(e):
-            return batchwords.CHANGED, ""
+        try:
+            if self.settings.if_split == "replace" and self._changed_by_him(e):
+                return batchwords.CHANGED, ""
+        except held.Busy:
+            return batchwords.BLOCKED, RECORD_BUSY
         return "", ""
 
     def _next_in_batch(self) -> None:
@@ -4391,6 +4468,8 @@ class Backend(QObject):
         missing: list[Path] = []
         try:
             over, gone, missing, total, why = self._replace_lists(e)
+        except held.Busy:
+            raise                            # exportNow says so
         except Exception:  # noqa: BLE001  the list is a courtesy: never a reason not to ask
             log.exception("files to be replaced not listed")
             text.append("Replace: files with the same names as the new ones are overwritten, and the last "
@@ -4437,6 +4516,8 @@ class Backend(QObject):
         try:
             book_dir, jobs, _o = self._replace_jobs(e)
             return changed_by_him(jobs, book_dir)
+        except held.Busy:
+            raise
         except Exception:  # noqa: BLE001  said by the export itself, with the reason
             log.exception("his changes to the exported files not looked for")
             return []
@@ -4512,7 +4593,23 @@ class Backend(QObject):
         self.exportFinished.emit(text, result.status == ExportStatus.DONE)
 
     @Slot()
+    def openBookFolder(self) -> None:
+        """The ribbon's and the bar's "Open output folder": where the book in FRONT was exported, or
+        else where it will go (audit 2.16: it opened the last exported book's, whichever was in front)."""
+        e = self._entry()
+        if e is None:
+            self.openOutputFolder()
+            return
+        target = Path(self._out_dir_for(e.plan.pdf_path, self.settings.export_options())[0])
+        for folder in (e.exported_to, str(target), self.settings.output_dir):
+            if folder and os.path.isdir(folder):
+                self._open_folder(folder)
+                return
+        self.message.emit("The output folder does not exist yet.")
+
+    @Slot()
     def openOutputFolder(self) -> None:
+        """The result box's button: the folder just written."""
         folder = self._last_export_dir or self.settings.output_dir
         if not folder and self._entry():
             folder = str(Path(self._home_of(self._entry().plan.pdf_path)).parent)

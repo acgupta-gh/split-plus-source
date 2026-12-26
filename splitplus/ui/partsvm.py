@@ -73,7 +73,7 @@ class PartsEditor(QObject):
         # a row is a part (n = its number) or a dashed guess (guess True, n 0, rangeText its page):
         # the guesses are listed so he can see they exist and click to their page (10 Dec 2026:
         # on a 56-page chapter file the first guess was on p. 36 and the list showed none)
-        self._parts = DictListModel(["n", "key", "name", "rangeText", "selected", "guess", "off"], self)
+        self._parts = DictListModel(["n", "key", "name", "said", "rangeText", "selected", "guess", "off"], self)
         self._guesses_listed = 0
         backend.stateChanged.connect(self._follow)
         backend.settingsChanged.connect(self.changed)
@@ -350,6 +350,10 @@ class PartsEditor(QObject):
             parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1) + out, "selected": sel,
                                "guess": False, "off": False})
         guess_rows.sort(key=lambda r: r[0])
+        listed = parts_rows + [r for _at, r in guess_rows]
+        for r, text in zip(listed, partnames.told_apart(
+                [s.subsections[r["key"]] if r["key"] >= 0 else top_sub for r in listed])):
+            r["said"] = text                 # the printed heading, where two parts have one name
         if s.whole:
             guess_rows = []        # kept whole: one row, nothing to keep or name (the lines show grey on the pages)
         parts_rows += [row for _at, row in guess_rows]       # after the parts, in page order
@@ -586,7 +590,7 @@ class PartsEditor(QObject):
         A list name, or a spelling of one ("exercise", "Multiple Choice Questions"), is
         written as the list has it, with that name's kind; a name of his own keeps the
         part's kind (partnames.set_name). The other lines of the chapter are not touched."""
-        name = partnames.standard(name)[:80]
+        name = partnames.typed(name)[:80]
         s = self._section
         if s is None or (self._sel is None and not self._sel_top):
             return
@@ -613,8 +617,7 @@ class PartsEditor(QObject):
     @Slot(str, result=str)
     def nameHint(self, text: str) -> str:
         """The list name a typed name will be saved as ("" = it is saved as typed)."""
-        near = partnames.closest(text)
-        return near if near and near != " ".join(str(text or "").split()) else ""
+        return partnames.hint(text)
 
     @Slot(str, result=list)
     def nameChoices(self, text: str) -> list:

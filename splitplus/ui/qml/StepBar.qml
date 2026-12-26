@@ -314,6 +314,6 @@ Rectangle {
             onTriggered: app.exportAs(true)
         }
         MenuEntry { objectName: "stepMenuOutput"; text: "Folder, names and size…"; onTriggered: root.outputSettings() }
-        MenuEntry { text: "Open output folder"; onTriggered: app.openOutputFolder() }
+        MenuEntry { text: "Open output folder"; onTriggered: app.openBookFolder() }
     }
 }

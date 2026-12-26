@@ -343,8 +343,8 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
     rules = parts.get("rules")
     if isinstance(rules, dict) and rules:
         plan.parts_rules = {str(k): dict(v) for k, v in rules.items() if isinstance(v, dict)}
-        renamed = [k for k, v in plan.parts_rules.items() if v.get("short") and v.get("short") != k
-                   or v.get("cut") is False]
+        renamed = {k.partition("|")[0] for k, v in plan.parts_rules.items()
+                   if v.get("short") and v.get("short") != k.partition("|")[0] or v.get("cut") is False}
         if renamed:
             out.append(f"your parts plan put back ({len(renamed)} kind{'s' if len(renamed) != 1 else ''} of part)")
     return out
@@ -388,7 +388,7 @@ def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -
         title = str(d.get("title") or "")
         subs.append(SubSection(page, y, _subkind(str(d.get("kind") or "")), title,
                                Certainty.SURE, WHY_BOOK, short=str(d.get("short") or ""), by_hand=True,
-                               group=str(d.get("group") or "")))
+                               group=str(d.get("group") or ""), printed=str(d.get("printed") or "")))
         subs.sort(key=lambda sub: (sub.start_page, sub.start_y))
         name = str(d.get("short") or title or "a part")
         changes.append(f"p. {page}: your part line '{name}' put back")

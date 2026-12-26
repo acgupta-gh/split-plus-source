@@ -290,7 +290,7 @@ class Settings:
             lines = list(partnames.FIRST)
         out: list[str] = []
         for line in lines:
-            n = partnames.standard(line)[:60]
+            n = partnames.typed(line)[:60]
             if n and n.lower() not in {x.lower() for x in out}:
                 out.append(n)
         return out[:30]

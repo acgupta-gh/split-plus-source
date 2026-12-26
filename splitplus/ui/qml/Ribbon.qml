@@ -837,7 +837,7 @@ Rectangle {
                             objectName: "ribbonOpenOutput2"
                             glyph: ""; text: "Open folder"; compact: ribbon.compact
                             keyTip: "O"
-                            onClicked: app.openOutputFolder()
+                            onClicked: app.openBookFolder()
                         }
                     }
                 }

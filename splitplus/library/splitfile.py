@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ..export.exporter import MANIFEST_NAME
 from ..log import get_logger
+from . import held
 
 log = get_logger("splitplus.library")
 
@@ -42,7 +43,7 @@ def exported_info(pdf: str | Path) -> SplitFileInfo | None:
         try:
             if not record.is_file():
                 continue
-            data = json.loads(record.read_text(encoding="utf-8"))
+            data = json.loads(held.read_text(record))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
             log.warning("split record unreadable", extra={"path": str(record), "error": repr(e)})
             continue
