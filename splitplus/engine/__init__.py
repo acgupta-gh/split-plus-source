@@ -250,7 +250,8 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
         _say_unread(plan, sections, sorted({*lost, *reader.unread}), reader.ocr_error)
     elif plan.unread:
         plan.notes.append(f"Pages that could not be read: {', '.join(map(str, plan.unread))}.")
-        tidy.doubt_near_unread(sections, plan.unread)
+        if not used_bookmarks:      # the bookmarks say where chapters begin, whatever is on that page
+            tidy.doubt_near_unread(sections, plan.unread)
     try:
         toc = doc.get_toc()
     except Exception:

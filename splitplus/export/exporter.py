@@ -28,6 +28,7 @@ from .. import appinfo
 from ..fingerprint import fingerprint
 from ..log import get_logger
 from ..models import BookPlan, FixKind, Section, SectionKind, SubSection, at_top, top_line
+from ..pagecopy import CannotRead, cannot_read, read_failed, system_fault
 from ..pageedits import PageEdits, open_source
 from . import asbook, compress, index, naming, pages, safewrite, textlayer
 from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
@@ -763,7 +764,11 @@ class _OcrPool:
             with self._lock:
                 self._docs.append(d)
         t0 = time.perf_counter()
-        out = textlayer.ocr_words(d[p - 1], rot, tilt=tilt)
+        try:
+            out = textlayer.ocr_words(d[p - 1], rot, tilt=tilt)
+        finally:
+            if read_failed(d):                    # it saw white paper: no words, and nothing said
+                raise cannot_read(self._source)
         with self._lock:
             self.seconds += time.perf_counter() - t0
         return out
@@ -778,6 +783,8 @@ class _OcrPool:
                 return fut.result(timeout=0.2)
             except FuturesTimeout:
                 continue
+            except CannotRead:
+                raise
             except Exception as e:
                 from ..ocr import OcrUnavailable
                 if isinstance(e, OcrUnavailable):
@@ -798,7 +805,8 @@ class _OcrPool:
 class _Run:
     def __init__(self, src: pymupdf.Document, source: Path, book_dir: Path, plan: BookPlan,
                  o: ExportOptions, fixes: dict[int, pages.PageFixes], cleaner, progress, cancel,
-                 total_pages: int):
+                 total_pages: int, seen: os.stat_result, fp: str):
+        self.seen, self.fp = seen, fp      # the book's size, time and fingerprint before it was opened
         self.src, self.source, self.book_dir, self.plan, self.o = src, source, book_dir, plan, o
         self.spec = PRESETS[Preset(o.preset)]
         self.compression = Compression(o.compression)
@@ -816,6 +824,9 @@ class _Run:
         self.asbook = asbook.AsBook(source)
         self.unlike: list[int] = []        # book pages that look different in their file
         self.ocr_failed = ""               # Windows OCR not there: said once, not tried again
+        self.uncopyable: set[tuple] = set()    # (document, page, turn, cut) that cannot be copied; looked for only once a file failed
+        self.lost_text: set = set()        # pages whose picture has no text behind it
+        self.damaged: dict[str, set] = {}  # what became of the damaged pages (pages.PICTURE...) -> which
         self.index_paths: list[Path] = []
         self.book = ""                     # the book's display name, as used in the file names
         self.removed: list[Path] = []      # old files a Replace took away (not written again)
@@ -843,6 +854,150 @@ class _Run:
 
     def _save_group(self, items: list[pages.PageItem], folder: Path, title: str,
                     job: _Job | None = None) -> tuple[Path, int, str, list[str]]:
+        """One file made in the folder, not yet under its name. When that fails and a damaged page is
+        why, its stand-in is put into `items` and the file is made again."""
+        before = set(self.temps)
+        try:
+            return self._save_once(items, folder, title, job)
+        except _Cancelled:
+            raise
+        except Exception as e:
+            if system_fault(e) or not self._stand_ins(items, title):
+                raise                         # no page is to blame
+            log.warning("a file is made again without its damaged pages", extra={"file": title}, exc_info=True)
+        for t in self.temps - before:
+            safewrite.remove_quietly(t)
+        self.temps &= before
+        return self._save_once(items, folder, title, job)
+
+    def _stand_ins(self, items: list[pages.PageItem], title: str) -> bool:
+        """Every page of the file that cannot be copied gets its stand-in. False: there is none.
+
+        A page is called damaged only when it cannot be copied out of the PDF opened afresh either,
+        and the whole PDF could be read from the disk just before and just after. A book whose drive
+        is gone fails page by page too: its good old files would be replaced by pages saying "damaged"."""
+        def key(it: pages.PageItem) -> tuple:
+            return id(it.doc), it.doc_page if it.doc is not None else it.page, it.rotate, it.y0, it.y1
+
+        ks = [k for k, it in enumerate(items) if it.image is None]
+        bad = [k for k in ks if key(items[k]) in self.uncopyable]
+        rest = [k for k in ks if k not in set(bad)]
+
+        def able(doc: pymupdf.Document, some: list[int]) -> bool:
+            self._check_cancel()
+            self._tick(f"{title}: looking for a damaged page")
+            return pages.can_copy(doc, [items[k] for k in some])
+
+        self._read_whole()
+        # by halves; all of them failed together already, unless some are known to be damaged
+        look = [rest] if bad or len(rest) < 2 else [rest[:len(rest) // 2], rest[len(rest) // 2:]]
+        new: list[int] = []
+        while look:
+            some = look.pop(0)
+            if not some or able(self.src, some):
+                continue
+            if len(some) == 1:
+                new += some
+            else:
+                look[0:0] = [some[:len(some) // 2], some[len(some) // 2:]]
+        if new:
+            with pymupdf.open(self.source) as fresh:      # (his rescans are in memory: no disk can fail them)
+                for k in new[:10] + new[10:][-10:]:       # a book of nothing but damaged pages: 20 of them will do
+                    # twice: out of a PDF just opened the library may copy a damaged page the first
+                    # time, with most of it missing and nothing said
+                    if able(fresh, [k]) and able(fresh, [k]):
+                        return False          # it can be copied: something else went wrong for a while
+            self._read_whole()
+        for k in sorted(bad + new):
+            self._check_cancel()
+            it = items[k]
+            self.uncopyable.add(key(it))
+            items[k] = pages.stand_in(self.src, it, self.spec)
+            self._note_damaged(items[k], items[k].damaged)
+            if items[k].damaged == pages.PICTURE and not items[k].words:
+                self.lost_text.add(it.source_name or it.page)
+        return bool(bad or new)
+
+    def _read_whole(self) -> None:
+        """Raises when the book cannot be read from the disk to its end."""
+        try:
+            with open(self.source, "rb") as f:
+                while f.read(1 << 24):
+                    self._check_cancel()
+        except OSError as e:
+            raise CannotRead(f"{cannot_read(self.source)} ({_why(e)})") from e
+
+    def _check_book(self) -> None:
+        """Before a finished file goes under its name (over a good old one, in a Replace): could the
+        book be read all the time, and is it still the same file? What was made from a book whose
+        disk failed, or which another program cut short, has white pages where it had print."""
+        if read_failed(self.src):
+            raise cannot_read(self.source)
+        for again in (True, True, False):
+            try:
+                now = self.source.stat()
+                same = (now.st_size, now.st_mtime_ns) == (self.seen.st_size, self.seen.st_mtime_ns)
+                if not same and (now.st_size != self.seen.st_size or fingerprint(self.source) != self.fp):
+                    raise CannotRead(f"'{self.source.name}' was changed by another program while it was being exported")
+                self.seen = now               # only its date changed
+                return
+            except CannotRead:
+                raise
+            except OSError as e:
+                if not again:
+                    raise CannotRead(f"{cannot_read(self.source)} ({_why(e)})") from e
+                time.sleep(0.3)
+
+    def _note_damaged(self, it: pages.PageItem, how: str) -> None:
+        self.damaged.setdefault(how, set()).add(it.source_name or it.page)
+
+    def _prepare(self, doc: pymupdf.Document, no: int, p: int, fx: pages.PageFixes, cleaner,
+                 y0: float = 0.0, y1: float = 1.0, source_name: str = "") -> pages.PageItem:
+        """pages.prepare; a damaged page that cannot be drawn, so not cleaned or straightened either,
+        is copied as it is. no: the page in doc; p: the book page it stands for."""
+        try:
+            it = pages.prepare(doc, no, fx, self.spec, cleaner, self.cap > 0, y0, y1)
+        except (pages.CleanerError, _Cancelled):
+            raise
+        except Exception as e:
+            if system_fault(e) or pages.can_draw(doc, no):
+                raise                         # not the page's fault
+            log.warning("a damaged page is copied as it is", extra={"page": no}, exc_info=True)
+            it = pages.PageItem(page=p, rotate=fx.rotate % 360, y0=y0, y1=y1, base_bytes=pages.PAGE_OVERHEAD,
+                                source_name=source_name, damaged=pages.AS_IS)
+            self._note_damaged(it, it.damaged)
+        read_failed(doc)                          # asked now, while the library's words about it are there
+        return it
+
+    def _say_damaged(self) -> None:
+        """The damaged pages, named in the result."""
+        out = {how: set(which) for how, which in self.damaged.items()}
+        out[pages.AS_IS] = out.get(pages.AS_IS, set()) - out.get(pages.PICTURE, set()) - out.get(pages.NOTICE, set())
+        no_text = "" if not self.lost_text else " (text in a picture cannot be searched or copied)"
+        for how, one, many in (
+                (pages.PICTURE, "it could not be copied, so a picture of it is in its place" + no_text,
+                 "they could not be copied, so pictures of them are in their place" + no_text),
+                (pages.NOTICE, "it could not be copied or drawn, so a page saying so is in its place",
+                 "they could not be copied or drawn, so pages saying so are in their place"),
+                (pages.AS_IS, "it was copied as it is, not cleaned or straightened",
+                 "they were copied as they are, not cleaned or straightened")):
+            which = out.get(how)
+            if not which:
+                continue
+            log.warning("damaged pages", extra={"what": how, "pages": [str(x) for x in which][:50]})
+            nos, names = sorted(x for x in which if isinstance(x, int)), sorted(x for x in which if isinstance(x, str))
+            more = "" if len(nos) <= 8 else f" and {len(nos) - 8} more"
+            if nos:
+                text = _pp(nos[:8]) + more
+                self.warnings.append(f"{text[0].upper()}{text[1:]} {'is' if len(nos) == 1 else 'are'} damaged in the PDF: "
+                                     f"{one if len(nos) == 1 else many}.")
+            if names:
+                more = "" if len(names) <= 8 else f"; and {len(names) - 8} more"
+                self.warnings.append(f"Damaged in the pages you replaced or added: {'; '.join(names[:8])}{more}. "
+                                     f"{(one if len(names) == 1 else many).capitalize()}.")
+
+    def _save_once(self, items: list[pages.PageItem], folder: Path, title: str,
+                   job: _Job | None = None) -> tuple[Path, int, str, list[str]]:
         doc = pages.build(self.src, items)
         tmp = safewrite.temp_path_in(folder)
         self.temps.add(tmp)
@@ -914,25 +1069,25 @@ class _Run:
         tilt = 0.0 if inserted else float(self.plan.page_edits.tilt.get(p, 0.0) or 0.0)
         # his turn of the rescan in All pages is a turn of the page (review #1): the page's old
         # turns were taken off when he replaced it, so what is left there is his turn of the rescan
-        it = pages.prepare(doc, src.page, pages.PageFixes(rotate=(src.rotate + turn) % 360, tilt=tilt),
-                           self.spec, None, self.cap > 0)
+        it = self._prepare(doc, src.page, p, pages.PageFixes(rotate=(src.rotate + turn) % 360, tilt=tilt), None,
+                           source_name=src.name)
         it.turned = (src.rotate + turn) % 360
         it.doc, it.doc_page, it.page, it.seg, it.inserted = doc, src.page, p, si, inserted
         it.source_name = src.name
-        it.words = self._rescan_words(doc[src.page - 1], it.turned, tilt)
+        it.words = self._rescan_words(doc, src.page, it.turned, tilt)
         return it
 
-    def _rescan_words(self, page: pymupdf.Page, rotate: int, tilt: float) -> list[textlayer.Word] | None:
+    def _rescan_words(self, doc: pymupdf.Document, no: int, rotate: int, tilt: float) -> list[textlayer.Word] | None:
         """Searchable text for a page of his rescan file, as the book's own scanned
         pages get it (2.11, review #12: a rescanned page went out with no words).
         Read here, one page at a time: a book has a few rescanned pages at most."""
         if not self.o.searchable_text or self.ocr_failed:
             return None
-        if not (tilt or textlayer.needs_text(page)):
+        if not (tilt or textlayer.needs_text(doc, no)):
             return None
         self._check_cancel()
         try:
-            return textlayer.ocr_words(page, rotate, tilt=tilt) or None
+            return textlayer.ocr_words(doc[no - 1], rotate, tilt=tilt) or None
         except Exception as e:  # noqa: BLE001  the page is still right without its hidden text
             from ..ocr import OcrUnavailable
             if isinstance(e, OcrUnavailable):
@@ -961,7 +1116,7 @@ class _Run:
             elif fx.drop:
                 dropped.append(p)
             else:
-                it = pages.prepare(self.src, p, fx, self.spec, self.cleaner, self.cap > 0, y0, y1)
+                it = self._prepare(self.src, p, p, fx, self.cleaner, y0, y1)
                 it.seg = si
                 if self.ocr is not None:
                     it.words = self.ocr.words(p, self._check_cancel)
@@ -998,6 +1153,7 @@ class _Run:
                                      f"{size / 1048576:.1f} MB, bigger than the {self.o.max_mb} MB cap")
             saved.append((tmp, size, sha, group, marks))
 
+        self._check_book()
         many = len(saved) > 1
         for n, (tmp, size, sha, group, marks) in enumerate(saved, start=1):
             stem = f"{job.stem} - Part {n}" if many else job.stem
@@ -1242,8 +1398,13 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
             if fx is not None and fx.drop:
                 continue
             clean = pages.picture_step(fx.tilt if fx else 0.0, cleaner if (fx is not None and fx.clean) else None)
-            y, _why = cutline.snap(cutline.page_gaps(src[p0 - 1], fx.rotate if fx else 0, clean=clean),
-                                   y0, reach=0.0)
+            try:
+                gaps = cutline.page_gaps(src[p0 - 1], fx.rotate if fx else 0, clean=clean)
+            except Exception:
+                if pages.can_draw(src, p0):
+                    raise
+                continue        # a damaged page that cannot be drawn: no print to cut through
+            y, _why = cutline.snap(gaps, y0, reach=0.0)
             if y is None:
                 name = s.title or (f"Chapter {s.number}" if s.number else "a chapter")
                 raise _Refused(f"The part line on page {p0} of “{name}” cuts through printed text on the "
@@ -1662,6 +1823,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 raise _Refused("The chapter plan has problems: " + "; ".join(problems) + ".")
             if not source.is_file():
                 raise _Refused(f"The book '{source.name}' was not found.")
+            seen = source.stat()
             fp = fingerprint(source)
             if fp != plan.fingerprint:
                 raise _Refused(f"'{source.name}' is not the file this plan was made for (it has changed "
@@ -1736,7 +1898,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
         except Busy:
             raise _Refused(f"{RECORD_BUSY} Nothing was written.")
 
-        run = _Run(src, source, book_dir, plan, o, fixes, cleaner, progress, cancel, total_pages)
+        run = _Run(src, source, book_dir, plan, o, fixes, cleaner, progress, cancel, total_pages, seen, fp)
         run.book = book
         run.sources = sources
         was: bytes | None = None            # the folder's record before a Replace began
@@ -1748,7 +1910,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 # even when it had a text layer (else it would lose its hidden text)
                 todo = {p: ((fixes[p].rotate, fixes[p].tilt) if p in fixes else (0, 0.0)) for p in exported
                         if not (p in fixes and fixes[p].drop)
-                        and ((p in fixes and fixes[p].tilt) or textlayer.needs_text(src[p - 1]))}
+                        and ((p in fixes and fixes[p].tilt) or textlayer.needs_text(src, p))}
                 if todo:
                     run.ocr = _OcrPool(source, todo)
             book_dir.mkdir(parents=True, exist_ok=True)
@@ -1765,7 +1927,14 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 run.current = MANIFEST_NAME
                 was = _mark_being_replaced(jobs, book_dir, old_files)
             for job in jobs:
-                run.write_job(job)
+                try:
+                    run.write_job(job)
+                except (_Cancelled, CannotRead):
+                    raise
+                except Exception as e:
+                    if read_failed(src):          # whatever went wrong, that is why
+                        raise cannot_read(source) from e
+                    raise
             if run.ocr is not None:
                 if run.ocr.failed and not run.ocr_failed:     # a rescanned page may have said it already
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
@@ -1785,6 +1954,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 log.warning("pages look different from the book", extra={"pages": ps[:50], "count": len(ps)})
                 run.warnings.append(f"Some pages do not look quite as they do in the book ({_pp(ps[:8])}"
                                     f"{' ...' if len(ps) > 8 else ''}): check their colours, buttons and notes.")
+            run._say_damaged()
             gone: list[Path] = []
             if old_files:
                 stale: list[Path] = []
@@ -1807,6 +1977,14 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
             return finish(ExportStatus.CANCELLED,
                           f"Export cancelled. {len(run.files)} finished file(s) kept; "
                           "the file in progress was removed.", manifest)
+        except CannotRead as e:
+            run.cleanup()
+            log.error("export stopped: the book cannot be read", exc_info=True,
+                      extra={"book": source.name, "file": run.current})
+            _record_stopped(run, ExportStatus.FAILED, fp, o, old_files, was)
+            return finish(ExportStatus.FAILED,
+                          f"The export stopped: {e}. {len(run.files)} finished file(s) "
+                          "kept; nothing half-written was left behind.")
         except OSError as e:
             run.cleanup()
             log.error("export failed writing a file", exc_info=True,

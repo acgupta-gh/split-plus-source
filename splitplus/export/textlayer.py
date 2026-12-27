@@ -33,12 +33,16 @@ class Word:
     y1: float
 
 
-def needs_text(page: pymupdf.Page) -> bool:
-    """A scanned picture page with no text layer of its own."""
-    if page.get_text("text").strip():
+def needs_text(doc: pymupdf.Document, page_no: int) -> bool:
+    """A scanned picture page with no text layer of its own. (A damaged page that cannot be asked: no.)"""
+    try:
+        page = doc[page_no - 1]
+        if page.get_text("text").strip():
+            return False
+        area = abs(page.rect)
+        return any(abs(pymupdf.Rect(i["bbox"]) & page.rect) >= 0.5 * area for i in page.get_image_info())
+    except Exception:  # noqa: BLE001
         return False
-    area = abs(page.rect)
-    return any(abs(pymupdf.Rect(i["bbox"]) & page.rect) >= 0.5 * area for i in page.get_image_info())
 
 
 def ocr_words(page: pymupdf.Page, rotate: int = 0, dpi: int = OCR_DPI, tilt: float = 0.0) -> list[Word]:

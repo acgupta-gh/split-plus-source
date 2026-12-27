@@ -9,10 +9,14 @@ unless it must be re-saved:
 Pages with real text or drawings are never turned into pictures by a preset.
 A preset re-save that would come out no smaller than the original page is
 dropped and the page is copied instead (old bilevel scans are already tiny).
+A DAMAGED page, which the PDF library cannot copy, goes out as a picture of
+itself, or as a page saying that it is damaged (stand_in): one such page used
+to end the whole export (27 Dec 2026). It is looked for only once a file could
+not be made (can_copy), so a good book never pays for it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import cv2
@@ -20,7 +24,7 @@ import numpy as np
 import pymupdf
 
 from ..log import get_logger
-from ..pagecopy import copy_pages
+from ..pagecopy import copy_pages, system_fault
 from . import textlayer
 from .options import PresetSpec
 
@@ -66,6 +70,7 @@ class PageItem:
     inserted: bool = False
     turned: int = 0                    # a rescan's whole turn (his), for the record
     source_name: str = ""              # "rescan.pdf, page 2" for the record
+    damaged: str = ""                  # what became of a damaged page: PICTURE, NOTICE or AS_IS
 
     @property
     def cut(self) -> bool:
@@ -86,27 +91,34 @@ def _stream_len(doc: pymupdf.Document, xref: int) -> int:
 
 
 def page_resources(doc: pymupdf.Document, page: pymupdf.Page) -> tuple[int, dict[int, int]]:
-    """(bytes of the page's own content, {picture/form xref: bytes})."""
+    """(bytes of the page's own content, {picture/form xref: bytes}). An estimate only: a
+    damaged page whose pictures cannot be listed counts for what could be."""
     base = PAGE_OVERHEAD
-    for x in page.get_contents():
-        base += _stream_len(doc, x)
     shared: dict[int, int] = {}
-    for img in page.get_images(full=True):
-        shared[int(img[0])] = _stream_len(doc, int(img[0]))
-    for xo in page.get_xobjects():
-        shared.setdefault(int(xo[0]), _stream_len(doc, int(xo[0])))
+    try:
+        for x in page.get_contents():
+            base += _stream_len(doc, x)
+        for img in page.get_images(full=True):
+            shared[int(img[0])] = _stream_len(doc, int(img[0]))
+        for xo in page.get_xobjects():
+            shared.setdefault(int(xo[0]), _stream_len(doc, int(xo[0])))
+    except Exception:  # noqa: BLE001
+        log.warning("a page's size could not be estimated", exc_info=True)
     return base, shared
 
 
 def is_scanned(page: pymupdf.Page) -> bool:
-    if page.get_text("text").strip():
-        return False
-    area = abs(page.rect)
-    if area <= 0:
-        return False
-    for info in page.get_image_info():
-        if abs(pymupdf.Rect(info["bbox"]) & page.rect) >= 0.5 * area:
-            return True
+    try:
+        if page.get_text("text").strip():
+            return False
+        area = abs(page.rect)
+        if area <= 0:
+            return False
+        for info in page.get_image_info():
+            if abs(pymupdf.Rect(info["bbox"]) & page.rect) >= 0.5 * area:
+                return True
+    except Exception:  # noqa: BLE001  a damaged page: a preset does not touch it
+        log.warning("a page could not be asked whether it is a scan", exc_info=True)
     return False
 
 
@@ -223,6 +235,102 @@ def prepare(doc: pymupdf.Document, page_no: int, fx: PageFixes, spec: PresetSpec
     return item
 
 
+# ------------------------------------------------------------- a damaged page
+
+PICTURE, NOTICE, AS_IS = "picture", "notice", "as it is"
+A4 = (595.0, 842.0)
+MOST_PIXELS = 7000       # the long side of a stand-in picture: a poster-sized page must not fill the memory
+BIG_PICTURE = 2_000_000  # bytes: a stand-in larger than this may lose a little sharpness
+NOTHING_DARKER = 225     # a picture with no pixel darker than this shows nothing
+
+
+def can_copy(src: pymupdf.Document, items: list[PageItem]) -> bool:
+    """Whether these pages can be put into a file, turned and cut as they are to be."""
+    try:
+        with build(src, items) as out:
+            out.tobytes(garbage=3)
+        return True
+    except Exception as e:
+        if system_fault(e):
+            raise
+        if len(items) == 1:
+            log.warning("a damaged page: it cannot be copied", extra={"page": items[0].page}, exc_info=True)
+        return False
+
+
+def can_draw(doc: pymupdf.Document, page_no: int) -> bool:
+    try:
+        doc[page_no - 1].get_pixmap(dpi=40)
+        return True
+    except Exception as e:
+        if system_fault(e):
+            raise
+        return False
+
+
+def stand_in(src: pymupdf.Document, it: PageItem, spec: PresetSpec) -> PageItem:
+    """What goes out in place of a page that cannot be copied: the same page as a picture, turned
+    and cut as the copy would have been, or (nothing of it can be drawn) a page that says so. Never
+    a white page: that would look like an empty one."""
+    doc, no = (it.doc, it.doc_page) if it.doc is not None else (src, it.page)
+    w, h = A4
+    img = None
+    try:
+        page = doc[no - 1]
+        if all(36 <= x <= 14400 for x in (page.rect.width, page.rect.height)):     # else its size is damaged too
+            w, h = page.rect.width, page.rect.height
+            dpi = max(1, min(_picture_dpi(page, spec), int(MOST_PIXELS * 72 / max(w, h))))
+            img = render(page, dpi, it.rotate, gray=spec.grayscale)
+            if int(img.min()) >= NOTHING_DARKER:
+                img = None
+    except Exception as e:
+        if system_fault(e):
+            raise
+        log.warning("a damaged page: it cannot be drawn", extra={"page": no}, exc_info=True)
+        img = None
+    if it.rotate % 360 in (90, 270):
+        w, h = h, w
+    how = PICTURE if img is not None else NOTICE
+    if img is None:
+        h *= it.y1 - it.y0
+        img = _notice(it, w, h)
+    elif it.cut:
+        n = img.shape[0]
+        a = int(round(it.y0 * n))
+        img = np.ascontiguousarray(img[a:max(a + 1, int(round(it.y1 * n)))])
+        h *= it.y1 - it.y0
+    data = encode(img, spec, png=spec.dpi == 0 or how == NOTICE)
+    if len(data) > BIG_PICTURE and spec.dpi == 0:       # a page of photographs
+        data = min(data, encode(img, replace(spec, quality=90), png=False), key=len)
+    return replace(it, image=data, width=w, height=h, rotate=0, damaged=how,
+                   words=it.words if how == PICTURE else None, base_bytes=len(data) + PAGE_OVERHEAD, shared={})
+
+
+def _picture_dpi(page: pymupdf.Page, spec: PresetSpec) -> int:
+    try:
+        own = source_dpi(page)
+    except Exception:  # noqa: BLE001
+        own = None
+    if spec.dpi > 0:
+        return min(spec.dpi, own) if own else spec.dpi
+    return max(150, min(300, own)) if own else 200
+
+
+def _notice(it: PageItem, w: float, h: float) -> np.ndarray:
+    """A page of w x h points that says why the book's page is not here."""
+    what = it.source_name or f"Page {it.page} of the book"
+    text = (f"{what} is damaged in the PDF.\n\nIt could not be copied or drawn, so this page stands in its place. "
+            "Nothing else in this file is affected.")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=w, height=h)
+        edge = min(w, h) * 0.08
+        box = pymupdf.Rect(edge, edge, w - edge, h - edge)
+        size = 16.0
+        while page.insert_textbox(box, text, fontsize=size) < 0 and size > 3:      # < 0: it did not fit, nothing written
+            size *= 0.85
+        return render(page, 150, 0, gray=True)
+
+
 def pack(items: list[PageItem], budget: float, scale: float = 1.0) -> list[list[PageItem]]:
     """Split pages, in order, into groups whose estimated size fits budget.
     Pictures shared between pages are counted once per group."""
@@ -269,8 +377,12 @@ def build(doc: pymupdf.Document, items: list[PageItem]) -> pymupdf.Document:
             while (j + 1 < len(items) and items[j + 1].image is None
                    and where(items[j + 1])[0] is d and where(items[j + 1])[1] == where(items[j])[1] + 1):
                 j += 1
+            base = len(out)
+            if where(items[j])[1] > d.page_count:       # the library would copy the last page in its place
+                raise RuntimeError(f"page {where(items[j])[1]} is not in the file")
             copy_pages(out, d, first - 1, where(items[j])[1] - 1)
-            base = len(out) - (j - i + 1)
+            if len(out) != base + j - i + 1:      # the book says it has more pages than are there
+                raise RuntimeError(f"only {len(out) - base} of {j - i + 1} pages from page {first} could be copied")
             for k in range(i, j + 1):
                 p = out[base + (k - i)]
                 if items[k].rotate:

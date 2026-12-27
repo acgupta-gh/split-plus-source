@@ -28,6 +28,7 @@ import numpy as np
 import pymupdf
 
 from ..log import get_logger
+from ..pagecopy import system_fault
 from ..workerguard import exit_with_parent, stop_workers
 from .text import dense, letters, readable
 
@@ -215,41 +216,49 @@ class PageReader:
                 if self.cancelled():
                     return
                 self.progress(0.25 * i / self.n, "Reading the text layer")
-            pg = self.doc[i]
-            p = self.pages[i]
-            r = pg.rect
-            p.landscape = r.width > r.height * 1.05
             try:
-                txt = pg.get_text()
-            except Exception:  # a damaged page: treat as a picture
-                txt = ""
-            p.chars = len(txt.strip())
-            if p.chars >= TEXT_MIN:
+                self.doc[i]
+            except Exception as e:
+                if system_fault(e):         # the file is gone, not this page: say so, as always
+                    raise
+            try:
+                self._read_text(i)
+            except Exception:
+                # a damaged page: not an empty one. Its picture may still be read; if not, it stays
+                # unread and is named (27 Dec 2026: it was called blank, and nothing was said)
+                log.warning("text layer not read", extra={"page": i + 1}, exc_info=True)
+                self.pages[i] = Page(no=i + 1, landscape=self.pages[i].landscape, picture=True)
+                self.unread.add(i + 1)
+        self._drop_watermark()
+
+    def _read_text(self, i: int) -> None:
+        pg = self.doc[i]
+        p = self.pages[i]
+        r = pg.rect
+        p.landscape = r.width > r.height * 1.05
+        txt = pg.get_text()
+        p.chars = len(txt.strip())
+        if p.chars >= TEXT_MIN:
+            p.src = "text"
+            p.rows = text_rows(pg)
+            p.full = True
+        else:
+            p.picture = True
+            try:
+                has_img = bool(pg.get_images(full=False))
+            except Exception:
+                has_img = True
+            p.blank = not has_img and p.chars == 0 and not pg.get_drawings()
+            if p.blank and _page_broken(pg):
+                raise ValueError("the page is damaged")     # white paper, but no blank page
+            if not has_img and len(letters(txt)) >= 6:
+                # a page of a few words and no picture (a "PART B" divider
+                # in a text-layer book): its text is all there is to read
+                p.picture = False
                 p.src = "text"
                 p.rows = text_rows(pg)
                 p.full = True
-            else:
-                p.picture = True
-                try:
-                    has_img = bool(pg.get_images(full=False))
-                except Exception:
-                    has_img = True
-                drawings = 0
-                if not has_img:
-                    try:
-                        drawings = len(pg.get_drawings())
-                    except Exception:
-                        drawings = 0
-                p.blank = not has_img and drawings == 0 and p.chars == 0
-                if not has_img and len(letters(txt)) >= 6:
-                    # a page of a few words and no picture (a "PART B" divider
-                    # in a text-layer book): its text is all there is to read
-                    p.picture = False
-                    p.src = "text"
-                    p.rows = text_rows(pg)
-                    p.full = True
-            p.words_top = sum(len(letters(rw.text)) for rw in p.top())
-        self._drop_watermark()
+        p.words_top = sum(len(letters(rw.text)) for rw in p.top())
 
     def _drop_watermark(self) -> None:
         """A text layer that is (nearly) the same short text on most pages is a
@@ -400,13 +409,17 @@ class PageReader:
         """Time a few strip renders: JPEG-2000 / colour scans are 5-10x slower
         than fax-style (CCITT / JBIG2) scans, and only they need processes."""
         sample = pages[len(pages) // 3: len(pages) // 3 + 4]
-        t = time.perf_counter()
+        took = []
         for no in sample:
+            t = time.perf_counter()
             try:
                 render_strips(self.doc[no - 1], False)
-            except Exception:
-                return False
-        per_page = (time.perf_counter() - t) / max(1, len(sample))
+            except Exception:       # a damaged page says nothing about the others
+                continue
+            took.append(time.perf_counter() - t)
+        if not took:
+            return False
+        per_page = sum(took) / len(took)
         log.info("render cost", extra={"seconds_per_page": round(per_page, 3)})
         return per_page >= SLOW_RENDER
 
@@ -577,6 +590,8 @@ def render_strips(pg: pymupdf.Page, whole: bool):
     full = np.ascontiguousarray(_gray(pix))
     H, W = full.shape
     ink = _ink_share(full)
+    if ink in (0.0, 1.0) and _picture_failed(pg, white=ink == 0.0, plain=int(full.min()) == int(full.max())):
+        raise ValueError("its picture is damaged")      # drawn all white or all black: that is not an empty page
     if whole:
         return full, H, W, [(0, H, 0)], ink, True
     t_h = round(H * TOP)
@@ -589,6 +604,31 @@ def render_strips(pg: pymupdf.Page, whole: bool):
             return full, H, W, [(0, H, 0)], ink, True
         return None, H, W, [], ink, False
     return img, H, W, [(0, t_h, 0), (t_h + 24, t_h + 24 + bot.shape[0], b0)], ink, False
+
+
+def _picture_failed(pg: pymupdf.Page, white: bool, plain: bool) -> bool:
+    """The PDF library says, as it draws the page, that it could not draw a picture of it. It says
+    so only the first time (it keeps what it has drawn), so the page is drawn afresh.
+    On an all-white page only a real error counts, and only when it is one plain white: many
+    scanners leave a picture's end mark out, which the library mentions and draws rightly, and a
+    blank page of such a book is a blank page. Nothing can be read on an all-black one anyway."""
+    from ..quality.page import besides_syntax, picture_failed
+    from ..pagecopy import fresh_warnings
+    if (white and not plain) or not pg.get_images(full=False):
+        return _page_broken(pg) if white and plain else False
+    pymupdf.TOOLS.store_shrink(100)
+    fresh_warnings(pg.parent)
+    pg.get_pixmap(dpi=20)
+    said = pymupdf.TOOLS.mupdf_warnings()
+    return (besides_syntax(said) or _page_broken(pg)) if white else picture_failed(said)
+
+
+def _page_broken(pg: pymupdf.Page) -> bool:
+    from ..quality.page import page_broken
+    from ..pagecopy import fresh_warnings
+    fresh_warnings(pg.parent)
+    pg.get_pixmap(dpi=20)
+    return page_broken(pg, pymupdf.TOOLS.mupdf_warnings())
 
 
 MIDPAGE_INK = 0.0015     # print enough to be worth reading whole when the strips are empty

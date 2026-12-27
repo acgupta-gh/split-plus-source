@@ -282,6 +282,61 @@ def picture_failed(warnings: str) -> bool:
     return bool(_PICTURE_FAILED.search(warnings or ""))
 
 
+# what it says when the page itself is broken, not a picture of it: then too it draws white paper
+_NO_CONTENT = re.compile(r"content stream is not a stream", re.I)
+_NOT_PACKED_RIGHT = re.compile(r"zlib|flate|lzw|ascii85|ahx|run ?length", re.I)
+_NOT_THERE = re.compile(r"cannot find (\w+) resource", re.I)
+A_FEW_BYTES = 100       # a page with print on it says more; a blank page may hold a stray word or two
+_RESOURCES = ("XObject", "Font", "ColorSpace", "ExtGState", "Pattern", "Shading", "Properties")
+
+
+def besides_syntax(said: str) -> bool:
+    """Whether an error is named that is not about the page's own few words (a blank page may hold
+    a stray one): a picture of it that could not be read."""
+    return any("error:" in x and not x.startswith("syntax error") for x in (said or "").splitlines())
+
+
+def besides_not_there(said: str) -> str:
+    """The warnings without those that something the page names is not in its list, and the general
+    remark that follows them."""
+    return "\n".join(x for x in (said or "").splitlines()
+                     if not _NOT_THERE.search(x) and not x.startswith("encountered syntax errors"))
+
+
+def page_broken(page, said: str) -> bool:
+    """Asked of a page drawn as white paper; said: the library's warnings as it was drawn. True: what
+    was on it is lost, so it is no blank page (27 Dec 2026: such pages were left out, and nothing said)."""
+    from ..pagecopy import read_failed
+
+    said, doc = said or "", page.parent
+    if _NO_CONTENT.search(said) or read_failed(doc, said):    # (after a failed read no white page can be believed)
+        return True
+    if "syntax error" in besides_not_there(said) or _NOT_PACKED_RIGHT.search(said):
+        try:
+            pieces = [(len(doc.xref_stream_raw(x) or b""), len(doc.xref_stream(x) or b"")) for x in page.get_contents()]
+        except Exception:  # noqa: BLE001  not even that
+            return True
+        if "syntax error" in besides_not_there(said) and sum(read for _, read in pieces) > A_FEW_BYTES:
+            return True
+        if any(written > A_FEW_BYTES and read < written for written, read in pieces):
+            return True                 # unpacked it is larger, not smaller: the rest is lost
+    if any(what in ("XObject", "Font") for what in _NOT_THERE.findall(said)):
+        # something it names is missing. On a page that has its list of things that is a watermark
+        # left out on every page of the book (a real blank page of his: only cutting marks on it)
+        x, (kind, value) = page.xref, doc.xref_get_key(page.xref, "Resources")
+        for _ in range(20):             # or on the entry above it, for many pages at once
+            up = doc.xref_get_key(x, "Parent")
+            if kind != "null" or up[0] != "xref":
+                break
+            x = int(up[1].split()[0])
+            kind, value = doc.xref_get_key(x, "Resources")
+        there = doc.xref_get_keys(int(value.split()[0])) if kind == "xref" else re.findall(r"/(\w+)", value)
+        if not set(there) & set(_RESOURCES):
+            return True
+    # an entry with nothing in it: a real blank page says at least what it is
+    return all(doc.xref_get_key(page.xref, k)[0] == "null" for k in ("Type", "MediaBox", "Contents", "Resources"))
+
+
 SCANNED_COVER = 0.5     # share of the page under pictures for it to count as scanned
 
 
@@ -324,6 +379,8 @@ def analyse_pdf_page(doc, index: int, dpi: int = WORK_DPI, audit: bool = False,
 
     import pymupdf
 
+    from ..pagecopy import fresh_warnings, read_failed
+
     t0 = time.perf_counter()
     m = PageMetrics(page=index + 1)
     # test hook only: never active in the installed (frozen) app, and a stray
@@ -339,9 +396,10 @@ def analyse_pdf_page(doc, index: int, dpi: int = WORK_DPI, audit: bool = False,
         m.scanned = m.has_images and picture_cover(page) >= SCANNED_COVER
         m.text_chars, m.text_rotation, m.text_rotation_share, m.says_blank, words = text_layer_info(page)
         m._words = words            # kept off the dataclass, like _sig: only the audit needs it
-        pymupdf.TOOLS.reset_mupdf_warnings()
+        fresh_warnings(doc)
         pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
         said = pymupdf.TOOLS.mupdf_warnings()
+        read_failed(doc, said)
         gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
         if pix.stride != pix.width:
             gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, : pix.width]
@@ -349,6 +407,8 @@ def analyse_pdf_page(doc, index: int, dpi: int = WORK_DPI, audit: bool = False,
         if m.has_images and (m.clusters == 0 or m.small_mark_only) and picture_failed(said):
             # a damaged picture is drawn as white paper: that is not a blank page (26 Dec 2026)
             raise ValueError(f"its picture is damaged: {said.splitlines()[0]}")
+        if (m.clusters == 0 or m.small_mark_only) and m.text_chars < 15 and page_broken(page, said):
+            raise ValueError(f"the page is damaged: {(said or 'there is nothing in it').splitlines()[0]}")
         if m.small_mark_only and m.text_chars < 15:
             m.mark_number = mark_reads_as_number(page, gray, m, use_ocr)
         if audit:

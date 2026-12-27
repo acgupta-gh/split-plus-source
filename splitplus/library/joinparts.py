@@ -32,7 +32,7 @@ from splitplus import appinfo
 from splitplus.export import safewrite
 from splitplus.fingerprint import FINGERPRINT_BYTES
 from splitplus.log import get_logger
-from splitplus.pagecopy import copy_pages
+from splitplus.pagecopy import CannotRead, copy_pages
 
 log = get_logger(__name__)
 
@@ -441,6 +441,8 @@ def join_parts(paths, out_path, drop=(), progress: Progress = None,
         log.info("parts joined", extra={"parts": len(paths), "pages": book.total_pages,
                                         "dropped": len(dropped)})
         return book
+    except CannotRead as e:
+        raise JoinError(f"{e}. Nothing was written.") from e
     finally:
         if out is not None:
             out.close()

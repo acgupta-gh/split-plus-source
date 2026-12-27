@@ -46,7 +46,7 @@ from .. import appinfo
 from ..export import naming, safewrite
 from ..export.exporter import MANIFEST_NAME
 from ..log import get_logger
-from ..pagecopy import copy_pages
+from ..pagecopy import CannotRead, copy_pages
 from . import gather, held
 from .coc import CocInfo, parse_coc_name
 from .coc import sort_key as coc_sort_key
@@ -1273,6 +1273,9 @@ def merge_chapter(chapters: Sequence[BookChapter], out_path: str | Path, title: 
         tmp = None
         if made is not None:
             made.add(final, size, sha, owner)
+    except CannotRead as e:
+        log.warning("chapter join stopped: a file could not be read", exc_info=True, extra={"target": str(out_path)})
+        return MergeResult(False, f"{e}. Nothing was written.")
     except OSError as e:
         log.warning("chapter join failed", exc_info=True, extra={"target": str(out_path)})
         return MergeResult(False, f"Could not write '{out_path.name}': {_why(e)}. Nothing half-written was "

@@ -4,6 +4,20 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.18.1] - 2026-12-27
+
+- **A disk that fails for a moment no longer costs you pages.** If the drive could not be read while an
+  export was copying pages, white pages could go into the files, over good older ones too, and Split+ said
+  "done". The export now stops and says that the book can no longer be read; files not yet replaced stay
+  as they were. The same for joining PDFs and for By chapter, and when another program changes the
+  book during an export.
+- **One damaged page no longer stops the export.** Every chapter is written. A picture of the damaged page
+  stands in its place or, when nothing of it can be drawn, a page that says so; the result names it.
+- **A damaged page is not taken for a blank one.** Such a page often shows as white paper and was left out
+  without a word. It is now kept and named in Needs you. Real blank pages are left out as before.
+- **A book with a damaged form list or a missing page** is exported as it should be, or the reason is said.
+- Checks: full (tools.checks)
+
 ## [2.18.0] - 2026-12-27
 
 - **One file for each kind of part.** Where a chapter goes MCQs, Assertion-Reason, MCQs again and so

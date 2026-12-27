@@ -13,6 +13,8 @@ A page that has none is copied exactly as before, byte for byte.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pymupdf
 
 from .log import get_logger
@@ -21,8 +23,70 @@ log = get_logger(__name__)
 _m = pymupdf.mupdf
 
 
+class CannotRead(OSError):
+    """The open file can no longer be read from the disk. Its text is meant for him."""
+
+
+def read_failed(doc: pymupdf.Document, said: str = "", before: str = "") -> bool:
+    """Whether a read of this open PDF from the disk has failed at any time since it was opened. The
+    library only mumbles about it, takes the rest of the picture (or page) for empty, and stays so
+    when the disk is back: white pages, and nothing raised (27 Dec 2026).
+
+    The mark it leaves on the open file is also set by a page whose drawings are nested too deep, and
+    that harms no other page: what it says at the time tells the two apart. So ask soon after the read;
+    said: its words, where the caller has taken them already; before: what it had said before the read
+    (it keeps one list for all open files: a fault of one book must not be laid to the next).
+    No word of either: the disk, to be safe."""
+    if getattr(doc, "_read_failed", False):
+        return True
+    try:
+        file = pymupdf._as_pdf_document(doc).m_internal.file
+        if not file.error:
+            return False
+    except Exception:  # noqa: BLE001  not a PDF, or one made in memory: no disk under it
+        return False
+    said += pymupdf.TOOLS.mupdf_warnings(reset=0).removeprefix(before)
+    if "exception stack overflow" in said and "system error" not in said:
+        file.error = 0
+        return False
+    doc._read_failed = True
+    return True
+
+
+def fresh_warnings(doc: pymupdf.Document) -> None:
+    """Forget what the library has said so far, once it is known what of it was about this open PDF.
+    (Asked first: what it is still counting, "... repeated 2 times", would swallow the same words about
+    the next page.)"""
+    read_failed(doc)
+    pymupdf.TOOLS.mupdf_warnings()
+    pymupdf.TOOLS.reset_mupdf_warnings()
+
+
+def cannot_read(name: str | Path | None) -> CannotRead:
+    return CannotRead(f"'{Path(name or 'The PDF').name}' can no longer be read from the disk")
+
+
+def system_fault(e: BaseException) -> bool:
+    """The PC's fault, not the page's: the file cannot be read any more (its drive is gone, another
+    program holds it), or memory ran out. The library has a kind of error of its own for these."""
+    return isinstance(e, (OSError, MemoryError, _m.FzErrorSystem)) or str(e).startswith("code=2:")
+
+
 def copy_pages(out: pymupdf.Document, src: pymupdf.Document, first: int, last: int) -> None:
-    """Pages first..last (0-based) of src to the end of out."""
+    """Pages first..last (0-based) of src to the end of out. Raises CannotRead when src could not be read."""
+    read_failed(src)
+    before = pymupdf.TOOLS.mupdf_warnings(reset=0)      # (left there: a page check may be waiting for them)
+    try:
+        _copy(out, src, first, last)
+    except Exception as e:
+        if read_failed(src, before=before):
+            raise cannot_read(src.name) from e
+        raise
+    if read_failed(src, before=before):
+        raise cannot_read(src.name)
+
+
+def _copy(out: pymupdf.Document, src: pymupdf.Document, first: int, last: int) -> None:
     base = out.page_count
     form = _form(src)
     try:
@@ -53,7 +117,13 @@ def _form(src: pymupdf.Document) -> list[tuple[int, str, str]]:
     if kind != "xref":           # none, or written in the catalog itself: the library copies that rightly
         return []
     x = int(value.split()[0])
-    return [(x, k, src.xref_get_key(x, k)[1]) for k in ("Fields", "CO")]
+    try:
+        return [(x, k, src.xref_get_key(x, k)[1]) for k in ("Fields", "CO")]
+    except Exception as e:  # noqa: BLE001  the book names a list that is not there: nothing to put back
+        if system_fault(e):
+            raise
+        log.warning("the book's form list is damaged; its pages are copied without it", exc_info=True)
+        return []
 
 
 def _inks(doc: pymupdf.Document) -> bytes | None:
