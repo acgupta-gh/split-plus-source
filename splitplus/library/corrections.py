@@ -322,6 +322,7 @@ def parts_of(sections: list[Any]) -> dict:
     chapters = [s for s in sections if getattr(getattr(s, "kind", None), "value", "") == "chapter"]
     return {"rule": 2,
             "rules": partnames.rules_of(sections),
+            "one_file": sorted({str(k) for s in chapters for k in s.one_file or ()}),
             "dropped": [[int(p), round(float(y), 4)] for s in chapters for p, y in (s.dropped_parts or [])],
             "hand_only": sorted({int(s.start_page) for s in chapters if s.hand_only}),
             "parts_left_out": [at for s in chapters for at in partnames.left_out_places(s)],

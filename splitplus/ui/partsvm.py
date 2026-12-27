@@ -34,6 +34,7 @@ from splitplus.models import Certainty, FixKind, Section, SectionKind, SubKind, 
 from splitplus.subsections import cutline, partnames
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partrows import TOO_NEAR, hold, make_his, name_part
+from splitplus.ui.partsout import shared_files
 from splitplus.ui.settings import PART_NAMING_CHOICES
 from splitplus.ui.workers import Lane
 
@@ -342,11 +343,13 @@ class PartsEditor(QObject):
             parts_rows.append({"n": 1, "key": TOP, "name": top_name or "The whole chapter",
                                "rangeText": _range(s.start_page, s.end_page), "selected": self._sel_top,
                                "guess": False, "off": False})
+        shared = shared_files(s, [x[4] for x in numbered])
         for n, (p0, y0, p1, y1, sub) in enumerate(numbered, start=1):
             key = TOP if n == 1 else next((k for k, x in enumerate(s.subsections) if x is sub), NONE)
             name = partnames.name_of(sub) if sub is not None else ""
             sel = self._sel_top if key == TOP else (sub is not None and sub is self._sel)
             out = "  ·  left out" if part_left_out(s, sub) else ""
+            out += f"  ·  {shared[n - 1][1]}" if n - 1 in shared else ""
             parts_rows.append({"n": n, "key": key, "name": name, "rangeText": _range(p0, p1) + out, "selected": sel,
                                "guess": False, "off": False})
         guess_rows.sort(key=lambda r: r[0])

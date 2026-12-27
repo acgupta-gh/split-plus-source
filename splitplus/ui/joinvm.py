@@ -116,6 +116,11 @@ class JoinParts(QObject):
     saveFolderText = Property(str, lambda s: s._folder_text(), notify=changed)
     canSave = Property(bool, lambda s: s.canJoin and joinsets.clean_name(s._name())[1] == "", notify=changed)
 
+    @property
+    def writing(self) -> str:
+        """The file being made now, in words ("" = none): closing the window asks first."""
+        return "PDFs are being joined." if self._job in ("joining", "saving") else ""
+
     def _name(self) -> str:
         if self._save_name is not None:
             return self._save_name

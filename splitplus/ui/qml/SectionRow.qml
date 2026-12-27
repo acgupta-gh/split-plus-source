@@ -324,6 +324,13 @@ ItemDelegate {
                             font.pixelSize: 11
                             color: Theme.faint
                         }
+                        Label {      // parts of one kind in one file: which file of the chapter this one is in
+                            objectName: "partRowFile"
+                            visible: partLine.modelData.fileText !== ""
+                            text: partLine.modelData.fileText.split(",")[0]
+                            font.pixelSize: 11
+                            color: Theme.subtext
+                        }
                         Label {
                             objectName: "partRowLeftOut"
                             visible: partLine.modelData.leftOut

@@ -62,9 +62,12 @@ def bands(entry: dict) -> dict[int, tuple[float, float]]:
         for a, b in entry.get("source_pages") or []:
             for p in range(int(a), int(b) + 1):
                 out[p] = (0.0, 1.0)
+        cut: dict[int, tuple[float, float]] = {}
         for p, y0, y1 in entry.get("cut_pages") or []:
-            if int(p) in out:
-                out[int(p)] = (float(y0), float(y1))
+            if int(p) in out:                # two stretches of one page ("One file"): from the first to the last
+                a, b = cut.get(int(p), (1.0, 0.0))
+                cut[int(p)] = (min(a, float(y0)), max(b, float(y1)))
+        out.update(cut)
     except (TypeError, ValueError):
         pass
     return out

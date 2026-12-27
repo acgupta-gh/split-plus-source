@@ -84,7 +84,7 @@ def test_a_move_only_the_parts_refuse_leaves_export_chapters_open(book, tmp_path
 
 
 def test_a_book_without_page_moves_is_not_looked_at(book, monkeypatch):  # noqa: F811
-    from splitplus.ui import models
+    from splitplus.ui import backend_edits as models
     if not hasattr(models, "page_edits_refused"):
         pytest.fail("not built yet")
     monkeypatch.setattr(models, "page_edits_refused", lambda *a: pytest.fail("asked for nothing"))

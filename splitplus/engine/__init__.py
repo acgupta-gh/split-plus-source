@@ -9,7 +9,8 @@ waits on Windows OCR, which must not block a Qt UI thread. Cancelling
 plan comes back with cancelled=True and no sections, never an exception.
 Scans whose pages are slow to render (JPEG 2000) are read by a small pool
 of worker processes; the caller's script is shielded from being re-run by
-Windows "spawn", and any pool failure falls back to threads. In a frozen
+Windows "spawn". Where none can be started the book is read with threads; a page that
+ends its worker stays unread and is named (BookPlan.unread). In a frozen
 (installed) app processes stay off (threads only, slower on such scans)
 until it calls multiprocessing.freeze_support() and sets
 pages.ALLOW_PROCESSES = True.
@@ -119,6 +120,52 @@ def _cancelled(plan: BookPlan, report: Progress) -> BookPlan:
     return plan
 
 
+UNREAD_RUN = 5          # pictures in a row that were not read: a whole chapter may begin and end in them
+UNREAD_SHARE = 0.2      # ... or this share of the book's pages, wherever they are
+
+
+def _not_looked_at(book: ev.Book, pictures: list[int], starts: list) -> list[int]:
+    """Text recognition does not work on this PC: the picture pages where a chapter may have been
+    missed, or [] when nothing hangs on them. A book of text with a picture for its cover, or a
+    full-page drawing in a chapter, has lost nothing, and he is not bothered with it."""
+    lost = [no for no in pictures if book.page(no).src != "ocr"]
+    if len(lost) >= UNREAD_SHARE * book.n:
+        return lost
+    if not starts:
+        return [no for no in lost if no > 1]
+    first = {s.page for s in starts}
+    known = sorted((s.page, s.number) for s in starts if isinstance(getattr(s, "number", None), int))
+    # chapters 1, 3, 4 found: chapter 2 may open on a picture between 1 and 3
+    skipped = [(a, b) for (a, n), (b, m) in zip(known, known[1:]) if m > n + 1]
+    out: list[int] = []
+    run: list[int] = []
+    for no in lost + [0]:
+        if run and no != run[-1] + 1:
+            # a long run; or, the cover apart (chapter 1 may have taken it in), one a chapter was put
+            # on, or straight before a chapter (its opening page may be a picture); or one where the
+            # numbers of the chapters found leave one out
+            if len(run) >= UNREAD_RUN or (first - {1}) & set(run) or run[-1] > 1 and run[-1] + 1 in first \
+                    or any(a < no_ < b for a, b in skipped for no_ in run):
+                out += run
+            run = []
+        run.append(no)
+    return out
+
+
+def _say_unread(plan: BookPlan, sections: list[Section], lost: list[int], reason: str) -> None:
+    """Put what was not read, and what helps, into the plan: Windows' own words say which part of
+    Windows is missing and how to add it (27 Dec 2026: a scanned book only said that no chapter
+    starts were found, and the cure was in the notes nobody sees)."""
+    plan.unread_why = reason
+    whole = [s for s in sections if s.source == "none"]      # nothing was found: the book is one section
+    for s in whole:
+        n = len(plan.unread)
+        s.why = (f"{n} of the {plan.page_count} pages {'is a picture' if n == 1 else 'are pictures'} that could not "
+                 f"be read, so the chapters could not be found and the book is kept whole. {reason}")
+    if not whole:
+        tidy.doubt_near_unread([s for s in sections if s.start_page > 1], lost)
+
+
 def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: Progress,
          cancelled: Callable[[], bool]) -> None:
     n = doc.page_count
@@ -159,7 +206,8 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
             plan.notes.append(f"Picture-only pages could not be read: {reader.ocr_error}")
     book = ev.Book(reader.pages, body_size(reader.pages, "text"), body_size(reader.pages, "ocr"))
     book.front_span = front_span
-    book.ink_fn = lambda no: page_ink(doc[no - 1])
+    # (a page a worker process ended on is not drawn here: 1.0 = it is not called blank)
+    book.ink_fn = lambda no: 1.0 if no in reader.crashed else page_ink(doc[no - 1])
     book.peek = None if leaves and len(leaves) >= 3 else reader.peek
 
     if pictures and reader.ocr_ok and not leaves:
@@ -196,7 +244,11 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     sections, mode = build_sections(book, starts, mode_hint)
     tidy.polish(book, sections)
     plan.unread = sorted(reader.unread)
-    if plan.unread:
+    lost = [] if reader.ocr_ok else _not_looked_at(book, pictures, starts)
+    if lost:
+        plan.unread = sorted({no for no in pictures if book.page(no).src != "ocr"} | reader.unread)
+        _say_unread(plan, sections, sorted({*lost, *reader.unread}), reader.ocr_error)
+    elif plan.unread:
         plan.notes.append(f"Pages that could not be read: {', '.join(map(str, plan.unread))}.")
         tidy.doubt_near_unread(sections, plan.unread)
     try:

@@ -113,8 +113,31 @@ class BookReadError(Exception):
     """The folder is not a readable split book; the message says why."""
 
 
+class RecordHeld(BookReadError):
+    """Its record is there, but cannot be read just now (another program holds it): not damaged."""
+
+
 _PART_SUFFIX = re.compile(r"\s*\(Part (\d+)\)\s*$")
 _CH_IN_NAME = re.compile(r"\bCh-?\s*(\d+)\b", re.I)
+
+
+def read_record(folder: str | Path, tries: int | None = None) -> dict[str, Any]:
+    """What a split book's split_manifest.json holds, its "files" a list. Only reads. Raises
+    BookReadError; RecordHeld when it cannot be read just now (tried again `tries` times first)."""
+    folder = Path(folder)
+    mpath = folder / MANIFEST_NAME
+    if not mpath.is_file():
+        raise BookReadError(f"'{folder.name}' has no {MANIFEST_NAME}; it does not look like a book "
+                            "split by Split+.")
+    try:
+        data = json.loads(held.read_text(mpath, tries))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        log.warning("manifest unreadable", extra={"path": str(mpath), "error": repr(e)})
+        why = RecordHeld if isinstance(e, OSError) else BookReadError
+        raise why(f"The split record in '{folder.name}' could not be read ({e}).")
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        raise BookReadError(f"The split record in '{folder.name}' is not in the expected form.")
+    return data
 
 
 def read_split_book(folder: str | Path) -> SplitBook:
@@ -125,17 +148,7 @@ def read_split_book(folder: str | Path) -> SplitBook:
     written before 2.1 carry no book name or chapter number: the name then comes from the options or the source file,
     the number from the file name ("Ch-05"). Raises BookReadError."""
     folder = Path(folder)
-    mpath = folder / MANIFEST_NAME
-    if not mpath.is_file():
-        raise BookReadError(f"'{folder.name}' has no {MANIFEST_NAME}; it does not look like a book "
-                            "split by Split+.")
-    try:
-        data = json.loads(held.read_text(mpath))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
-        log.warning("manifest unreadable", extra={"path": str(mpath), "error": repr(e)})
-        raise BookReadError(f"The split record in '{folder.name}' could not be read ({e}).")
-    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
-        raise BookReadError(f"The split record in '{folder.name}' is not in the expected form.")
+    data = read_record(folder)
     src = data.get("source") if isinstance(data.get("source"), dict) else {}
     source_name = str(src.get("name") or "")
     fp = str(src.get("fingerprint") or "")
@@ -195,7 +208,7 @@ def read_split_book(folder: str | Path) -> SplitBook:
         chapters = [replace(ch, parts=p) if p else ch
                     for ch, p in zip(chapters, gather.file_parts(data["files"], homes, folder))]
     except Exception:  # noqa: BLE001  an odd part entry must not cost him the book's chapters
-        log.exception("part files of a split book not read", extra={"path": str(mpath)})
+        log.exception("part files of a split book not read", extra={"path": str(folder / MANIFEST_NAME)})
     return SplitBook(folder, name, fp, source_name, chapters, str(data.get("status") or "done"))
 
 

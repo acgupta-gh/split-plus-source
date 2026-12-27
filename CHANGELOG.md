@@ -4,6 +4,31 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.18.0] - 2026-12-27
+
+- **One file for each kind of part.** Where a chapter goes MCQs, Assertion-Reason, MCQs again and so
+  on, tick "One file" beside the kind in the Parts plan (W): each chapter then gets one MCQs file
+  with all its MCQs, in the book's order, and a bookmark for each part. Off at first; it is one
+  Undo step and is remembered with the book.
+- **History finds chapters and parts, not only books.** Type "ledger", "ch 4" or "mcqs goodwill":
+  the files it finds are listed under their book. A click shows the file in its folder.
+- **A book added again opens faster.** What Split+ read on its pages is kept (in its cache, on this PC
+  only), so looking for the parts again after a restart takes a second or two. "Find chapters again"
+  (F5) still reads everything afresh.
+- **Closing asks while files are still being joined or copied**, and says what would be lost.
+- **Stop on a book that is only waiting is at once**, and Stop also works while one bad page hangs.
+- **The book list says it as it is:** "Changed since export" and "Not fully checked" in place of
+  "Ready to export".
+- **When Windows cannot read pictures of pages** (its text recognition is missing), Split+ says so
+  and how to put it right, in place of only finding no chapters.
+- **In a long scan, a damaged page that ends the reader no longer takes Split+ with it.** It is left
+  unread and named.
+- **A moved page and pages shared by two parts.** With shared pages set to be whole in both, a moved
+  page could stop the export with "Unexpected problem", or leave a page out of one part's file and
+  put it twice in the next. The parts now follow the chapter's own file; a move of the shared page
+  itself is refused, with the reason.
+- Checks: full (tools.checks)
+
 ## [2.17.0] - 2026-12-27
 
 - **Two parts of the same kind can be told apart.** Where a chapter has, say, "Competency Based

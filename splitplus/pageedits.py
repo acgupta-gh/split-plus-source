@@ -95,7 +95,8 @@ class PageEdits:
         out = list(pages)
         for order in self.orders:
             where = [i for i, p in enumerate(out) if p in order]
-            if len(where) != len(order) or len(set(order)) != len(order):
+            # (the pages, not only as many: a page two parts share whole can stand here twice)
+            if len(where) != len(order) or {out[i] for i in where} != set(order):
                 continue
             for i, p in zip(where, order):
                 out[i] = p

@@ -308,6 +308,7 @@ def preview_backend(**kw) -> Backend:
     from splitplus.ui.models import Backend
     kw.setdefault("open_books_dir", appinfo.data_dir() / "open-preview")      # never the installed app's own list
     kw.setdefault("joined_dir", tempfile.mkdtemp(prefix="splitplus-preview-joined-"))
+    kw.setdefault("kept_pages_dir", None)       # newer code under the same version number: it reads pages itself
     backend = Backend(check_updates=False, **kw)
     backend.preview = True
     return backend

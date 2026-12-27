@@ -52,7 +52,9 @@ def files_key(plan: BookPlan) -> str:
     sections = [replace(s, subsections=[replace(x, group=partnames.key_of(x)) for x in s.subsections])
                 for s in plan.sections]
     fixes = sorted([f.page, f.kind.value, f.rotate_degrees] for f in plan.fixes if f.applied)
-    return hashlib.sha256(text_of([sections, fixes, plan.page_edits]).encode("ascii")).hexdigest()
+    # a mark no book had before 2.18 is not written when it is not set: the key of an older export stays
+    text = text_of([sections, fixes, plan.page_edits]).replace(',"one_file":[]', "")
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def go_back(e: "BookEntry", state: int | None) -> None:

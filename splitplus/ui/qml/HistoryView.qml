@@ -5,6 +5,7 @@ import QtQuick.Layouts
 // "History": every book split on this PC, newest first (or by name), with its folder.
 // The same history is how a book added again is recognised.
 // A row's "index" points at its split whatever the search and sort show.
+// A search also finds chapters and parts: they are lines under their book's row.
 Item {
     id: root
     objectName: "historyView"
@@ -49,7 +50,7 @@ Item {
                 implicitHeight: 32
                 selectByMouse: true
                 leftPadding: 32
-                placeholderText: "Search by book, class or folder"
+                placeholderText: "Find a book, chapter, part, class or folder"
                 placeholderTextColor: Theme.faint
                 color: Theme.text
                 font.pixelSize: 13
@@ -79,7 +80,21 @@ Item {
                 text: "Clear"
                 onClicked: searchField.text = ""
             }
-            Item { Layout.fillWidth: true }
+            // books whose insides could not be read: never taken for "no match"
+            Label {
+                id: insideLabel
+                objectName: "historyInside"
+                Layout.fillWidth: true
+                Layout.leftMargin: 4
+                Layout.rightMargin: 8
+                text: app.history.insideText
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: Theme.subtext
+                HoverHandler { id: insideHover }
+                ToolTip.visible: insideHover.hovered && app.history.insideWhy !== ""
+                ToolTip.text: app.history.insideWhy
+            }
             Label { text: "Sort"; font.pixelSize: 13; color: Theme.subtext }
             Rectangle {
                 implicitWidth: sortRow.implicitWidth + 4
@@ -142,8 +157,10 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 48, 460)
                 glyph: ""
-                title: "No splits match “" + app.history.filterText.trim() + "”"
-                body: "Try fewer words, or part of the book's name."
+                title: app.history.looking ? "Looking inside the books…"
+                                           : "No splits match “" + app.history.filterText.trim() + "”"
+                body: app.history.looking ? "Their chapters and parts are being read."
+                                          : "Try fewer words, or part of the book's, chapter's or part's name."
                 ActionButton {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 6
@@ -177,10 +194,21 @@ Item {
                     required property string filesText
                     required property string folder
                     required property bool exists
+                    required property var lines        // its chapters and parts the search found
+                    required property int more         // ... and how many of them are not shown
+                    readonly property int headHeight: 56
                     width: historyList.width - 8
-                    height: 56
+                    height: headHeight + (found.visible ? found.height + 6 : 0)
+                    bottomPadding: topPadding + height - headHeight      // the row itself stays in its top 56
                     hoverEnabled: true
-                    background: Rectangle { radius: 8; color: row.hovered ? Theme.hover : "transparent" }
+                    background: Item {
+                        Rectangle {
+                            width: parent.width
+                            height: row.headHeight
+                            radius: 8
+                            color: row.hovered ? Theme.hover : "transparent"
+                        }
+                    }
                     // a click on the row opens the book again (the same as the button and the menu; audit 2.9, T6)
                     onClicked: root.openAgain(row.index)
                     // right-click anywhere on the row: the same menu as "…" (2.5 C4; left clicks pass)
@@ -192,6 +220,110 @@ Item {
                             rowMenu.rec = row.index
                             rowMenu.bookTitle = row.title
                             rowMenu.popup(row, ev.x, ev.y)
+                        }
+                    }
+                    // ---- the chapters and parts inside it that the search found
+                    Column {
+                        id: found
+                        visible: row.lines.length > 0
+                        x: 52
+                        y: row.headHeight
+                        width: row.width - x - 6
+                        Repeater {
+                            model: row.lines
+                            ItemDelegate {
+                                id: line
+                                objectName: "historyLine"
+                                required property var modelData
+                                readonly property bool there: modelData.there
+                                width: found.width
+                                height: 28
+                                topPadding: 0
+                                bottomPadding: 0
+                                leftPadding: 6
+                                rightPadding: 10
+                                hoverEnabled: true
+                                focusPolicy: there ? Qt.StrongFocus : Qt.NoFocus
+                                // not `enabled: there`: a click on a greyed line would reach the row and open the book
+                                onClicked: if (there) app.history.showFile(modelData.file)
+                                Keys.onReturnPressed: clicked()
+                                Keys.onEnterPressed: clicked()
+                                ToolTip.visible: hovered && (nameText.truncated || chapterText.truncated)
+                                ToolTip.delay: 500
+                                ToolTip.text: modelData.name + (modelData.chapter !== "" ? "\nin " + modelData.chapter : "")
+                                background: Rectangle {
+                                    radius: 6
+                                    color: line.there && line.hovered ? Theme.hover : "transparent"
+                                    border.width: line.visualFocus ? 1 : 0
+                                    border.color: Theme.accent
+                                }
+                                MouseArea {
+                                    objectName: "historyLineRight"
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    onClicked: function(ev) {
+                                        lineMenu.file = line.modelData.file
+                                        lineMenu.there = line.there
+                                        lineMenu.popup(line, ev.x, ev.y)
+                                    }
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 14
+                                    Icon {
+                                        glyph: "\uE8A5"
+                                        size: 12
+                                        color: line.there ? Theme.accent : Theme.faint
+                                    }
+                                    Label {
+                                        id: nameText
+                                        objectName: "historyLineName"
+                                        Layout.preferredWidth: Math.max(200, row.width * 0.28) - 26
+                                        Layout.maximumWidth: Layout.preferredWidth
+                                        text: line.modelData.name
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 13
+                                        color: line.there ? Theme.text : Theme.faint
+                                    }
+                                    Label {
+                                        Layout.preferredWidth: 100
+                                        Layout.maximumWidth: 100
+                                        text: line.modelData.pages
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 12
+                                        color: line.there ? Theme.subtext : Theme.faint
+                                    }
+                                    Label {
+                                        id: chapterText
+                                        Layout.fillWidth: true
+                                        text: line.modelData.chapter !== "" ? "in " + line.modelData.chapter : ""
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 12
+                                        color: line.there ? Theme.subtext : Theme.faint
+                                    }
+                                    Label {
+                                        objectName: "historyLineGone"
+                                        visible: !line.there
+                                        text: "not there any more"
+                                        font.pixelSize: 12
+                                        font.italic: true
+                                        color: Theme.faint
+                                    }
+                                }
+                            }
+                        }
+                        Label {
+                            objectName: "historyLinesMore"
+                            visible: row.more > 0
+                            width: found.width
+                            height: 24
+                            leftPadding: 32
+                            verticalAlignment: Text.AlignVCenter
+                            text: "and " + row.more + " more"
+                            font.pixelSize: 12
+                            color: Theme.subtext
+                            MouseArea { anchors.fill: parent }       // not a click on the book's row
                         }
                     }
                     contentItem: RowLayout {
@@ -296,6 +428,26 @@ Item {
         MenuEntry {
             text: "Remove from history…"
             onTriggered: root.askForget(rowMenu.rec, rowMenu.bookTitle)
+        }
+    }
+
+    // a chapter or part file the search found
+    AppMenu {
+        id: lineMenu
+        objectName: "historyLineMenu"
+        property string file: ""
+        property bool there: false
+        MenuEntry {
+            objectName: "historyLineOpen"
+            text: "Open the file"
+            enabled: lineMenu.there
+            onTriggered: app.history.openFile(lineMenu.file)
+        }
+        MenuEntry {
+            objectName: "historyLineFolder"
+            text: "Show in folder"
+            enabled: lineMenu.there
+            onTriggered: app.history.showFile(lineMenu.file)
         }
     }
 

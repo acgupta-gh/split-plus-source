@@ -340,6 +340,12 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
             s.left_out_at = list(s.left_out_at or []) + [[page, round(y, 4)]]
     if n:
         out.append(f"{n} part{'' if n == 1 else 's'} left out again")
+    ones = sorted({str(k) for k in parts.get("one_file") or [] if isinstance(k, str) and k})
+    if ones:                                         # "One file" in the parts plan (27 Dec 2026)
+        for s in secs:
+            if s.kind == SectionKind.CHAPTER:
+                s.one_file = list(ones)
+        out.append(f"one file in each chapter again for {', '.join(ones)}")
     rules = parts.get("rules")
     if isinstance(rules, dict) and rules:
         plan.parts_rules = {str(k): dict(v) for k, v in rules.items() if isinstance(v, dict)}

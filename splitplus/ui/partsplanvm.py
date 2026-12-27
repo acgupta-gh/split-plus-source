@@ -5,7 +5,8 @@ work per book. Here each KIND of part found in the book is one row ("MCQs, found
 21 chapters"): its name, set ONCE (the list's short standard name by default, or
 his own), whether it is cut into files of its own, and whether those files are left out
 of the export (26 Dec 2026). A kind that stands twice in a chapter under two printed
-headings has a row for each heading (partnames.alike). Done applies the rows to
+headings has a row for each heading (partnames.alike). "One file" (27 Dec 2026): where a kind comes more
+than once in a chapter, its parts go into one file there; a tick of the KIND, so its rows share it. Done applies the rows to
 every chapter. Chapters where a part of that kind is not as the row says (a name
 he gave it in Review, a line of his where the row says "do not cut", a chapter
 where only his lines cut since an export before 2.13) are listed: "Review them"
@@ -16,6 +17,7 @@ away (asking first when something was changed). Review stays for exceptions.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -49,12 +51,17 @@ class _Row:
         self.was_out: bool | None = False
         self.outs = 0                      # how many of its files are left out now
         self.files = 0                     # how many files it makes now
+        self.one = False                   # "One file": its parts of a chapter go into one file
+        self.was_one = False
+        self.repeats = False               # it comes more than once in a chapter, cut there or not
+        self.several: list[int] = []       # the chapters where "One file" puts files together
+        self.most = 0                      # ... and the most files it does in one of them
         self.use_here = False              # "Use the plan there too": the chapters that differ follow it
 
     @property
     def changed(self) -> bool:
         return self.name != self.was_name or self.cut != self.was_cut or self.use_here \
-            or self.out != self.was_out
+            or self.out != self.was_out or self.one != self.was_one
 
 
 class PartsPlan(QObject):
@@ -69,7 +76,7 @@ class PartsPlan(QObject):
         self._rows: list[_Row] = []
         self._split: dict[str, set[str]] = {}      # kinds with a row for each printed heading
         self._current = -1
-        self._model = DictListModel(["key", "name", "printed", "found", "cut", "out", "outText", "canLeave", "differ", "differText", "changed",
+        self._model = DictListModel(["key", "name", "printed", "found", "cut", "out", "outText", "canLeave", "one", "canOne", "oneText", "differ", "differText", "changed",
                                      "current", "canCut", "useHere"], self)
         # "Keep whole, no parts", every chapter in one list (19 Dec 2026): [plan index, tick, as it was]
         self._whole: list[list] = []
@@ -116,6 +123,17 @@ class PartsPlan(QObject):
         return [(secs[i], x) for i in r.chapters for x in partsout.files_of(secs[i], rescans)
                 if x is not None and partnames.row_key(x, self._split) == r.key]
 
+    def _to_join(self, e, kind: str) -> dict[int, int]:
+        """The most files of this kind that "One file" makes one of, in each chapter: files with one
+        name (a bookmark is no file, and two names he gave them stay two files)."""
+        out: dict[int, int] = {}
+        rescans = self._b._whole_pages(e) if e is not None else ()
+        for i, s in enumerate(e.plan.sections if e is not None else ()):
+            names = Counter(partnames.name_of(x).casefold() for x in partsout.files_of(s, rescans)
+                            if x is not None and partnames.key_of(x) == kind)
+            out[i] = max(names.values(), default=0)
+        return out
+
     def _read(self) -> None:
         """One row per kind of part in the chapters, as most of its guesses are now."""
         secs = self._sections()
@@ -149,6 +167,14 @@ class PartsPlan(QObject):
             files = self._files_of(r)
             r.files, r.outs = len(files), sum(1 for _s, x in files if x.left_out)
             r.out = r.was_out = None if 0 < r.outs < r.files else r.outs > 0
+        ones = {str(k) for s in partnames.chapters_of(secs) for k in s.one_file or ()}
+        for r in rows.values():
+            kind = partnames.kind_of_row(r.key)
+            r.repeats = any(sum(1 for x in s.subsections if partnames.key_of(x) == kind) > 1
+                            for s in partnames.chapters_of(secs) if not s.whole)
+            times = self._to_join(self._entry(), kind)
+            r.several, r.most = [i for i, n in times.items() if n > 1], max(times.values(), default=0)
+            r.one = r.was_one = kind in ones
         self._rows = sorted(rows.values(), key=lambda r: (order.get(partnames.kind_of_row(r.key), len(order)),
                                                           r.key.lower()))
 
@@ -190,6 +216,14 @@ class PartsPlan(QObject):
             return True
         return r.files > 0 and (r.cut or any(x.by_hand for _s, x in self._files_of(r)))
 
+    def _one_text(self, r: _Row) -> str:
+        if not r.several:
+            return "It comes only once in each chapter, so there is nothing to put together" if not r.repeats else \
+                "Nothing to put together now: where it comes more than once, it is not cut or has names of its own"
+        where = f"It comes more than once in {_plural(len(r.several), 'chapter')} (up to {r.most} times)"
+        return where + (": one file there, in the book's order" if r.one
+                        else ": a file for each now. Tick to put them in one file")
+
     def _chapter_name(self, i: int) -> str:
         s = self._sections()[i]
         return s.title or (f"Chapter {s.number}" if s.number else f"the chapter on p. {s.start_page}")
@@ -227,6 +261,7 @@ class PartsPlan(QObject):
                         "out": 1 if r.out is None else 2 if r.out else 0,        # Qt's own numbers for a tick box
                         "outText": f"left out in {r.outs} of {r.files}" if r.out is None else "",
                         "canLeave": self._can_leave(r),
+                        "one": r.one, "canOne": r.repeats or r.one, "oneText": self._one_text(r),
                         "cut": r.cut, "differ": len(d), "differText": text, "changed": r.changed,
                         "current": j == self._current, "useHere": r.use_here,
                         # the part at a chapter's top never cuts (the chapter starts there)
@@ -317,6 +352,17 @@ class PartsPlan(QObject):
             self._publish()
 
     @Slot(int, bool)
+    def setOne(self, j: int, on: bool) -> None:
+        """Where this kind comes more than once in a chapter, one file for all of them, or a file each."""
+        r = self._row(j)
+        if r is None or r.one == bool(on):
+            return
+        for x in self._rows:                 # two headings of one kind are one kind here
+            if partnames.kind_of_row(x.key) == partnames.kind_of_row(r.key):
+                x.one = bool(on)
+        self._publish()
+
+    @Slot(int, bool)
     def setUseHere(self, j: int, on: bool) -> None:
         r = self._row(j)
         if r is not None and self._differ(r) and r.use_here != bool(on):
@@ -329,6 +375,8 @@ class PartsPlan(QObject):
         r = self._row(j)
         if r is not None and r.changed:
             r.name, r.cut, r.out, r.use_here = r.was_name, r.was_cut, r.was_out, False
+            if r.one != r.was_one:
+                self.setOne(j, r.was_one)
             self._publish()
 
     @Slot(int)
@@ -415,18 +463,42 @@ class PartsPlan(QObject):
                         n += 1
         for i, on in whole:
             secs[i].keep_whole = on
+        ticks = self._one_file(secs, [r for r in todo if r.one != r.was_one])
         log.info("parts plan used", extra={"book": e.name, "kinds": len(todo), "changes": n, "whole": len(whole)})
         split, chosen = self._split, [(r.name, r.key, r.out, list(r.chapters)) for r in leave]
         self.close()
         self._b._refresh_plan()
+        ones = [self._one_words(e, name, kind, on) for name, kind, on in ticks]     # (as the files are now)
         # after the names and cuts are in force: only then is it known which parts have a file of their
         # own. What a cut taken away did to parts left out before is told, not lost
         also = self._b.left_words(e) if chosen else ""
         left = self._leave_out(e, split, chosen) if chosen else []
         self._b.selectedSectionChanged.emit()
         did = ([f"These parts are used in every chapter ({_plural(len(named), 'kind')} of part)."] if named else []) \
-            + left + ([also] if also else []) + ([f"{_plural(len(whole), 'chapter')} changed to whole or to parts."] if whole else [])
+            + ones + left + ([also] if also else []) + ([f"{_plural(len(whole), 'chapter')} changed to whole or to parts."] if whole else [])
         self._b.message.emit(" ".join(did) + " Ctrl+Z puts it back.")
+
+    def _one_words(self, e, name: str, kind: str, on: bool) -> str:
+        if not on:
+            return f"“{name}” have a file each again."
+        n = sum(1 for k in self._to_join(e, kind).values() if k > 1)
+        if not n:
+            return f"“One file” is on for “{name}”. Nothing changes yet: no chapter has two files of that name."
+        return f"“{name}” go into one file in each chapter ({_plural(n, 'chapter')} {'has' if n == 1 else 'have'} more than one)."
+
+    def _one_file(self, secs: list[Section], rows: list[_Row]) -> list[tuple[str, str, bool]]:
+        """Part of Done: the kinds he ticked "One file", or no longer. Returns (name, kind, on) of each."""
+        said: list[tuple[str, str, bool]] = []
+        done: set[str] = set()
+        for r in rows:
+            kind = partnames.kind_of_row(r.key)
+            if kind in done:
+                continue
+            done.add(kind)
+            for s in partnames.chapters_of(secs):
+                s.one_file = sorted((set(s.one_file or ()) | {kind}) if r.one else set(s.one_file or ()) - {kind})
+            said.append((r.name, kind, r.one))
+        return said
 
     def _leave_out(self, e, split: dict, chosen: list[tuple[str, str, bool, list[int]]]) -> list[str]:
         """Part of Done, in the same Undo step: the rows whose files he left out or put back."""

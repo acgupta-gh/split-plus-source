@@ -181,7 +181,8 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
     # Capital A,/c ...Dr. T 20,000") must not use up the places of "EXBRCISE l:i"
     redo = sorted((ln for ln in pl.lines if garbled(ln)), key=_heading_first)
     badly = [ln for ln in pl.lines if misread(ln)][:MAX_CANDIDATES]
-    gaps = _gaps(pl)
+    # a band too tall to be read (_read_gaps leaves it out) is no reason to draw the page (27 Dec 2026)
+    gaps = [g for g in _gaps(pl) if g[1] - g[0] <= GAP_TALL]
     if not redo and not badly and not gaps:
         return
     t0 = time.perf_counter()

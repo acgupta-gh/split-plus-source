@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from ..models import TOP_SAME, Section, SectionKind, SubKind, SubSection, at_top, top_line
 from .headings import HEADINGS, SAID, Heading, compact, match_heading
@@ -244,6 +244,33 @@ def row_key(sub: SubSection, split: dict[str, set[str]]) -> str:
 
 def kind_of_row(key: str) -> str:
     return key.partition("|")[0]
+
+
+def file_groups(s: Section, subs: Sequence[SubSection | None]) -> list[list[int]]:
+    """Which of a chapter's parts share a file: places in `subs`, a list for each file, the files
+    in the order their first parts come. Alone in its file, unless its kind is ticked "One file"
+    (Section.one_file): then every part of that kind and name goes with the first one. Two headings
+    of one kind go together too; two names he gave them stay two files."""
+    ones, out, at = set(s.one_file or ()), [], {}
+    for i, x in enumerate(subs):
+        kind = key_of(x) if x is not None and ones else ""
+        key = (kind, name_of(x).casefold()) if kind and kind in ones else None
+        if key is not None and key in at:
+            out[at[key]].append(i)
+            continue
+        if key is not None:
+            at[key] = len(out)
+        out.append([i])
+    return out
+
+
+def one_file_everywhere(sections: Iterable[Section]) -> None:
+    """The "One file" ticks are the book's: a chapter made since (split, or a new start) has them too."""
+    chapters = chapters_of(sections)
+    kinds = sorted({str(k) for s in chapters for k in s.one_file or ()})
+    for s in chapters:
+        if list(s.one_file or ()) != kinds:
+            s.one_file = list(kinds)
 
 
 def set_name(sub: SubSection, name: str, keep_kind: bool = False) -> None:
@@ -503,6 +530,7 @@ def kind_word(kind: SubKind) -> str:
 __all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
            "name_of", "key_of", "set_name", "chapters_of", "at_top", "top_line", "TOP_SAME", "guesses",
            "rules_of", "apply_rules",
+           "file_groups", "one_file_everywhere",
            "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "taken_by", "parts_stay", "settle_left_out",
            "left_out_places", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",
            "carry_over"]

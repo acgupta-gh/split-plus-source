@@ -171,6 +171,7 @@ def sections_from(rows: list[Row], old: list[Section], n: int) -> list[Section]:
     given another page is still that chapter: what it is, and whether he left it out, go with it."""
     was = {s.start_page: s for s in old if s.kind != SectionKind.FRONT_MATTER}
     subs = sorted((x for s in old for x in s.subsections), key=lambda x: (x.start_page, x.start_y))
+    ones = sorted({str(k) for s in old for k in s.one_file or ()})      # the book's ticks: every chapter has them
     out: list[Section] = []
     for r in (r for r in rows if r.page):
         s = was.get(r.page)
@@ -185,6 +186,7 @@ def sections_from(rows: list[Row], old: list[Section], n: int) -> list[Section]:
         if moved is not None:
             new.kind, new.part, new.included = moved.kind, moved.part, moved.included
             new.keep_whole, new.hand_only = moved.keep_whole, moved.hand_only
+        new.one_file = list(ones)
         new.title, new.number, new.paired_with = r.title.strip(), r.number.strip(), None
         new.certainty, new.why = (Certainty.CHECK, FILLED_WHY) if r.guess else (Certainty.SURE, "")
         out.append(new)

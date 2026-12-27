@@ -143,6 +143,12 @@ class ChapterFolders(QObject):
     def busy(self) -> bool:
         return bool(self._job)
 
+    @property
+    def writing(self) -> str:
+        """The files being made now, in words ("" = none): closing the window asks first."""
+        return {"copying": "Chapters are being copied into their folders (By chapter).",
+                "joining": "Chapters are being joined (By chapter)."}.get(self._job, "")
+
     def maps(self) -> ChapterMaps:
         if self._maps is None or self._maps.unreadable:      # a busy file: try it again
             self._maps = ChapterMaps.open(self._maps_path)

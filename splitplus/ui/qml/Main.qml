@@ -142,14 +142,21 @@ ApplicationWindow {
     function openShortcuts() { openShortcutsDialog() }
 
     onClosing: function(close) {
-        if (app.exporting && !closeConfirmed) {
+        // files being made: one question about all of it, and about changes that would be lost with it
+        const losing = !closeConfirmed && app.unexportedCount > 0 && !app.keepOpenBooks()
+        const ask = closeConfirmed ? ({}) : app.closeQuestion(losing)
+        if (ask.text) {
             close.accepted = false
+            closeDialog.title = ask.title
+            closeDialog.text = ask.text
+            closeDialog.rejectText = ask.keep
+            closeDialog.toldOfLoss = losing
             closeDialog.open()
             return
         }
         // the open books and his changes are kept for next time; only when that fails does closing
         // lose them, and then it asks (19 Dec 2026; before, it always asked: review, 9 Dec)
-        if (app.unexportedCount > 0 && !closeConfirmed && !app.keepOpenBooks()) {
+        if (losing) {
             close.accepted = false
             unexportedDialog.open()
             return
@@ -604,14 +611,15 @@ ApplicationWindow {
     }
     AskDialog {
         id: closeDialog
-        title: "An export is running"
-        text: "Closing now stops the export. Finished files are kept; the one being written is removed."
-        acceptText: "Stop and close"
-        rejectText: "Keep exporting"
+        objectName: "closeDialog"
+        property bool toldOfLoss: false        // its words already say that changes would be lost
+        acceptText: "Stop and close"           // title, text and rejectText: Backend.closeQuestion
+        // Enter keeps working, as Esc does
+        Shortcut { sequences: ["Return", "Enter"]; enabled: closeDialog.visible; onActivated: closeDialog.reject() }
         onAccepted: {
             app.cancelExport()
-            if (app.unexportedCount > 0 && !app.keepOpenBooks()) {
-                unexportedDialog.open()        // other books' edits: asked about too
+            if (!toldOfLoss && app.unexportedCount > 0 && !app.keepOpenBooks()) {
+                unexportedDialog.open()        // edits that could be kept when it asked, and now cannot
                 return
             }
             win.closeConfirmed = true

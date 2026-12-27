@@ -1332,13 +1332,13 @@ def test_a_cancelled_export_is_not_recorded_as_his_choice(make_backend, tmp_path
     exporting came back next time as 'learned'."""
     from splitplus.export import ExportResult, ExportStatus
     from splitplus.library import corrections
-    from splitplus.ui import models as ui_models
+    from splitplus.ui import backend_export as ui_export
     b = make_backend()
     b.setOpenAfterExport(False)
     e = _sure_book(b, tmp_path / "book.pdf")
     b.selectSection(1)
     b.nudgeStart(1)
-    monkeypatch.setattr(ui_models, "export_book",
+    monkeypatch.setattr(ui_export, "export_book",
                         lambda *a, **k: ExportResult(ExportStatus.CANCELLED, "Stopped."))
     finished = []
     b.exportFinished.connect(lambda text, ok: finished.append(ok))

@@ -129,6 +129,9 @@ class Section:
     # ... and for parts he left out that are not found yet: [page, y], from his last export's record,
     # or of a guess being looked for again (partnames.settle_left_out gives them to the guess)
     left_out_at: list = field(default_factory=list)
+    # "One file" in the parts plan (27 Dec 2026): the kinds of part ("MCQs") whose parts go into ONE
+    # file where they come more than once in the chapter. The same in every chapter of the book
+    one_file: list = field(default_factory=list)
 
     @property
     def whole(self) -> bool:
@@ -213,6 +216,7 @@ class BookPlan:
     listed: list[ListedChapter] = field(default_factory=list)     # the book's contents page, chapter by chapter
     mismatch: str = ""               # why the plan does not match it (one plain line); "" = it does
     unread: list[int] = field(default_factory=list)   # pages whose picture could not be read, after trying again
+    unread_why: str = ""             # Windows cannot read pictures on this PC: why, and what helps (one or two lines)
     parts_unread: list[int] = field(default_factory=list)   # ... and those the part search could not read
     # his moves, replaced and inserted pages (2.10): applied only when files are written
     page_edits: PageEdits = field(default_factory=PageEdits)

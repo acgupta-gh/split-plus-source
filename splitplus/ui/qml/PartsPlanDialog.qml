@@ -4,7 +4,8 @@ import QtQuick.Layouts
 
 // The parts plan for the whole book (18 Dec 2026): each kind of part found in the book is
 // one row, named ONCE, ticked to be cut into files of its own or not, and ticked to be left out
-// of the export (26 Dec 2026). A kind with two headings in a chapter has a row for each. Done uses it in
+// of the export (26 Dec 2026), and to have one file where it comes several times in a chapter
+// (27 Dec 2026). A kind with two headings in a chapter has a row for each. Done uses it in
 // every chapter, one Undo step; Cancel / Esc change nothing (they ask first when a row was
 // changed). Chapters that differ are listed under their row. All logic is app.partsPlan's.
 Dialog {
@@ -57,7 +58,7 @@ Dialog {
             Layout.leftMargin: 20
             Layout.rightMargin: 20
             Layout.fillWidth: true
-            text: root.t.summary + " Untick “Cut” to leave a kind at the end of the part before it (a bookmark only). Tick “Leave out” to export no file of that kind."
+            text: root.t.summary + " Untick “Cut” to leave a kind at the end of the part before it (a bookmark only). Tick “One file” where a kind comes several times in a chapter: one file there. Tick “Leave out” to export no file of that kind."
             wrapMode: Text.WordWrap
             font.pixelSize: 13
             color: Theme.subtext
@@ -74,6 +75,7 @@ Dialog {
             Label { Layout.preferredWidth: 220; text: "Name (in file names)"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.preferredWidth: 110; text: "Found"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.preferredWidth: 60; text: "Cut"; font.pixelSize: 12; color: Theme.subtext }
+            Label { Layout.preferredWidth: 60; text: "One file"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.preferredWidth: 66; text: "Leave out"; font.pixelSize: 12; color: Theme.subtext }
             Label { Layout.fillWidth: true; text: "Chapters that differ"; font.pixelSize: 12; color: Theme.subtext }
         }
@@ -99,6 +101,9 @@ Dialog {
                 required property int out
                 required property string outText
                 required property bool canLeave
+                required property bool one
+                required property bool canOne
+                required property string oneText
                 required property int differ
                 required property string differText
                 required property bool changed
@@ -123,6 +128,8 @@ Dialog {
                             rowMenu.useHere = row.useHere
                             rowMenu.out = row.out
                             rowMenu.canLeave = row.canLeave
+                            rowMenu.one = row.one
+                            rowMenu.canOne = row.canOne
                             rowMenu.popup(row, ev.x, ev.y)
                         }
                     }
@@ -175,6 +182,16 @@ Dialog {
                         ToolTip.text: row.canCut ? (row.cut ? "Each one is a file of its own" : "Not a file of its own: its pages stay in the file of the part before it, with a bookmark")
                                                  : "This part opens each chapter: it is always the chapter's first part"
                         onToggled: root.t.setCut(row.index, checked)
+                    }
+                    CheckBox {
+                        objectName: "partsPlanOne" + row.index
+                        Layout.preferredWidth: 60
+                        checked: row.one
+                        enabled: row.canOne
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: row.oneText
+                        onToggled: root.t.setOne(row.index, checked)
                     }
                     CheckBox {      // half ticked = left out in some chapters only, and Done leaves it so
                         objectName: "partsPlanOut" + row.index
@@ -352,8 +369,11 @@ Dialog {
         property bool useHere: false
         property int out: 0
         property bool canLeave: false
+        property bool one: false
+        property bool canOne: false
         MenuEntry { objectName: "partsPlanMenuCut"; text: "Cut into files"; enabled: rowMenu.canCut && !rowMenu.cut; onTriggered: root.t.setCut(rowMenu.row, true) }
         MenuEntry { objectName: "partsPlanMenuNoCut"; text: "Do not cut (stays in the part before, a bookmark only)"; enabled: rowMenu.canCut && rowMenu.cut; onTriggered: root.t.setCut(rowMenu.row, false) }
+        MenuEntry { objectName: "partsPlanMenuOne"; text: rowMenu.one ? "A file for each part of this kind" : "One file for this kind in each chapter"; enabled: rowMenu.canOne; onTriggered: root.t.setOne(rowMenu.row, !rowMenu.one) }
         MenuEntry { objectName: "partsPlanMenuOut"; text: rowMenu.out === Qt.Checked ? "Put back in the export in every chapter" : "Leave out of the export in every chapter"; enabled: rowMenu.canLeave; onTriggered: root.t.setOut(rowMenu.row, rowMenu.out !== Qt.Checked) }
         MenuLine {}
         MenuEntry { objectName: "partsPlanMenuUseHere"; text: rowMenu.useHere ? "Leave the chapters that differ as they are" : "Make the chapters that differ follow this row"; enabled: rowMenu.differ > 0; onTriggered: root.t.setUseHere(rowMenu.row, !rowMenu.useHere) }

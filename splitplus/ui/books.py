@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from enum import Enum
 
+from splitplus.library.readpages import ReadPages
 from splitplus.models import BookPlan, Certainty
 
 _ids = itertools.count(1)
@@ -43,8 +44,8 @@ class BookEntry:
     guess_turns: dict = field(default_factory=dict)
     turns_checking: bool = False   # turned pages are being read again for their parts
     # (page, turn) -> what the part search read on it (22 Dec 2026): a search after an edit reads
-    # only pages it has not read yet. Not kept when the window closes
-    part_pages: dict = field(default_factory=dict)
+    # only pages it has not read yet. Kept in the cache folder for next time (library/readpages.py)
+    part_pages: ReadPages = field(default_factory=ReadPages)
     # copies of the sections (Undo, Redo, Review's Cancel): those there when the running search
     # began, which it does not change, and those it could not answer for (their chapters stood
     # elsewhere): looked at when one becomes the plan again (Backend._look_if_unanswered)

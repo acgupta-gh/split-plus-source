@@ -51,7 +51,8 @@ def _place(page: int, y: float) -> str:
 def rows_of(s: Section, whole_file: bool = False, rescans=()) -> list[dict[str, Any]]:
     """The rows under a chapter, in page order. k = the part's place in the chapter's own list
     (TOP = the first part, which no line names); n = its number among the files (0 = no file:
-    a guess that cuts nothing); page/fromY .. toPage/toY = exactly what its file holds."""
+    a guess that cuts nothing); page/fromY .. toPage/toY = exactly what its file holds, or, where
+    parts of one kind share a file ("One file"), its share of it: fileText says which file."""
     if s.whole:
         return []
     parts = chapter_parts(s, only_hand=True if whole_file else None, rescans=rescans) \
@@ -59,9 +60,11 @@ def rows_of(s: Section, whole_file: bool = False, rescans=()) -> list[dict[str, 
     if len(parts) < 2:
         parts = []
     index = {id(x): k for k, x in enumerate(s.subsections)}
+    shared = partsout.shared_files(s, [x[4] for x in parts])
     out = []
     for n, (p0, y0, p1, y1, sub) in enumerate(parts, start=1):
-        out.append(_row(index.get(id(sub), TOP), n, len(parts), sub, p0, y0, p1, y1, part_left_out(s, sub)))
+        out.append(_row(index.get(id(sub), TOP), n, len(parts), sub, p0, y0, p1, y1, part_left_out(s, sub),
+                        shared.get(n - 1, (0, ""))))
     used = {id(sub) for *_x, sub in parts if sub is not None}
     for x in s.subsections:            # lines that make no file
         if id(x) not in used and (not parts or not partnames.at_top(s, x)):
@@ -86,15 +89,17 @@ def _say_pages(r: dict[str, Any]) -> None:
 
 
 def _row(k: int, n: int, of: int, sub: SubSection | None, p0: int, y0: float, p1: int, y1: float,
-         out: bool = False) -> dict[str, Any]:
-    """out: he left this part out of the export: no file, and no question about it."""
+         out: bool = False, file: tuple[int, str] = (0, "")) -> dict[str, Any]:
+    """out: he left this part out of the export: no file, and no question about it. file: (the number
+    in its file's name, the words about it) in a chapter where parts share a file, else (0, "")."""
     name = partnames.name_of(sub) if sub is not None else ""
-    r = {"k": k, "n": n, "title": name or (f"Part {n}" if n else SUB_KIND_LABEL.get(sub.kind, "Part")),
+    r = {"k": k, "n": n, "title": name or (f"Part {file[0] or n}" if n else SUB_KIND_LABEL.get(sub.kind, "Part")),
          "name": name, "long": (sub.title if sub is not None else "") or name,
          "kind": SUB_KIND_LABEL.get(sub.kind, str(sub.kind.value).replace("_", " ").capitalize()) if sub is not None else "",
          "check": sub is not None and sub.certainty == Certainty.CHECK and not out, "leftOut": out,
          "page": p0, "fromY": float(y0), "toPage": p1, "toY": float(y1),
-         "said": "", "cuts": n > 0, "top": n == 1, "last": n > 0 and n == of, "place": _place(p0, y0)}
+         "said": "", "cuts": n > 0, "top": n == 1, "last": n > 0 and n == of, "place": _place(p0, y0),
+         "fileText": file[1]}
     _say_pages(r)
     return r
 
@@ -186,7 +191,8 @@ class PartRows(QObject):
     kind = Property(str, lambda s: s._get("kind", ""), notify=changed)
     printed = Property(str, lambda s: s._printed(), notify=changed)             # the book's own heading, where it differs
     heading = Property(str, lambda s: s._heading(), notify=changed)             # "Part 2 of 7 in “Death of a Partner”"
-    countText = Property(str, lambda s: s._get("countText", ""), notify=changed)
+    countText = Property(str, lambda s: s._get("countText", "")
+                         + (f"  ·  {s._row['fileText']}" if s._get("fileText", "") else ""), notify=changed)
     startPage = Property(int, lambda s: s._get("page", 0), notify=changed)
     endPage = Property(int, lambda s: s._get("toPage", 0), notify=changed)
     startY = Property(float, lambda s: s._get("fromY", 0.0), notify=changed)    # 0 = the page's top: not cut

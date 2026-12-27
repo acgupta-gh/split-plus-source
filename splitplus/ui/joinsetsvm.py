@@ -79,6 +79,11 @@ class JoinSets(QObject):
     def working_path(self) -> str:
         return self._working
 
+    @property
+    def writing(self) -> str:
+        """The files being made now, in words ("" = none): closing the window asks first."""
+        return "Sets of files are being joined." if self._job == "joining" else ""
+
     def _empty_text(self) -> str:
         if self._job == "looking" or self._sets or not self._folder:
             return ""

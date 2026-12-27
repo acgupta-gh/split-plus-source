@@ -31,11 +31,24 @@ Rows = list[tuple[int, float, float]]
 
 
 def files_left(s: Section, only_hand: bool | None = None, rescans: Collection[int] = ()) -> tuple[int, int]:
-    """(part files the chapter is cut into, how many of them he left out); (0, 0) = one piece."""
+    """(the part files the chapter makes and the parts he left out, together; how many parts he left
+    out): the difference is what the export writes. (0, 0) = one piece."""
     parts = chapter_parts(s, only_hand=only_hand, rescans=rescans) if s.kind == SectionKind.CHAPTER else []
     if len(parts) < 2:
         return 0, 0
-    return len(parts), sum(1 for x in parts if part_left_out(s, x[4]))
+    out = [part_left_out(s, x[4]) for x in parts]
+    files = sum(1 for g in partnames.file_groups(s, [x[4] for x in parts]) if not all(out[i] for i in g))
+    return files + sum(out), sum(out)
+
+
+def shared_files(s: Section, subs: list[SubSection | None]) -> dict[int, tuple[int, str]]:
+    """In a chapter where parts of one kind go into one file ("One file" in the parts plan): for each
+    part (its place in `subs`), the number in its file's name and a word on it. {} = each its own."""
+    groups = partnames.file_groups(s, subs)
+    if len(groups) == len(subs):
+        return {}
+    return {i: (n, f"file {n}, with {len(g) - 1} more" if len(g) > 1 else f"file {n}")
+            for n, g in enumerate(groups, start=1) for i in g}
 
 
 def files_of(s: Section, rescans: Collection[int] = ()) -> list[SubSection | None]:
@@ -368,4 +381,4 @@ def rehome(sections: list[Section]) -> None:
         partnames.settle_left_out(s)
 
 
-__all__ = ["How", "State", "any_mark", "carry", "changes", "files_left", "places", "rehome", "settle", "words"]
+__all__ = ["How", "State", "any_mark", "carry", "changes", "files_left", "shared_files", "places", "rehome", "settle", "words"]

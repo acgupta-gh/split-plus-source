@@ -17,10 +17,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, Iterable
 
 import pymupdf
 
@@ -174,6 +174,9 @@ class _Job:
     left_out: bool = False           # a part he left out: planned like the others (names, moves), never written
     part_kind: str = ""              # a part's kind, and the chapter it is cut from: only recorded (library/gather)
     chapter: "_Job | None" = field(default=None, repr=False, compare=False)
+    # "One file" (27 Dec 2026): the parts of one kind this file is made of, in the book's order, each
+    # planned like a file of its own (left out or not, his moves); segments = those not left out
+    pieces: "list[_Job]" = field(default_factory=list)
 
     @property
     def sections(self) -> list[Section]:
@@ -183,6 +186,8 @@ class _Job:
         """(page, y0, y1, segment index) for every page this file holds, in order: the
         book's order, with his moves applied (`_check_page_edits` made sure each move's
         pages are whole pages of one part of one file, or the export was refused)."""
+        if self.pieces:
+            return self._joined()
         out = self._book_pages()
         if self.edits is None or not self.edits.orders:
             return out
@@ -191,6 +196,23 @@ class _Job:
         by_page = {out[i][0]: out[i] for i in whole}
         for i, p in zip(whole, seq):
             out[i] = by_page[p]
+        return out
+
+    def _joined(self) -> list[tuple[int, float, float, int]]:
+        """The pages of several parts in one file: exactly what their own files would hold, one after
+        the other. A page two of them share with nothing between them is one page again."""
+        out: list[tuple[int, float, float, int]] = []
+        for si, piece in enumerate(x for x in self.pieces if not x.left_out):
+            for p, a, b, _s in piece.pages():
+                if out and out[-1][0] == p:
+                    _p, la, lb, ls = out[-1]
+                    if abs(lb - a) <= 1e-4:              # the second begins where the first ends
+                        out[-1] = (p, la, b, ls)
+                        continue
+                    if a <= la + 1e-4 and b >= lb - 1e-4:     # shared pages are not cut: whole in both
+                        out[-1] = (p, a, b, ls)
+                        continue
+                out.append((p, a, b, si))
         return out
 
     def _book_pages(self) -> list[tuple[int, float, float, int]]:
@@ -546,23 +568,45 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
     out: list[_Job] = []
     if pfolder is None:
         pfolder = _part_folder(folder, chapter_pattern, book, num, title)
-    for n, (p0, y0, p1, y1, sub) in enumerate(parts, start=1):
+    for n, group in enumerate(partnames.file_groups(s, [x[4] for x in parts]), start=1):
+        sub = parts[group[0]][4]
         name = naming.clean(sub.label) if sub is not None and (sub.short or sub.title) else ""
         lit = name.replace("{", "(").replace("}", ")")
         pat = part_pattern.replace("{pnum}", str(n)).replace("{part}", lit)
         if not name and not naming.clean(pat.replace("{title}", title)):
             pat = f"Part {n}"            # names made of the part's name alone, and it has none
         stem = naming.fit_stem(pfolder, pat, book, num, title)
-        if not crop:
-            y0, y1 = 0.0, 1.0
-        shown = (sub.title or sub.label) if sub is not None and (sub.short or sub.title) else f"Part {n}"
-        mark = [SubSection(p0, y0, sub.kind, sub.title, sub.certainty, sub.why, sub.short)] \
-            if sub is not None and sub.title else []
-        seg = _Seg(s, p0, y0, p1, y1, shown, mark)
-        out.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
-                        str(s.number or "").strip(), left_out=part_left_out(s, sub),
-                        part_kind=partnames.key_of(sub) if name else ""))
+        jobs = []
+        for p0, y0, p1, y1, sub in (parts[k] for k in group):
+            if not crop:
+                y0, y1 = 0.0, 1.0
+            shown = (sub.title or sub.label) if sub is not None and (sub.short or sub.title) else f"Part {n}"
+            mark = [SubSection(p0, y0, sub.kind, sub.title, sub.certainty, sub.why, sub.short)] \
+                if sub is not None and sub.title else []
+            seg = _Seg(s, p0, y0, p1, y1, shown, mark)
+            jobs.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
+                             str(s.number or "").strip(), left_out=part_left_out(s, sub),
+                             part_kind=partnames.key_of(sub) if name else ""))
+        out.append(jobs[0] if len(jobs) == 1 else _one_file(jobs, [parts[k][4] for k in group]))
     return out
+
+
+def _one_file(pieces: list[_Job], subs: list[SubSection]) -> _Job:
+    """Several parts of one kind as one file, named as the first of them. A bookmark for each: its
+    printed heading where they differ, numbered where several say the same."""
+    from ..subsections import partnames
+    first = pieces[0]
+    marks = [(partnames.said(x) if len({partnames.said(y) for y in subs}) > 1 else "") or j.segments[0].label
+             for j, x in zip(pieces, subs)]
+    for k, (j, text) in enumerate(zip(pieces, marks)):
+        j.segments[0].label = f"{text} ({marks[:k + 1].count(text)})" if marks.count(text) > 1 else text
+    kept = [j for j in pieces if not j.left_out]
+    return replace(first, segments=[j.segments[0] for j in kept or pieces], left_out=not kept, pieces=pieces)
+
+
+def _each_part(jobs: Iterable[_Job]) -> list[_Job]:
+    """The files, with those of "One file" taken apart into the parts they are made of."""
+    return [x for j in jobs for x in (j.pieces or [j])]
 
 
 def _unique_stems(jobs: list[_Job], reserved: set[str], book_dir: Path) -> None:
@@ -625,15 +669,19 @@ def _save_pdf(doc: pymupdf.Document, f) -> None:
 
 def _mark_name(s: Section, sub: SubSection) -> str:
     """A part's bookmark; a line with no name is called as its file is ("Part 2")."""
+    from ..subsections import partnames
     if (sub.title or sub.short).strip():
         return sub.title if sub.title.strip() else sub.short
-    n = next((k for k, x in enumerate(chapter_parts(s), start=1) if x[4] is sub), 0)
+    parts = [x[4] for x in chapter_parts(s)]
+    n = next((k for k, g in enumerate(partnames.file_groups(s, parts), start=1) if any(parts[i] is sub for i in g)), 0)
     return f"Part {n}" if n else "Part"
 
 
 def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> list[list]:
     """Bookmarks for one saved file: its sub-sections; a combined paper +
     marking scheme file gets one entry per part (sub-sections below them)."""
+    if job.pieces:
+        return _outline_joined(job, items, doc)
     toc: list[list] = []
     multi = len(job.segments) > 1
     for si, seg in enumerate(job.segments):
@@ -670,6 +718,25 @@ def _outline(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> l
                 entry.append({"kind": pymupdf.LINK_GOTO, "to": pymupdf.Point(0, max(0.0, y - 4)),
                               "zoom": 0})
             toc.append(entry)
+    return toc
+
+
+def _outline_joined(job: _Job, items: list[pages.PageItem], doc: pymupdf.Document) -> list[list]:
+    """The bookmarks of a "One file" file: one for each part in it, where it begins."""
+    toc: list[list] = []
+    for si, seg in enumerate(job.segments):
+        hit = next((k for k, it in enumerate(items) if it.page == seg.p0 and not it.inserted
+                    and it.y0 - 1e-4 <= seg.y0 < it.y1), None)
+        if hit is None:                      # its first page is left out, or (a size limit) in the file before
+            hit = next((k for k, it in enumerate(items) if it.seg == si), None)
+        if hit is None:
+            continue
+        it, pg = items[hit], doc[hit]
+        entry: list = [1, seg.label, hit + 1]
+        if it.page == seg.p0 and seg.y0 > it.y0 + 1e-4 and pg.rotation == 0:
+            y = (seg.y0 - it.y0) / max(1e-6, it.y1 - it.y0) * pg.rect.height
+            entry.append({"kind": pymupdf.LINK_GOTO, "to": pymupdf.Point(0, max(0.0, y - 4)), "zoom": 0})
+        toc.append(entry)
     return toc
 
 
@@ -1028,12 +1095,13 @@ def _parts_follow_moves(jobs: list[_Job], ed: PageEdits) -> set[tuple]:
     """A move inside one chapter that crosses a part line (2.10 review #5: the misplaced page
     often carries the next part's heading). Saved as part files, each part begins where its
     own first page lands in his order: pages before it go to the part before. The parts'
-    files are made from the chapter's pages put in his order and cut at those places. A move
+    files are made from the chapter's pages put in his order and cut at those places. A page two
+    parts share stays where it is, cut or whole in both: a move that holds it is refused. A move
     that crosses the chapter, or puts a part's first page before the part above's, is left
     alone (the check refuses it, with the reason). Returns the moves it placed."""
     done: set[tuple] = set()
     groups: list[list[_Job]] = []
-    for job in jobs:
+    for job in _each_part(jobs):
         sec = job.segments[0].section if job.kind == "subsection" and len(job.segments) == 1 else None
         if sec is not None and groups and groups[-1][0].segments[0].section is sec:
             groups[-1].append(job)
@@ -1042,6 +1110,7 @@ def _parts_follow_moves(jobs: list[_Job], ed: PageEdits) -> set[tuple]:
     for group in groups:
         if len(group) < 2:
             continue
+        group.sort(key=lambda j: (j.segments[0].p0, j.segments[0].y0))    # ("One file" puts a kind together)
         own = [j._book_pages() for j in group]
         where = {r[0]: k for k, rows in enumerate(own) for r in rows}
         # every move inside this chapter's parts: one that crosses a part line, or that puts a
@@ -1050,18 +1119,18 @@ def _parts_follow_moves(jobs: list[_Job], ed: PageEdits) -> set[tuple]:
         if not crossing:
             continue
         rows = [(p, a, b, k) for k, rr in enumerate(own) for (p, a, b, _s) in rr]
-        whole = [i for i, (p, a, b, _k) in enumerate(rows) if a <= 1e-4 and b >= 1 - 1e-4]
+        shared = {p for p in where if sum(r[0] == p for r in rows) > 1}       # whole in both, it stands here twice
+        whole = [i for i, (p, a, b, _k) in enumerate(rows) if a <= 1e-4 and b >= 1 - 1e-4 and p not in shared]
         moved = set().union(*crossing)
         if any(i not in whole for i, r in enumerate(rows) if r[0] in moved):
-            continue                     # a cut page in the move: refused by the check
+            continue                     # a cut or shared page in the move: refused by the check
         seq = ed.arrange([rows[i][0] for i in whole])
         by_page = {rows[i][0]: rows[i] for i in whole}
         for i, p in zip(whole, seq):
             rows[i] = by_page[p]
         starts = [0]
-        for rr in own[1:]:
-            first = rr[0]
-            starts.append(next(i for i, r in enumerate(rows) if (r[0], r[1], r[2]) == first[:3]))
+        for k, rr in enumerate(own[1:], start=1):       # (its own copy of a shared page, not the part above's)
+            starts.append(next(i for i, r in enumerate(rows) if r[3] == k and r[:3] == rr[0][:3]))
         if any(b <= a for a, b in zip(starts, starts[1:])):
             continue                     # a part's first page went before the part above's
         for k, job in enumerate(group):
@@ -1082,10 +1151,11 @@ def _place_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> Non
     if o.whole_file:
         raise _Refused("Moved, replaced or inserted pages cannot be used when a chapter file is split; "
                        "make those fixes when splitting the book.")
-    for job in jobs:
+    single = _each_part(jobs)                # each part of a "One file" file as if it had its own
+    for job in single:
         job.edits = ed
     placed = _parts_follow_moves(jobs, ed)
-    for job in jobs:
+    for job in single:
         rows = job._book_pages()
         for order in ed.orders:
             if tuple(order) in placed and job.rows is not None:
@@ -1263,10 +1333,10 @@ def _of_unticked(plan: BookPlan, f: dict, whole: bool = False) -> bool:
     page that only chapters left out hold, or when more of it lies in them than in the ticked ones: a
     part wholly on the page two chapters share belongs to one of them (review, 19 Dec 2026).
     whole: a chapter file split later, where only his lines cut."""
-    cut = {}
+    cut: dict[int, list[tuple[float, float]]] = {}       # (several stretches of a page: "One file")
     for c in f.get("cut_pages") or []:
         try:
-            cut[int(c[0])] = (float(c[1]), float(c[2]))
+            cut.setdefault(int(c[0]), []).append((float(c[1]), float(c[2])))
         except (IndexError, TypeError, ValueError):
             pass
     pages = {p for r in _page_ranges(f) for p in r}
@@ -1275,13 +1345,13 @@ def _of_unticked(plan: BookPlan, f: dict, whole: bool = False) -> bool:
         """a_page: one page that only they hold is enough; False = most of the file must lie in them."""
         out = ticked = 0.0
         for p in pages:
-            a, b = cut.get(p, (0.0, 1.0))
+            held = cut.get(p, [(0.0, 1.0)])
             here = [0.0, 0.0]
             for p0, ya, p1, yb, included in areas:
                 if p0 <= p <= p1:
                     y0 = ya if p == p0 else 0.0
                     y1 = yb if p == p1 else 1.0
-                    here[included] += max(0.0, min(b, y1) - max(a, y0))
+                    here[included] += sum(max(0.0, min(b, y1) - max(a, y0)) for a, b in held)
             if a_page and here[0] > 1e-3 and not any(inc and p0 <= p <= p1 for p0, _a, p1, _b, inc in areas):
                 return True
             out, ticked = out + here[0], ticked + here[1]
@@ -1618,7 +1688,7 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 raise _Refused("Nothing to export: no sections are ticked for export.")
             _set_recipes(plan, jobs)
             sources = _check_page_edits(plan, jobs, o)
-            left_out = sum(1 for j in jobs if j.left_out)
+            left_out = sum(1 for j in _each_part(jobs) if j.left_out)
             jobs = [j for j in jobs if not j.left_out]
             if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
                 _check_hand_cuts(src, plan, fixes, cleaner)

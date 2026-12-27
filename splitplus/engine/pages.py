@@ -19,7 +19,8 @@ import time
 import contextlib
 import multiprocessing
 import os
-from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -39,6 +40,8 @@ TEXT_MIN = 50         # fewer characters than this = picture-only page
 OCR_THREADS = 8
 PROCESS_MIN = 60      # this many picture pages or more, and slow to render: worker processes
 SLOW_RENDER = 0.07    # seconds per page (two strips) that counts as slow to render
+TASK_PAGES = 6        # pages handed to a worker process at a time
+STOP_LOOK = 0.2       # seconds between two looks at Stop while the worker processes read
 # A watermark-only text layer (the same few words stamped on every page of a scan)
 WATERMARK_SHARE = 0.5     # a line on at least this share of the text pages is repeated
 WATERMARK_LETTERS = 120   # the repeated lines together are at most this many letters (a short stamp)
@@ -202,6 +205,7 @@ class PageReader:
         self.ocr_pages = 0
         self.ocr_seconds = 0.0
         self.unread: set[int] = set()   # pages whose picture could not be read (tried again at the end of a round)
+        self.crashed: set[int] = set()  # pages a worker process ended on: never drawn in the app's own process
         self.watermark = ""           # the repeated text of a watermark-only text layer, if found
 
     # ---- text layer
@@ -297,6 +301,7 @@ class PageReader:
         parallel, and JPEG-2000 scans take 0.15-0.3 s a page to decode). Small
         jobs run here, with OCR in a thread pool.
         """
+        pages = [no for no in pages if no not in self.crashed]
         if not pages or not self.ocr_ok:
             return
         try:
@@ -314,11 +319,12 @@ class PageReader:
             try:
                 self._ocr_processes(path, pages, whole, phase, label)
             except Exception:
-                # a broken process pool (frozen app without freeze_support, AV
-                # blocking child processes...): fall back to this process
+                # no worker process can be started (frozen app without freeze_support,
+                # AV blocking child processes...): fall back to this process
                 log.warning("process pool failed; reading in this process", exc_info=True)
-                rest = [no for no in pages if self.pages[no - 1].src != "ocr"]
+                rest = [no for no in pages if self.pages[no - 1].src != "ocr" and no not in self.crashed]
                 self._ocr_threads(rest, whole, phase, label)
+            self.unread |= self.crashed
         else:
             self._ocr_threads(pages, whole, phase, label)
         self._read_again(whole)
@@ -327,8 +333,9 @@ class PageReader:
     def _read_again(self, whole: set[int]) -> None:
         """The pages that failed, once more, here and one at a time: an unread page looks
         like a page without a heading, and the chapter that begins on it, or on the page
-        after it, would go to another page and still be called sure."""
-        for no in sorted(self.unread):
+        after it, would go to another page and still be called sure. Not the pages a worker
+        process ended on: here they would end the app."""
+        for no in sorted(self.unread - self.crashed):
             if self.cancelled() or not self.ocr_ok:
                 return
             try:
@@ -346,7 +353,8 @@ class PageReader:
     def peek(self, pages: list[int]) -> dict[int, Page]:
         """What the pictures of these pages say, whole, without changing the
         pages (for a page whose text layer cannot be trusted). {} when text
-        recognition is not available."""
+        recognition is not available. A page a worker process ended on is left out."""
+        pages = [no for no in pages if no not in self.crashed]
         if not pages or not self.ocr_ok:
             return {}
         out: dict[int, Page] = {}
@@ -403,36 +411,104 @@ class PageReader:
         return per_page >= SLOW_RENDER
 
     def _ocr_processes(self, path: str, pages: list[int], whole: set[int], phase, label) -> None:
+        """Read the pages in worker processes.
+
+        A page that ends its worker (a fault inside the PDF library) takes every page
+        still out with it. The pages left are read again in new workers, one page a
+        task; when that ends one too, only the few pages being read just then are taken
+        aside and read alone, and the one that ends its worker there as well stays
+        unread (self.crashed). It is never drawn in the app's own process: there it
+        would close the app. Raises when no worker process can be started at all."""
         lo, hi = phase
-        workers = max(2, min(6, (os.cpu_count() or 4) // 3))
-        ctx = multiprocessing.get_context("spawn")
-        jobs = [(no, no in whole) for no in pages]
-        done = 0
+        many = max(2, min(6, (os.cpu_count() or 4) // 3))
+
+        done = [0]
+
+        def tell(more: int) -> None:
+            done[0] += more
+            self.progress(lo + (hi - lo) * done[0] / len(pages), label)
+
+        left, per_task = list(pages), TASK_PAGES
+        while left and not self.cancelled():
+            before = len(left)
+            left, ended = self._workers_read(path, left, whole, many, per_task, tell)
+            if not ended or not left or self.cancelled():
+                return
+            # tasks are taken in order: what was being read when a worker ended is the first of what is left
+            suspects = left[:many * per_task]
+            self.crashed.update(suspects)
+            log.error("a page-reading worker ended", extra={"pages_left": len(left), "first": suspects[0]})
+            if len(left) == before and not self._worker_starts(path) and not self.cancelled():
+                if before == len(pages):        # none ever answered: no page is to blame
+                    self.crashed.difference_update(suspects)
+                raise RuntimeError("worker processes cannot be started")
+            if per_task > 1:
+                per_task = 1
+                continue
+            left = left[len(suspects):]
+            while suspects and not self.cancelled():
+                suspects, ended = self._workers_read(path, suspects, whole, 1, 1, tell)
+                if ended and suspects:
+                    log.error("page ended its worker again; left unread", extra={"page": suspects[0]})
+                    suspects = suspects[1:]
+
+    def _workers_read(self, path: str, pages: list[int], whole: set[int], workers: int, per_task: int,
+                      tell: Callable[[int], None]) -> tuple[list[int], bool]:
+        """One set of worker processes over these pages: (the pages no worker answered for,
+        in order; whether a worker ended). Stop is looked at all the time, also while a page
+        hangs in its worker: the workers are then ended with it."""
+        answered: set[int] = set()
+        ended = False
+        out: dict[Future, list[tuple[int, bool]]] = {}
         finished = False
-        with _main_shielded(), ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
-                                                   initializer=_worker_init, initargs=(path,)) as pool:
-            futs = [pool.submit(_worker_read, chunk) for chunk in _chunks(jobs, 6)]
+        with _main_shielded(), _workers(path, workers) as pool:
             try:
-                for fut in as_completed(futs):
-                    if self.cancelled():
-                        break
-                    for no, rows, w, err, inkless, ink in fut.result():
-                        if err:
-                            # (text recognition works in this process, so it is not switched off
-                            # for one helper that could not start it: the page is read again)
-                            log.warning("page read failed", extra={"page": no, "error": err})
-                            self.unread.add(no)
+                try:
+                    for chunk in _chunks([(no, no in whole) for no in pages], per_task):
+                        out[pool.submit(_worker_read, chunk)] = chunk
+                except BrokenProcessPool:       # one ended while the tasks were still being handed out
+                    ended = True
+                while out and not self.cancelled():
+                    before = len(answered)
+                    for fut in wait(out, timeout=STOP_LOOK, return_when=FIRST_COMPLETED).done:
+                        chunk = out.pop(fut)
+                        try:
+                            rows_of = fut.result()
+                        except BrokenProcessPool:
+                            ended = True
                             continue
-                        self._store(no, rows, w, inkless, ink)
-                        done += 1
-                    self.progress(lo + (hi - lo) * done / len(pages), label)
-                else:
-                    finished = True
+                        except Exception as ex:         # the answer did not come back: read again here
+                            rows_of = [(no, [], w, f"{type(ex).__name__}: {ex}", False, -1.0) for no, w in chunk]
+                        for no, rows, w, err, inkless, ink in rows_of:
+                            answered.add(no)
+                            self.crashed.discard(no)
+                            if err:
+                                # (text recognition works in this process, so it is not switched off
+                                # for one helper that could not start it: the page is read again)
+                                log.warning("page read failed", extra={"page": no, "error": err})
+                                self.unread.add(no)
+                                continue
+                            self._store(no, rows, w, inkless, ink)
+                    if len(answered) > before:
+                        tell(len(answered) - before)
+                finished = not out
             finally:
-                for f in futs:
+                for f in out:
                     f.cancel()
                 if not finished:        # cancelled or failed: do not finish pages nobody will use
                     stop_workers(pool)
+        return [no for no in pages if no not in answered], ended
+
+    def _worker_starts(self, path: str) -> bool:
+        """Whether a worker process can be started on this PC at all: asked after one ended,
+        since a PC that lets none run and a page that ends them look alike."""
+        with _main_shielded(), _workers(path, 1) as pool:
+            fut = pool.submit(os.getpid)
+            while not wait([fut], timeout=STOP_LOOK).done:
+                if self.cancelled():
+                    stop_workers(pool)
+                    return False
+        return fut.exception() is None
 
     def _ocr_threads(self, pages: list[int], whole: set[int], phase, label) -> None:
         lo, hi = phase
@@ -570,6 +646,11 @@ def _main_shielded():
             main.__dict__.update(saved)
             if "__spec__" not in saved:
                 main.__dict__.pop("__spec__", None)
+
+
+def _workers(path: str, count: int) -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(max_workers=count, mp_context=multiprocessing.get_context("spawn"),
+                               initializer=_worker_init, initargs=(path,))
 
 
 def _worker_init(path: str) -> None:

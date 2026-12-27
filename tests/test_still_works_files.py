@@ -29,7 +29,7 @@ from splitplus.models import (BookPlan, Certainty, FixKind, PageFix, Section, Se
                               SubSection, Suggestion)
 from splitplus.pageedits import PageEdits  # noqa: E402
 from splitplus.quality.book import NeedsYou, QualityReport  # noqa: E402
-from splitplus.ui import models as ui_models  # noqa: E402
+from splitplus.ui import backend_export as ui_export  # noqa: E402
 from splitplus.ui.books import BookState  # noqa: E402
 from splitplus.ui.settings import Settings  # noqa: E402
 from tests.test_redo import _settled, whole  # noqa: E402
@@ -408,7 +408,7 @@ class Held:
         self.gate = threading.Event()
         if not hold:
             self.gate.set()
-        write = ui_models.export_book
+        write = ui_export.export_book
 
         def run(plan, src, out, options, progress, cancelled, cleaner):
             self.names.append(Path(src).stem)
@@ -423,7 +423,7 @@ class Held:
                 return ExportResult(ExportStatus.DONE, "", out_dir=tmp_path / "said" / Path(src).stem)
             finally:
                 self.busy -= 1
-        monkeypatch.setattr(ui_models, "export_book", run)
+        monkeypatch.setattr(ui_export, "export_book", run)
 
 
 def _edits(b):
