@@ -113,7 +113,8 @@ def _number(e: dict) -> int | None:
 def lines_of(folder: Path, data: dict[str, Any]) -> tuple[Line, ...]:
     """The files a record lists: chapters (papers, appendices) first, then parts, each in the book's order."""
     groups: dict[tuple[bool, str], list[dict]] = {}
-    for e in data["files"]:
+    others = [e for e in data["files"] if not isinstance(e, dict) or e.get("kind") != "subsection"]
+    for e in others + gather.once(data["files"], folder):
         if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]:
             groups.setdefault((e.get("kind") == "subsection", gather.stem_of(e).casefold()), []).append(e)
     whole: list[Line] = []

@@ -29,6 +29,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.export import naming
 from splitplus.export.exporter import chapter_parts, part_folder_pattern, part_left_out, whole_file_part_pattern
+from splitplus.export.options import PartLayout
 from splitplus.log import get_logger
 from splitplus.models import Certainty, FixKind, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import cutline, partnames
@@ -46,6 +47,7 @@ log = get_logger(__name__)
 TOP = -1        # the chapter's own top: where its first part begins (it cannot move or go)
 NONE = -2
 FIRST_HERE = "The chapter's first part begins here already."
+STEP = 0.001                 # less than any gap between two lines: only "not where it stands now"
 SAME = partnames.TOP_SAME    # a line this close to another on the same page is that line
 
 
@@ -96,6 +98,7 @@ class PartsEditor(QObject):
     asFiles = Property(bool, lambda s: s._as_files(), notify=changed)
     wholeFile = Property(bool, lambda s: s._whole(), notify=changed)
     folderText = Property(str, lambda s: s._folder_text(), notify=changed)
+    goesTo = Property(str, lambda s: s._goes_to(), notify=changed)
     namingOptions = Property(list, lambda s: s._naming_labels(), notify=changed)
     namingIndex = Property(int, lambda s: s._naming_index(), notify=changed)
     changeCount = Property(int, lambda s: s._change_count(), notify=changed)
@@ -192,6 +195,15 @@ class PartsEditor(QObject):
                                and getattr(x, "part", "") == getattr(s, "part", "")), key=lambda x: x.start_page)
             num = next((i for i, x in enumerate(chapters, start=1) if x is s), 1)
         return naming.render(part_folder_pattern(self._b.settings.chapter_pattern), "", num, s.title)
+
+    def _goes_to(self) -> str:
+        """Where this chapter's part files go, as Output > More has it."""
+        how = self._b.settings.part_layout
+        mine = f"Its parts go in the folder “{self._folder_text()}”"
+        if how == PartLayout.CHAPTER.value:
+            return mine + "."
+        each = "a folder for each part (“MCQs”…)"
+        return f"{mine} and in {each}." if how == PartLayout.BOTH.value else f"Its parts go in {each}."
 
     # ---- opening and closing ---------------------------------------------------
     def guesses_changed(self, uid: int) -> None:
@@ -554,6 +566,43 @@ class PartsEditor(QObject):
         self._b.line_moved(sub)
         self._b._refresh_plan()
         self._say_rescan(at[0])
+
+    @Slot(int)
+    def nudgeLine(self, by: int) -> None:
+        """Shift+Up / Shift+Down: the picked line goes to the white gap before / after it (a page's top is one)."""
+        s, sub = self._section, self._sel
+        if s is None or not s.subsections:
+            return
+        if sub is None or self._sel_top:
+            self._b.message.emit("The chapter's first part begins with the chapter: Left and Right move that." if self._sel_top
+                                 else "Pick a part line first (Up and Down).")
+            return
+        k = next((i for i, x in enumerate(s.subsections) if x is sub), -1)
+        if k < 0:
+            return
+        page, y = sub.start_page, sub.start_y
+        try:
+            here = self._stops(page)
+            if by > 0:
+                to = next(((page, g) for g in here if g > y + STEP), (page + 1, 0.0))
+            else:
+                up = [g for g in here if g < y - STEP]
+                to = (page, up[-1]) if up else (page - 1, self._stops(page - 1)[-1]) if page > s.start_page else None
+        except Exception as e:  # noqa: BLE001
+            log.exception("page gaps could not be measured", extra={"page": page})
+            self._b.message.emit(f"Page {page} could not be read to find the white space between lines ({e}).")
+            return
+        if to is None:
+            self._b.message.emit(FIRST_HERE)
+            return
+        if to[0] > s.end_page:
+            self._b.message.emit("Nothing of this chapter is below that line.")
+            return
+        self.move(k, *to)
+
+    def _stops(self, page: int) -> list[float]:
+        """The places on a page where a line may stand, top to bottom."""
+        return [0.0] if self._rescanned(page) else [0.0, *((a + b) / 2 for a, b in self.gaps(page).gaps if a > 0.0)]
 
     @Slot(int)
     def select(self, key: int) -> None:

@@ -403,6 +403,19 @@ Rectangle {
                               : "One folder for each Part of a book: comes with the next engine update."
                         onChangedByHim: function(on) { app.setPartFolders(on) }
                     }
+                    RibbonCombo {
+                        objectName: "partLayout"
+                        boxWidth: 172
+                        popupWidth: 370
+                        shortModel: ["Parts: by chapter", "Parts: by part", "Parts: both ways"]
+                        keyTip: "H"
+                        model: app.partLayoutOptions
+                        currentIndex: app.partLayoutIndex
+                        hint: "Where the part files go when parts are saved as files. By chapter: one folder for each chapter, "
+                              + "with its parts. By part: one folder for each part, for example MCQs, with a file for each chapter. "
+                              + "Both: every part file is there twice."
+                        onActivated: function(i) { app.setPartLayout(i) }
+                    }
                     RibbonCheck {
                         objectName: "indexFileCheck"
                         text: "Index file"

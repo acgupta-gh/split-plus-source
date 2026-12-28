@@ -709,6 +709,14 @@ ApplicationWindow {
     AskDialog {
         id: splitDialog
         objectName: "splitDialog"
+        // the number as typed, not the one before it; one that cannot be is put right first, not split
+        function enterSplits(ev) {
+            if (ev.isAutoRepeat) return
+            const n = parseInt(splitSpin.contentItem.text)
+            const ok = n >= splitSpin.from && n <= splitSpin.to
+            if (!isNaN(n)) splitSpin.value = Math.max(splitSpin.from, Math.min(splitSpin.to, n))
+            if (ok) accept()
+        }
         width: Math.min(620, win.width - 80)
         title: "Split this chapter"
         text: "“" + app.sectionTitle + "” runs from page " + app.firstPage + " to " + app.lastPage
@@ -716,6 +724,8 @@ ApplicationWindow {
         acceptText: "Split here"
         rejectText: "Cancel"
         onAccepted: app.splitSectionAt(splitSpin.value)
+        // the page number takes the keys at once: type it, Enter splits (28 Dec 2026)
+        onOpened: { splitSpin.forceActiveFocus(); if (splitSpin.contentItem.selectAll) splitSpin.contentItem.selectAll() }
         // the two pages either side of the cut, so nobody has to know the page number (his pick, 19 Dec 2026)
         RowLayout {
             Layout.fillWidth: true
@@ -769,6 +779,8 @@ ApplicationWindow {
                 to: Math.max(app.firstPage + 1, app.lastPage)
                 editable: true
                 Layout.preferredWidth: 140
+                Keys.onReturnPressed: ev => splitDialog.enterSplits(ev)
+                Keys.onEnterPressed: ev => splitDialog.enterSplits(ev)
             }
             ActionButton {
                 objectName: "splitLater"
@@ -834,7 +846,7 @@ ApplicationWindow {
                     ["Menu / Shift+F10", "The right-click menu"], ["F6", "Show or hide the page panel"],
                     ["Up / Down", "Previous / next chapter or part"], ["Right / Left", "Show / hide its parts"],
                     ["Part picked", "Ctrl+arrows, Enter, J then act on that part"],
-                    ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc)"],
+                    ["F9", "Review: every chapter, its questions and its parts (Enter, Delete, arrows, 1-9, Esc; Shift+Up / Down moves a part line)"],
                     ["Ctrl+P", "Review at the chapter picked: split it into parts (1-9 name, Delete removes)"],
                     ["F1", "This list"]
                 ]
@@ -876,7 +888,9 @@ ApplicationWindow {
         id: toast
         objectName: "toast"
         x: sidebar.width + (parent.width - sidebar.width - width) / 2      // in the middle of what is right of the panel
-        y: app.partsEditor.isOpen ? 62 : parent.height - height - 28      // Review's buttons are at the bottom
+        // Review has its question at the top and its buttons at the bottom: the notice stands above
+        // the buttons, over the foot of the page (at the top it covered "Yes" for 7 s, 28 Dec 2026)
+        y: parent.height - height - (app.partsEditor.isOpen ? 62 : 28)
         // never wider than that space: a long notice ran off the right edge (24 Dec 2026)
         width: Math.min(implicitWidth, parent.width - sidebar.width - 40)
         padding: 14

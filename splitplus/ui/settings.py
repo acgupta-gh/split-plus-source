@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from ..export import ExportOptions, PaperLayout, Preset
-from ..export.options import COMPRESSIONS, Compression, MidPage
+from ..export.options import COMPRESSIONS, Compression, MidPage, PartLayout
 from ..library import held
 from ..log import get_logger
 from ..subsections import partnames
@@ -37,6 +37,11 @@ NAMING_CHOICES: list[tuple[str, str]] = [
 MID_PAGE_CHOICES: list[tuple[str, MidPage]] = [
     ("Shared page: cut at the line", MidPage.CROP),
     ("Shared page: whole in both", MidPage.OVERLAP),
+]
+PART_LAYOUT_CHOICES: list[tuple[str, PartLayout]] = [
+    ("A folder for each chapter, with its parts", PartLayout.CHAPTER),
+    ("A folder for each part (MCQs…), a file per chapter", PartLayout.PART),
+    ("Both (every part file is saved twice)", PartLayout.BOTH),
 ]
 LAYOUT_CHOICES: list[tuple[str, PaperLayout]] = [
     ("Paper and marking scheme as two files", PaperLayout.SEPARATE),
@@ -111,6 +116,7 @@ class Settings:
     searchable_text: bool = False        # invisible text on scanned pages (Windows OCR)
     mid_page: str = MidPage.CROP.value   # a page shared by two parts: cut it, or whole in both
     part_folders: bool = False           # a book with Parts (A, B...): one folder per Part
+    part_layout: str = PartLayout.CHAPTER.value      # part files: a folder for each chapter, for each part, or both
     dark: bool = False                   # the window's dark look
     ribbon_collapsed: bool = False       # Ctrl+F1: tab names only
     sidebar_folded: bool = False         # the left panel folded to icons
@@ -230,6 +236,8 @@ class Settings:
         mine = asdict(self)
         feed = mine.pop("update_feed_url")
         data.update(mine)
+        if self.part_layout == PartLayout.CHAPTER.value:       # as always: the file says nothing new
+            data.pop("part_layout", None)
         if feed:
             data[FEED_KEY] = feed
         else:
@@ -259,6 +267,8 @@ class Settings:
             self.paper_layout = PaperLayout.SEPARATE.value
         if self.mid_page not in {m.value for m in MidPage}:
             self.mid_page = MidPage.CROP.value
+        if self.part_layout not in {p.value for p in PartLayout}:
+            self.part_layout = PartLayout.CHAPTER.value
         if self.if_split not in {v for _, v in IF_SPLIT_CHOICES}:
             self.if_split = "ask"
         if self.max_mb < 0:
@@ -279,6 +289,7 @@ class Settings:
                              mid_page=MidPage(self.mid_page), bookmarks=bool(self.bookmarks),
                              subsection_files=bool(self.subsection_files), index_file=bool(self.index_file),
                              searchable_text=bool(self.searchable_text), part_pattern=self.part_pattern,
+                             part_layout=PartLayout(self.part_layout),
                              compression=Compression(self.compression), **kw)
 
     def names(self) -> list[str]:

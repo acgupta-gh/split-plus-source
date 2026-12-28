@@ -81,8 +81,16 @@ class MidPage(str, Enum):
     OVERLAP = "overlap"  # the shared page goes whole into both files
 
 
+class PartLayout(str, Enum):
+    """Where a chapter's part files go (his idea, 28 Dec 2026). Not `part_folders`: that is a book's Part A, Part B."""
+    CHAPTER = "chapter"  # a folder for each chapter, holding its parts (as always)
+    PART = "part"        # a folder for each part ("MCQs"), holding one file per chapter, named after the chapter
+    BOTH = "both"        # the two side by side: every part file is there twice
+
+
 PAPERS_FOLDER = "Question Papers"
 SCHEMES_FOLDER = "Marking Schemes"
+UNNAMED_FOLDER = "Other parts"       # by part: the parts that have no name
 
 
 @dataclass
@@ -117,6 +125,7 @@ class ExportOptions:
     # the part's name ("" when it has none: the " - {part}" then drops out); {book} {num} {title}
     # as in the chapter pattern.
     part_pattern: str = "{book} - Ch-{num} - Part {pnum} - {part}"
+    part_layout: PartLayout = PartLayout.CHAPTER
     # --- a chapter (or part) file split later (2.4): the source IS one chapter. Only its
     # parts are written, straight into the book folder (book_name = the file's own name,
     # beside it); the file itself, an index and a chapter copy are never written.
@@ -129,6 +138,8 @@ class ExportOptions:
         d = asdict(self)
         if not d["only_missing"]:         # only said when used: every other record is as before
             del d["only_missing"]
+        if PartLayout(self.part_layout) == PartLayout.CHAPTER:
+            del d["part_layout"]
         return {k: (v.value if isinstance(v, Enum) else v) for k, v in d.items()}
 
     def problems(self) -> list[str]:
@@ -149,6 +160,10 @@ class ExportOptions:
             MidPage(self.mid_page)
         except ValueError:
             out.append(f"unknown part-page setting '{self.mid_page}' (use crop or overlap)")
+        try:
+            PartLayout(self.part_layout)
+        except ValueError:
+            out.append(f"unknown setting for the part folders '{self.part_layout}' (use chapter, part or both)")
         if not isinstance(self.max_mb, (int, float)) or self.max_mb < 0:
             out.append("the size cap must be 0 (no cap) or a positive number of MB")
         if "{num}" not in self.chapter_pattern and "{title}" not in self.chapter_pattern:

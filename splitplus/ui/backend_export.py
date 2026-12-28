@@ -17,7 +17,7 @@ from PySide6.QtCore import Slot
 
 from splitplus.export import export_book, ExportStatus, naming, Preset
 from splitplus.export.exporter import other_book_in, RECORD_BUSY
-from splitplus.export.options import ExportOptions, MidPage
+from splitplus.export.options import ExportOptions, MidPage, PartLayout
 from splitplus.library import coc_export_target, corrections, held, parse_coc_name
 from splitplus.log import get_logger
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, SectionKind
@@ -136,7 +136,7 @@ class Exporting:
             if s.included and s.kind == SectionKind.CHAPTER and (on or any(x.by_hand for x in s.subsections)):
                 k, out = partsout.files_left(s, None if on else True, self._whole_pages(e))
                 n += k - out
-        return n
+        return n * 2 if self.settings.part_layout == PartLayout.BOTH.value else n
 
     def _whole_pages(self, e: BookEntry):
         """The rescanned pages, where a guess begins with the page (chapter_parts' rescans); none when

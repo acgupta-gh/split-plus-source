@@ -10,7 +10,8 @@ import QtQuick.Layouts
 // Top: its number and name, and the open question. Bottom: its first page, Next.
 // Keys: Enter = yes / keep the picked guess / next chapter, Delete = remove the line / no,
 // Left / Right = the chapter starts a page earlier / later, Up / Down = the part before /
-// after, Ctrl+Up / Ctrl+Down = the chapter before / after, F8 = the next question,
+// after, Shift+Up / Shift+Down = the picked line to the white space above / below, F2 = name the
+// part (Shift+F2 = the chapter), Ctrl+Up / Ctrl+Down = the chapter before / after, F8 = the next question,
 // Ctrl+R / Ctrl+Shift+R / Ctrl+U turn the page, Ctrl+Z undoes, Esc = done (keeps all).
 Rectangle {
     id: root
@@ -94,13 +95,14 @@ Rectangle {
             return
         }
         switch (ev.key) {
-        case Qt.Key_Up: ed.step(-1); break
-        case Qt.Key_Down: case Qt.Key_Tab: ed.step(1); break
+        case Qt.Key_Up: if (ev.modifiers & Qt.ShiftModifier) ed.nudgeLine(-1); else ed.step(-1); break
+        case Qt.Key_Down: if (ev.modifiers & Qt.ShiftModifier) ed.nudgeLine(1); else ed.step(1); break
+        case Qt.Key_Tab: ed.step(1); break
         case Qt.Key_Left: ed.moveStart(-1); break
         case Qt.Key_Right: ed.moveStart(1); break
         case Qt.Key_Return: case Qt.Key_Enter: if (!ev.isAutoRepeat) ed.enter(); break
         case Qt.Key_Delete: case Qt.Key_Backspace: if (!ev.isAutoRepeat) ed.drop(); break
-        case Qt.Key_F2: if (ed.selectedKey !== -2) root.nameIt(); else root.renameIt(); break
+        case Qt.Key_F2: if (ed.selectedKey !== -2 && !(ev.modifiers & Qt.ShiftModifier)) root.nameIt(); else root.renameIt(); break
         case Qt.Key_F8: ed.nextQuestion(); break
         case Qt.Key_PageDown: pageList.flick(0, -2400); break
         case Qt.Key_PageUp: pageList.flick(0, 2400); break
@@ -677,7 +679,7 @@ Rectangle {
                 leftPadding: 6
                 text: !root.ed.canPart ? ""
                       : root.ed.wholeFile ? "Parts are saved in a new folder “" + root.ed.folderText + "” beside this file. The file itself is never changed."
-                      : root.ed.asFiles ? "Its parts go in the folder “" + root.ed.folderText + "”." : ""
+                      : root.ed.asFiles ? root.ed.goesTo : ""
                 elide: Text.ElideRight
                 font.pixelSize: 12
                 color: Theme.subtext
@@ -848,6 +850,8 @@ Rectangle {
             onTriggered: root.ed.keep()
         }
         MenuEntry { objectName: "partsMenuName"; text: "Name it…"; keys: "F2"; onTriggered: root.nameIt() }
+        MenuEntry { objectName: "partsMenuUp"; text: "Move up to the next white space"; keys: "Shift+Up"; onTriggered: root.ed.nudgeLine(-1) }
+        MenuEntry { objectName: "partsMenuDown"; text: "Move down to the next white space"; keys: "Shift+Down"; onTriggered: root.ed.nudgeLine(1) }
         MenuEntry { objectName: "partsMenuRemove"; text: "Remove"; keys: "Del"; onTriggered: root.ed.remove() }
         MenuLine {}
         MenuEntry {
@@ -864,7 +868,7 @@ Rectangle {
         onClosed: if (!titleField.activeFocus) root.forceActiveFocus()
         MenuEntry { text: root.ed.sectionTitle !== "" ? root.ed.sectionTitle : "This chapter"; enabled: false }
         MenuLine {}
-        MenuEntry { objectName: "reviewMenuRename"; text: "Rename"; keys: "F2"; onTriggered: Qt.callLater(root.renameIt) }
+        MenuEntry { objectName: "reviewMenuRename"; text: "Rename"; keys: root.ed.selectedKey === -2 ? "F2" : "Shift+F2"; onTriggered: Qt.callLater(root.renameIt) }
         MenuEntry { objectName: "reviewMenuEarlier"; text: "Starts a page earlier"; keys: "Left"; enabled: !root.ed.wholeFile; onTriggered: root.ed.moveStart(-1) }
         MenuEntry { text: "Starts a page later"; keys: "Right"; enabled: !root.ed.wholeFile; onTriggered: root.ed.moveStart(1) }
         MenuEntry {

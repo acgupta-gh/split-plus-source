@@ -116,12 +116,27 @@ def _kind_of(entry: dict, home: Home) -> str:
     return "" if _UNNAMED.match(shown.strip()) else partnames.standard(shown)
 
 
+def once(files: Iterable[Any], folder: Path) -> list[dict]:
+    """The record's part files, each part once. Saved by chapter and by part ("Both"), its second
+    file says which one it is the same as: it counts only when that one is not there any more."""
+    parts = [e for e in files if isinstance(e, dict) and e.get("kind") == "subsection" and isinstance(e.get("name"), str) and e["name"]]
+    doubles = {str(e.get("same_as")).casefold() for e in parts if e.get("same_as")}
+    if not doubles:
+        return parts
+    first: dict[str, bool] = {}              # the file it is the same as -> are all its pieces there?
+    for e in parts:
+        stem = stem_of(e).casefold()
+        if not e.get("same_as") and stem in doubles:
+            first[stem] = first.get(stem, True) and (folder / Path(*e["name"].split("/"))).is_file()
+    return [e for e in parts if (not first.get(str(e["same_as"]).casefold(), False) if e.get("same_as")
+                                 else first.get(stem_of(e).casefold(), True))]
+
+
 def file_parts(files: Iterable[Any], homes: Sequence[Home], folder: Path) -> list[tuple[BookPart, ...]]:
     """The part files of each chapter in homes (same order), in page order."""
     groups: dict[str, list[dict]] = {}
-    for e in files:
-        if isinstance(e, dict) and e.get("kind") == "subsection" and e.get("name"):
-            groups.setdefault(stem_of(e).casefold(), []).append(e)
+    for e in once(files, folder):
+        groups.setdefault(stem_of(e).casefold(), []).append(e)
     found: list[list[tuple[tuple, BookPart]]] = [[] for _ in homes]
     for stem, pieces in groups.items():
         pieces.sort(key=lambda e: e["part"] if isinstance(e.get("part"), int) else 0)

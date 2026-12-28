@@ -26,7 +26,7 @@ CTRL = Qt.KeyboardModifier.ControlModifier
 SETTINGS = ("ribbonOutputFolder", "ribbonBesideBook", "outputFolderLabel", "cocFoldersCheck", "ribbonOpenOutput2",
             "openAfterExportCheck", "ifSplitCombo", "preset", "compression", "naming", "layout", "sizeCap",
             "frontMatterCheck", "bookmarksCheck", "subsectionFilesCheck", "indexFileCheck", "searchableTextCheck",
-            "partFoldersCheck", "midPage")
+            "partFoldersCheck", "partLayout", "midPage")
 
 
 def _book(b, path):
@@ -442,7 +442,7 @@ def test_no_key_tip_letter_is_used_twice(window):
         tips = _tips(win.findChild(QObject, "pane_" + t["key"]), [])
         if t["key"] == "output":
             tips += _tips(win.findChild(QObject, "moreBody"), [])
-            assert len(tips) == 19                         # 18 settings (the folder's name is a label) + More
+            assert len(tips) == 20                         # 19 settings (the folder's name is a label) + More
         used = [k for k, _ in tips]
         assert len(used) == len(set(used)), (t["key"], sorted(tips))
 

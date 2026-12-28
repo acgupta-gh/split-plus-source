@@ -4,6 +4,18 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.19.0] - 2026-12-28
+
+- **Folders by part.** When parts are saved as files, Output > More now lets you choose where they go. By chapter: a
+  folder for each chapter with its parts, as before. By part: a folder for each part, for example "MCQs", with one
+  file for each chapter, named after the chapter ("Ch-04 - Goodwill"). Both: the two side by side; the part files then
+  take up twice the space. By chapter stays the choice until you change it, and its files are named as before.
+- **Shift+Up and Shift+Down in Review** move the picked part line to the next white space on the page.
+- **Shift+F2 in Review** names the chapter also while a part is picked.
+- **A message no longer covers the buttons in Review.**
+- **"Split this chapter":** type the page and press Enter.
+- Checks: full (tools.checks)
+
 ## [2.18.1] - 2026-12-27
 
 - **A disk that fails for a moment no longer costs you pages.** If the drive could not be read while an

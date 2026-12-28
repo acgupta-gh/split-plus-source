@@ -31,8 +31,8 @@ from ..models import BookPlan, FixKind, Section, SectionKind, SubSection, at_top
 from ..pagecopy import CannotRead, cannot_read, read_failed, system_fault
 from ..pageedits import PageEdits, open_source
 from . import asbook, compress, index, naming, pages, safewrite, textlayer
-from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, Compression, ExportOptions,
-                      MidPage, PaperLayout, Preset)
+from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, UNNAMED_FOLDER, Compression, ExportOptions,
+                      MidPage, PaperLayout, PartLayout, Preset)
 
 log = get_logger("splitplus.export")
 
@@ -43,6 +43,7 @@ RECORD_BUSY = ("What the last export wrote into this folder cannot be read just 
 INDEX_SUFFIX = "Index"          # "<book> - Index.pdf" / ".csv"
 OCR_THREADS = 8
 CAP_MARGIN = 0.94  # pack to 94% of the cap; the saved size is then checked
+PART_FOLDER_MAX = 40   # by part: a long name of his own is cut to this for its folder
 
 
 class ExportStatus(str, Enum):
@@ -78,6 +79,7 @@ class ExportedFile:
     recipe: str = ""              # what it was made from (_recipe): "Only the missing files" checks it
     part_kind: str = ""           # a part file: its standard kind ("MCQs", partnames.key_of); "" = unnamed
     of_chapter: str = ""          # a part file: its chapter's own file, as `name` without ".pdf"
+    same_as: str = ""             # "Both": the same part's file in its chapter's folder, written the same way
 
     def to_dict(self) -> dict[str, Any]:
         # only when there are any: a book with none of his page fixes keeps the manifest it had
@@ -85,7 +87,7 @@ class ExportedFile:
                                    ("inserted_pages", self.inserted_pages),
                                    ("straightened_pages", self.straightened_pages),
                                    ("recipe", self.recipe), ("part_kind", self.part_kind),
-                                   ("of_chapter", self.of_chapter)) if v}
+                                   ("of_chapter", self.of_chapter), ("same_as", self.same_as)) if v}
         return {
             "name": self.name, "kind": self.kind, "title": self.title, "part": self.part,
             "book_part": self.book_part, "number": self.number, "number_text": self.number_text,
@@ -113,7 +115,7 @@ class ExportedFile:
                    moved_pages=listed("moved_pages"), replaced_pages=listed("replaced_pages"),
                    inserted_pages=listed("inserted_pages"), straightened_pages=listed("straightened_pages"),
                    recipe=str(d.get("recipe") or ""), part_kind=str(d.get("part_kind") or ""),
-                   of_chapter=str(d.get("of_chapter") or ""))
+                   of_chapter=str(d.get("of_chapter") or ""), same_as=str(d.get("same_as") or ""))
 
 
 @dataclass
@@ -178,6 +180,10 @@ class _Job:
     # "One file" (27 Dec 2026): the parts of one kind this file is made of, in the book's order, each
     # planned like a file of its own (left out or not, his moves); segments = those not left out
     pieces: "list[_Job]" = field(default_factory=list)
+    part_name: str = ""              # the part's name as his list has it: its folder, by part
+    # "Both" (28 Dec 2026): this file is the same as that one, in the folder of its part. What is planned
+    # for that one (his moves, the pages) holds for this one: only names and folder are its own
+    twin: "_Job | None" = field(default=None, repr=False, compare=False)
 
     @property
     def sections(self) -> list[Section]:
@@ -187,6 +193,8 @@ class _Job:
         """(page, y0, y1, segment index) for every page this file holds, in order: the
         book's order, with his moves applied (`_check_page_edits` made sure each move's
         pages are whole pages of one part of one file, or the export was refused)."""
+        if self.twin is not None:
+            return self.twin.pages()
         if self.pieces:
             return self._joined()
         out = self._book_pages()
@@ -386,6 +394,8 @@ def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> li
     # and with part_folders each Part's files in its own subfolder. A book
     # without Parts keeps exactly the names it always had.
     has_parts = any(_part(s) for s in secs)
+    how = PartLayout(o.part_layout)
+    kind_folders: dict[tuple[str, str], str] = {}        # by part: one folder for "Drill" and "DRILL"
     jobs: list[_Job] = []
     for i in chosen:
         if i in used_in_combined:
@@ -428,8 +438,11 @@ def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> li
             # lines he drew make files
             subs = _sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
                              book, num, title or stem, crop, part,
+                             pfolder=folder if how == PartLayout.PART else None,
                              only_hand=None if o.subsection_files else True,
                              rescans=plan.page_edits.replaced)
+            if how != PartLayout.CHAPTER:
+                subs = _by_part(subs, how, folder, pattern, book, num, title or stem, kind_folders)
             for j in subs:
                 j.chapter = own
             jobs.extend(subs)
@@ -587,9 +600,27 @@ def _sub_jobs(s: Section, whole: _Seg, folder: Path, chapter_pattern: str, part_
             seg = _Seg(s, p0, y0, p1, y1, shown, mark)
             jobs.append(_Job("subsection", f"{title} - {shown}", pfolder, stem, [seg], part, num,
                              str(s.number or "").strip(), left_out=part_left_out(s, sub),
-                             part_kind=partnames.key_of(sub) if name else ""))
+                             part_kind=partnames.key_of(sub) if name else "", part_name=name))
         out.append(jobs[0] if len(jobs) == 1 else _one_file(jobs, [parts[k][4] for k in group]))
     return out
+
+
+def _by_part(subs: list[_Job], how: PartLayout, folder: Path, chapter_pattern: str, book: str, num: int,
+             title: str, folders: dict[tuple[str, str], str]) -> list[_Job]:
+    """A chapter's part files, in a folder for each part, named after the chapter as its own folder
+    would be ("MCQs\\Ch-04 - Goodwill"); a kind that comes twice gives "... (2)" (_unique_stems).
+    Both: these, after the ones in the chapter's folder."""
+    out: list[_Job] = []
+    base = part_folder_pattern(chapter_pattern)
+    for n, j in enumerate(subs, start=1):
+        said = j.part_name[:PART_FOLDER_MAX].rstrip(" .-") or UNNAMED_FOLDER
+        key = os.path.normcase(str(folder)), naming.safe_name(said, "Part").casefold()
+        if key not in folders:
+            folders[key] = naming.fit_folder(folder, said.replace("{", "(").replace("}", ")"), "", 0, "")
+        at = folder / folders[key]
+        stem = naming.fit_stem(at, base if j.part_name else f"{base} (part {n})", book, num, title)
+        out.append(replace(j, folder=at, stem=stem, twin=j if how == PartLayout.BOTH else None))
+    return [*subs, *out] if how == PartLayout.BOTH else out
 
 
 def _one_file(pieces: list[_Job], subs: list[SubSection]) -> _Job:
@@ -606,8 +637,9 @@ def _one_file(pieces: list[_Job], subs: list[SubSection]) -> _Job:
 
 
 def _each_part(jobs: Iterable[_Job]) -> list[_Job]:
-    """The files, with those of "One file" taken apart into the parts they are made of."""
-    return [x for j in jobs for x in (j.pieces or [j])]
+    """The files, with those of "One file" taken apart into the parts they are made of. Each part
+    once: its second file ("Both") goes by the first."""
+    return [x for j in jobs if j.twin is None for x in (j.pieces or [j])]
 
 
 def _unique_stems(jobs: list[_Job], reserved: set[str], book_dir: Path) -> None:
@@ -817,6 +849,7 @@ class _Run:
         self.done = 0
         self.temps: set[Path] = set()
         self.files: list[ExportedFile] = []
+        self.of_job: dict[int, list[ExportedFile]] = {}     # which files a job made (its twin is copied from them)
         self.warnings: list[str] = []
         self.current = ""  # name of the file being written, for messages
         self.written: list[Path] = []      # never replaced by a later file of the same run
@@ -1097,7 +1130,40 @@ class _Run:
                 log.warning("ocr of a rescanned page failed", exc_info=True)
             return None
 
+    def copy_job(self, job: _Job) -> bool:
+        """ "Both": the file is the same as its twin's, written a moment ago, so its bytes are written
+        again. False = one of them does not read back as it was written: nothing is copied then."""
+        made = self.of_job.get(id(job.twin))
+        if made is None:                     # not written in this run ("Only the missing files")
+            return False
+        self.current = job.stem + ".pdf"
+        try:
+            data = [f.path.read_bytes() for f in made]
+        except OSError:
+            log.warning("a part file could not be read back; made again", exc_info=True, extra={"file": job.stem})
+            return False
+        if any(hashlib.sha256(d).hexdigest() != f.sha256 for d, f in zip(data, made)):
+            log.warning("a part file is not as it was written; made again", extra={"file": job.stem})
+            return False
+        self._check_cancel()
+        if made:
+            job.folder.mkdir(parents=True, exist_ok=True)
+        for d, f in zip(data, made):
+            self.current = (f"{job.stem} - Part {f.part}" if f.part else job.stem) + ".pdf"
+            final = safewrite.atomic_write_bytes(job.folder / self.current, d, self.o.overwrite, self.protect())
+            self.written.append(final)
+            self.files.append(replace(f, path=final, name=final.relative_to(self.book_dir).as_posix(),
+                                      same_as=self._same_as(job)))
+            log.info("file copied", extra={"file": self.files[-1].name, "bytes": f.size_bytes})
+        self.done += len(job.pages())
+        self._tick(job.stem)
+        return True
+
+    def _same_as(self, job: _Job) -> str:
+        return (job.twin.folder / job.twin.stem).relative_to(self.book_dir).as_posix() if job.twin is not None else ""
+
     def write_job(self, job: _Job) -> None:
+        made = self.of_job.setdefault(id(job), [])
         self.current = job.stem + ".pdf"
         items: list[pages.PageItem] = []
         dropped: list[int] = []
@@ -1193,8 +1259,10 @@ class _Run:
                 part_kind=job.part_kind,
                 of_chapter=(job.chapter.folder / job.chapter.stem).relative_to(self.book_dir).as_posix()
                 if job.chapter is not None else "",
+                same_as=self._same_as(job),
             )
             self.files.append(f)
+            made.append(f)
             log.info("file written", extra={"file": f.name, "pages": f.page_count,
                                             "bytes": f.size_bytes, "kind": f.kind})
 
@@ -1928,7 +1996,8 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 was = _mark_being_replaced(jobs, book_dir, old_files)
             for job in jobs:
                 try:
-                    run.write_job(job)
+                    if job.twin is None or not run.copy_job(job):
+                        run.write_job(job)
                 except (_Cancelled, CannotRead):
                     raise
                 except Exception as e:

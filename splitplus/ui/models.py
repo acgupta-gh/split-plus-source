@@ -56,7 +56,7 @@ from splitplus.ui.keepopen import KeepOpen
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.reviewvm import Review
 from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
-from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES,
+from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES, PART_LAYOUT_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.workers import Bridge, Lane
@@ -1103,6 +1103,8 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     partFolders = _sp(lambda s: bool(s.settings.part_folders), bool)
     partFoldersSupported = Property(bool, lambda s: part_folders_supported(), constant=True)
     subsectionFiles = _sp(lambda s: bool(s.settings.subsection_files), bool)
+    partLayoutOptions = _sp(lambda s: [label for label, _ in PART_LAYOUT_CHOICES], list)
+    partLayoutIndex = _sp(lambda s: [v.value for _, v in PART_LAYOUT_CHOICES].index(s.settings.part_layout), int)
     indexFile = _sp(lambda s: bool(s.settings.index_file), bool)
     searchableText = _sp(lambda s: bool(s.settings.searchable_text), bool)
     midPageOptions = _sp(lambda s: [label for label, _ in MID_PAGE_CHOICES], list)
@@ -1228,6 +1230,14 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.settings.subsection_files = bool(on)
         self._save_settings()
         self._refresh_plan()      # part guesses join or leave Needs you
+
+    @Slot(int)
+    def setPartLayout(self, i: int) -> None:
+        """Part files in a folder for each chapter, for each part, or both."""
+        if 0 <= i < len(PART_LAYOUT_CHOICES):
+            self.settings.part_layout = PART_LAYOUT_CHOICES[i][1].value
+            self._save_settings()
+            self._refresh_plan()      # the numbers on the buttons
 
     @Slot(bool)
     def setIndexFile(self, on: bool) -> None:
