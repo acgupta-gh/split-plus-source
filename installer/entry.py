@@ -209,6 +209,41 @@ def selftest(out_path: str | None) -> int:
     except BaseException as e:
         r.fail("qt-quick", e)
 
+    # The new screens (F12), each place of them once, over the made-up books: files or Qt parts left
+    # out of the bundle show here, not on his screen.
+    try:
+        from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+        from splitplus.ui.mock import build_mock_books, build_mock_library
+        from splitplus.ui.models import Backend
+        warnings.clear()
+        demo = Backend(build_mock_books(), demo=True, library=build_mock_library())
+        demo.new_screens = True              # before the window reads it
+        engine2, _ = ui_app.create_engine(qapp, backend=demo)
+        win = engine2.rootObjects()[0]
+
+        def turn(ms: int = 150) -> None:
+            QTimer.singleShot(ms, qapp.quit)
+            qapp.exec()
+        win.setProperty("newScreen", True)
+        turn(300)
+        work = win.findChild(QObject, "workView")
+        places = ("table", "kinds", "pages", "bad", "history", "bychapter", "settings")
+        if work is None:
+            raise RuntimeError("the new screens did not open")
+        for name in places:
+            QMetaObject.invokeMethod(work, "openPanel", Q_ARG("QVariant", name))
+            turn()
+            if work.property("panel") != name:
+                raise RuntimeError(f"{name} did not open")
+            QMetaObject.invokeMethod(work, "closePanel")
+            turn(50)
+        if warnings:
+            raise RuntimeError("QML warnings: " + " | ".join(warnings[:5]))
+        r.ok("new-screens", f"{len(places)} places opened")
+    except BaseException as e:
+        r.fail("new-screens", e)
+
     r.lines.append(f"{'PASS' if not r.failed else 'FAILED'} ({r.failed} failed) in {time.perf_counter() - t_start:.1f} s")
     r.emit()
     return 0 if not r.failed else 1

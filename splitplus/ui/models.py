@@ -55,10 +55,18 @@ from splitplus.ui.libraryvm import FolderScan, History, book_group, book_short, 
 from splitplus.ui.keepopen import KeepOpen
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.reviewvm import Review
+from splitplus.ui.workhome import HomeScreen
+from splitplus.ui.workpagerows import NOT_FINISHED, checks_note
+from splitplus.ui.workpages import PagesWork
+from splitplus.ui.workvm import WorkScreen
+from splitplus.ui.workkinds import WorkKinds
+from splitplus.ui.worktable import WorkTable
 from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES, PART_LAYOUT_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
+from splitplus.ui.exportvm import ExportCheck
+from splitplus.ui.settingsvm import OutputSettings
 from splitplus.ui.workers import Bridge, Lane
 from splitplus.ui import needs as needwords
 from splitplus.ui import bookstate, chapterticks
@@ -119,6 +127,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         real = settings_path == "default" and not demo
         self._real_app = real            # the welcome card shows only in the real app, never in tests
         self.preview = False             # "Split+ Preview": the code itself, so nothing to update
+        self.new_screens = real          # F12 and a button change to the new screens and back (2.20; the Preview starts on them)
         if joined_dir is None:
             import tempfile
             joined_dir = (appinfo.data_dir() / "joined") if real else tempfile.mkdtemp(prefix="splitplus-joined-")
@@ -250,6 +259,15 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.chapterTableVm = ChapterTable(self)   # every chapter's first page, typed in one table
         self.chapterStartVm = ChapterStart(self)   # All pages: "A chapter starts here" (25 Dec 2026)
         self.partsPlanVm = PartsPlan(self)         # each kind of part named once for the whole book (18 Dec 2026)
+        self._existing: dict | None = None         # the facts of the last "already there" question (_existing_facts)
+        self._last_result: tuple | None = None     # (uid, result, note, with parts) of the last export that ended
+        self.workVm = WorkScreen(self)             # the new working screen, in the Preview only (28 Dec 2026)
+        self.workHomeVm = HomeScreen(self)         # no book in front, a folder, a book being read
+        self.workPagesVm = PagesWork(self)         # All pages, Bad pages
+        self.settingsVm = OutputSettings(self)     # ... what its settings page needs beyond these
+        self.exportVm = ExportCheck(self)          # its export check; after workVm, which it reads
+        self.workTableVm = WorkTable(self)         # ... its table of the whole book (Tab)
+        self.workKindsVm = WorkKinds(self)         # ... and All parts, each kind once (W)
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
             queued = time.time()
@@ -284,6 +302,13 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     chapterTable = Property(QObject, lambda s: s.chapterTableVm, constant=True)
     partsPlan = Property(QObject, lambda s: s.partsPlanVm, constant=True)
     chapterStart = Property(QObject, lambda s: s.chapterStartVm, constant=True)
+    work = Property(QObject, lambda s: s.workVm, constant=True)
+    workHome = Property(QObject, lambda s: s.workHomeVm, constant=True)
+    workPages = Property(QObject, lambda s: s.workPagesVm, constant=True)
+    exportCheck = Property(QObject, lambda s: s.exportVm, constant=True)
+    outputSettings = Property(QObject, lambda s: s.settingsVm, constant=True)
+    workTable = Property(QObject, lambda s: s.workTableVm, constant=True)
+    workKinds = Property(QObject, lambda s: s.workKindsVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -798,6 +823,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     exportWhyNot = _p(lambda s: s._export_blocker(), str)
     bookExportDone = _p(lambda s: s._book_export_done(), bool)
     modeLabel = _p(lambda s: "Sample papers with marking schemes" if s._entry() and s._entry().plan.mode == BookMode.SAMPLE_PAPERS else "Chapters", str)
+    checksFailed = _p(lambda s: checks_note(s, s._entry(), "bad") == NOT_FINISHED and s.hasPlan, bool)     # the page checks could not run to their end
     standIn = _p(lambda s: not s.real_engine and not s._demo, bool)
     bookUid = _p(lambda s: s._entry().uid if s._entry() else 0, int)
     bookShort = _p(lambda s: book_short(s._entry().name) if s._entry() else "", str)
@@ -1060,6 +1086,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
             try:
                 s.save(self._settings_path)
                 self._settings_unsaved = False
+                self.settingsChanged.emit()          # (the settings page says while one could not be saved)
             except OSError:
                 log.warning("settings still not saved")
         self._settings_waits = s.unread or self._settings_unsaved
@@ -1337,6 +1364,12 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         except ValueError:
             return []
 
+    @Slot(result=bool)
+    def frontCameBack(self) -> bool:
+        """The book in front was open last time (not one he added now)."""
+        e = self._entry()
+        return e is not None and self._keep is not None and e.uid in self._keep.came
+
     @Slot(int, int, int, int, bool, int)
     def saveWindowState(self, x: int, y: int, w: int, h: int, maximized: bool, view: int) -> None:
         """Called once as the window closes: where it was, how big, and which place was open."""
@@ -1361,6 +1394,16 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     welcomeSteps = Property("QVariantList", lambda s: list(WELCOME_STEPS), constant=True)
     welcomeTerms = Property("QVariantList", lambda s: [TERMS[k] for k in WELCOME_TERMS], constant=True)
     isPreview = Property(bool, lambda s: s.preview, constant=True)
+    offersNew = Property(bool, lambda s: s.new_screens or s.preview, constant=True)
+    # read once, as the window opens: the installed app opens on the screens he left it on
+    startsNew = Property(bool, lambda s: s.preview or s.new_screens and s.settings.new_screens, constant=True)
+
+    @Slot(bool)
+    def keepNewScreens(self, on: bool) -> None:
+        """He changed over: the next start opens the same way (the Preview always starts on the new ones)."""
+        if self.new_screens and not self.preview and bool(on) != self.settings.new_screens:
+            self.settings.new_screens = bool(on)
+            self._save_settings()
     welcomeDue = Property(bool, lambda s: s._real_app and not s.settings.welcome_seen, constant=True)
 
     @Slot()
@@ -1565,6 +1608,13 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.joinVm.shutdown()
         self.joinSetsVm.shutdown()
         self.partsVm.shutdown()
+        self.workVm.shutdown()
+        self.workHomeVm.shutdown()
+        self.workPagesVm.shutdown()
+        self.exportVm.shutdown()
+        self.settingsVm.shutdown()
+        self.workTableVm.shutdown()
+        self.workKindsVm.shutdown()
         for lane in (self._intake, self._analyse_lane, self._quality_lane, self._parts_lane, self._turn_lane,
                      self._export_lane):
             lane.stop()
@@ -1607,12 +1657,13 @@ class PageProvider(QQuickImageProvider):
         """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned);
         '&clean=1': cleaned as the export cleans it (turned first, then straightened);
         '&tilt=<degrees>': straightened by hand, anticlockwise, as the export does it (after the
-        turn, before the cleaning), the corners filled with the paper's colour."""
+        turn, before the cleaning), the corners filled with the paper's colour;
+        '?book=1': the book's own page, also where a rescan stands in its place."""
         try:
             head, _, query = id.partition("?")
             uid, page = (int(x) for x in head.split("/"))
-            img = self._render(uid, page, requestedSize)
             args = {k: v for k, _, v in (p.partition("=") for p in query.split("&")) if k}
+            img = self._render(uid, page, requestedSize, args.get("book") == "1")
             rot = int(args.get("rot", 0) or 0)
             tilt = tilt_value(args.get("tilt", 0) or 0)
             if args.get("clean") == "1" or tilt:
@@ -1665,9 +1716,9 @@ class PageProvider(QQuickImageProvider):
             doc = self._rescans[key] = open_source(src.path)
         return doc, src.page
 
-    def _render(self, uid, page, requestedSize):
+    def _render(self, uid, page, requestedSize, own=False):
         with self._lock:
-            got = self._rescan_of(uid, page)
+            got = None if own else self._rescan_of(uid, page)
             if got is not None:
                 doc, n = got
                 pg = doc[min(max(n, 1), doc.page_count) - 1]

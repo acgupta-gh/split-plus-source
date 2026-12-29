@@ -55,3 +55,24 @@ def test_the_new_names_are_in_terms():
     assert WORDS["next"] == "Next question" and WORDS["checkTip"] == "Not sure: please look"
     for k in ("needs", "fixed", "rescan", "check"):
         assert TERMS[k].startswith(WORDS[k] + ":"), k
+
+
+# the places that go with the old screens (29 Dec 2026): the new screens may not send him to one. (Messages the old and
+# the new screens share are reworded by placewords.py: test_placewords.)
+GONE = re.compile(r"\bribbon\b|\bOutput tab\b|\bChapters tab\b|\bleft panel\b|\bpage panel\b|\bstep bar\b|\bblue bar\b|\bCheck place\b"
+                  r"|Review \(F9\)|Questions (screen|panel)|\bdrawer\b", re.I)
+
+
+def test_the_new_screens_name_no_place_of_the_old_ones():
+    found = []
+    screens = sorted((UI / "qml").glob("Work*.qml"))
+    code = [p for p in sorted(UI.glob("*.py")) if p.name.startswith(("work", "export"))]
+    assert len(screens) > 25 and len(code) > 10
+    for q in screens:
+        for n, line in _qml_text(q):
+            for text in re.findall(r'"((?:[^"\\]|\\.)*)"', line.split(" // ")[0]):
+                if GONE.search(text):
+                    found.append(f"{q.name}:{n}: {text[:90]}")
+    for p in code:
+        found += [f"{p.name}:{n}: {text[:90]}" for n, text in _py_strings(p) if GONE.search(text)]
+    assert not found, "\n".join(found)

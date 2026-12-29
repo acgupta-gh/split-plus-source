@@ -424,3 +424,10 @@ def test_scan_never_writes_into_the_scanned_folder(tmp_path, lib, monkeypatch):
     scan_folder(root, skip_duplicates_folders=False, library=lib)
     after = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
     assert before == after
+
+
+def test_a_copys_message_reads_as_a_sentence():
+    from splitplus.library.duplicates import said
+    assert said("looks like the same book as b.pdf (same pages, different file)").startswith("looks like the same")      # was "is looks like"
+    assert said("same book as b.pdf (byte-identical)") == "is the same book as b.pdf (byte-identical)"
+    assert said("already in the list") == "is already in the list"

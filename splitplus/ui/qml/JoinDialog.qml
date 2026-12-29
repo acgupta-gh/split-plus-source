@@ -14,6 +14,7 @@ Dialog {
     id: root
     objectName: "joinDialog"
     readonly property var jp: app.joinParts
+    property bool here: true                 // its screens are the ones in front (the other ones have a box of their own)
 
     modal: true
     closePolicy: jp.working ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -25,7 +26,7 @@ Dialog {
 
     Connections {
         target: root.jp
-        function onReady() { if (!root.visible) root.open() }
+        function onReady() { if (!root.visible && root.here) root.open() }
         // joined (or saved): done; it failed: stay open, the message says why
         function onFinished(ok) { if (ok && root.visible) root.close() }
     }

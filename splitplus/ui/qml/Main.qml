@@ -32,6 +32,60 @@ ApplicationWindow {
     // at once when one is needed first. `built` is set by app.py after that frame;
     // buildNow() builds everything immediately (tests, screenshots).
     property bool built: false
+    // The new screens (WorkView.qml): F12 and a button change over and back, with the same book, changes and Undo.
+    // The Preview starts on them; the installed app (2.20) on the screens he left it on, the old ones at first.
+    property bool newScreen: app.startsNew
+    property bool workWanted: false                  // built the first time it shows, and kept
+    readonly property bool workCan: app.offersNew && newScreen && (app.hasPlan || app.workHome.state !== "")
+    property bool workOn: false
+    // Chapters that are found while he is in another place, or types, do not bring the new screen up by themselves:
+    // his next letters would edit the book. Then it waits (workHeld) until he goes to Chapters or presses F12.
+    property bool workHeld: false
+    // The place open last time, for the new screens: History and By chapter open at once, All pages and Bad pages once
+    // the book of last time is back. A book he adds instead opens on its own chapters.
+    property int placeAgain: 0
+    function placeBack() {
+        const w = workOn ? workLoader.item : null, v = placeAgain
+        if (v === 0 || w === null) return
+        if (v === 3 || v === 6) {
+            if (w.home) return
+            placeAgain = 0
+            if (w.panel === "" && app.frontCameBack()) w.goTo(v)
+            return
+        }
+        placeAgain = 0
+        if (v === 4 || v === 5) w.goTo(v)
+    }
+    function placeNow() { return !workOn || workLoader.item === null ? view : placeAgain !== 0 ? placeAgain : workLoader.item.placeNumber() }
+    function placeWork() {
+        if (workCan && !workOn && !workHeld && (view !== 0 || typing || dialogOpen || app.partsEditor.isOpen)) {
+            workHeld = true
+            showToast("The chapters are found. F12 opens the new screen.")
+        } else if (!workCan)
+            workHeld = false
+        workOn = workCan && !workHeld
+    }
+    onWorkCanChanged: placeWork()
+    onViewChanged: if (view === 0 && workHeld) { workHeld = false; placeWork() }
+    readonly property bool workKeys: workOn && !dialogOpen && !existingDialog.visible && !app.partsEditor.isOpen
+    function showNewScreen(on) {
+        if (!app.offersNew) return
+        if (!on && workOn && workLoader.item !== null) workLoader.item.leave()      // a move not kept: said
+        if (on && typing) win.contentItem.forceActiveFocus()        // a name half typed in the old panel is kept first
+        if (on) { view = 0; workHeld = false }
+        newScreen = on
+        app.keepNewScreens(on)
+        placeWork()
+        if (!on && ["scanning", "done"].includes(app.folderScan.state)) openFolderScan()    // (a folder's list goes on there)
+    }
+    function workChanged() {
+        if (app.offersNew) app.work.shown = workOn       // first: the screen, as it is made, finds the book read already
+        if (workOn) workWanted = true
+        // a box of the new screen does not go on holding the keys once that screen is gone (it would look like typing)
+        else if (workLoader.item !== null && workLoader.item.within(win.activeFocusItem)) win.contentItem.forceActiveFocus()
+        keyTips.setOff(workOn)
+    }
+    onWorkOnChanged: workChanged()
     readonly property bool allBuilt: needsPlace.status === Loader.Ready && fixedPlace.status === Loader.Ready
                                      && rescanPlace.status === Loader.Ready && historyPlace.status === Loader.Ready
                                      && chaptersPlace.status === Loader.Ready && reviewLoader.status === Loader.Ready
@@ -52,13 +106,18 @@ ApplicationWindow {
                                        || shown(shortcutsLoader) || aboutDialog.visible
                                        || chaptersResultDialog.visible || shown(joinLoader) || shown(joinSetsLoader)
                                        || app.chapterTable.isOpen || straightenDialog.visible || app.partsPlan.isOpen
+                                       || (workLoader.item !== null && workLoader.item.busy)
     // a chapter file that waited does not come to the front now (Backend._screen_free)
     readonly property bool screenBusy: dialogOpen || typing || existingDialog.visible || rescanPicker.visible
                                        || fileDialog.visible || addFolderDialog.visible || joinFileDialog.visible
                                        || joinSetsFolderDialog.visible || chapterFileDialog.visible
+                                       || (workOn && workLoader.item !== null && workLoader.item.panel !== "")
+                                       || (workOn && app.workHome.state === "folder")
+                                       || workScanPicker.visible || saveListDialog.visible
+                                       || folderDialog.visible || chapterRootDialog.visible || splitFolderDialog.visible
     onScreenBusyChanged: app.setScreenBusy(screenBusy)
     // Review has its own keys (Ctrl+Z among them): the window's are off while it is open
-    readonly property bool keysOn: !dialogOpen && !app.partsEditor.isOpen
+    readonly property bool keysOn: !workOn && !dialogOpen && !app.partsEditor.isOpen
     // the built item of a lazy loader, built now if it was not yet
     function need(loader) { loader.want = true; return loader.item }
     function openFolderScan() { const d = need(folderScanLoader); if (!d.visible) d.open() }
@@ -133,15 +192,31 @@ ApplicationWindow {
     readonly property bool typing: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
     Connections {
         target: app
-        function onGoToPlace(v) { win.go(v) }
+        function onGoToPlace(v) {
+            if (win.workOn && workLoader.item !== null && workLoader.item.goTo(v)) return
+            if (win.workOn && v !== 0) win.showNewScreen(false)      // a place of the old screens: seen, not beneath
+            win.go(v)
+        }
     }
-    function showToast(text) { toast.text = text; toast.open(); toastTimer.restart() }
+    function showToast(text) {
+        const work = workOn ? workLoader.item : null
+        if (work !== null && (workKeys || work.busy)) { work.tell(text); return }      // (over a dialog: the pop-up one)
+        toast.text = text; toast.open(); toastTimer.restart()
+    }
     // for screenshots and tests
     function showTab(i) { ribbon.current = i }
     function openSettings() { ribbon.selectTab(3) }      // the Output tab (dropped down when the ribbon is folded)
     function openShortcuts() { openShortcutsDialog() }
 
     onClosing: function(close) {
+        if (workOn && workLoader.item !== null) {
+            workLoader.item.settle()                                          // a name half typed is kept
+            if (workLoader.item.unsaved) {                                    // a move shown and not kept: asked once
+                close.accepted = false
+                workLoader.item.askBeforeClosing()
+                return
+            }
+        }
         // files being made: one question about all of it, and about changes that would be lost with it
         const losing = !closeConfirmed && app.unexportedCount > 0 && !app.keepOpenBooks()
         const ask = closeConfirmed ? ({}) : app.closeQuestion(losing)
@@ -166,9 +241,9 @@ ApplicationWindow {
         // moves), so un-maximising next time gives the size he last chose.
         const maxed = win.visibility === Window.Maximized
         if (win.normW > 0)
-            app.saveWindowState(win.normX, win.normY, win.normW, win.normH, maxed, win.view)
+            app.saveWindowState(win.normX, win.normY, win.normW, win.normH, maxed, win.placeNow())
         else
-            app.saveWindowState(win.x, win.y, win.width, win.height, maxed, win.view)
+            app.saveWindowState(win.x, win.y, win.width, win.height, maxed, win.placeNow())
     }
 
     // the last place and size while the window was neither maximised nor minimised
@@ -214,21 +289,26 @@ ApplicationWindow {
             keepNormal()
             if (p[4]) win.visibility = Window.Maximized
         }
-        if (app.lastView > 0) win.go(app.lastView)
+        if (app.startsNew) placeAgain = app.lastView
+        else if (app.lastView > 0) win.go(app.lastView)
     }
     Component.onCompleted: {
         restorePlace()
         offerWelcome()
+        workChanged()
+        placeBack()
     }
     // the welcome card: first run only (the real app, never tests), once the window is active,
     // so the card has the keys (opened during start-up it did not get Esc)
     property bool welcomeOffered: false
     function offerWelcome() {
-        if (active && !welcomeOffered && app.welcomeDue) { welcomeOffered = true; welcomeDialog.open() }
+        if (active && !welcomeOffered && app.welcomeDue) { welcomeOffered = true; if (workOn && workLoader.item !== null) app.welcomeAsked(); else welcomeDialog.open() }
     }
     onActiveChanged: offerWelcome()
 
     RowLayout {
+        objectName: "oldScreens"
+        visible: !win.workOn
         anchors.fill: parent
         spacing: 0
 
@@ -266,6 +346,7 @@ ApplicationWindow {
                 onShowShortcuts: win.openShortcutsDialog()
                 onShowAbout: aboutDialog.open()
                 onShowView: function(v) { win.go(v) }
+                onNewScreen: win.showNewScreen(true)
             }
 
             // the one Check place: Needs you / Fixed for you / Rescan list as tabs (2.10)
@@ -396,6 +477,7 @@ ApplicationWindow {
     DropArea {
         id: drop
         anchors.fill: parent
+        z: win.workOn ? 45 : 0
         keys: ["text/uri-list"]
         onDropped: function(d) {
             if (d.hasUrls) { app.addUrls(d.urls); d.acceptProposedAction() }
@@ -438,12 +520,36 @@ ApplicationWindow {
         title: "Where should the PDFs be saved?"
         onAccepted: {
             app.setOutputFolder(selectedFolder)
-            if (thenExport) app.requestExport()
+            if (thenExport) { if (win.workOn) app.exportCheck.open(""); else app.requestExport() }
             thenExport = false
         }
         onRejected: thenExport = false
     }
 
+    // the new screens' own pickers: a rescan for the page or row it was asked for, and the list of bad pages
+    FileDialog {
+        id: workScanPicker
+        property string what: ""
+        property int arg: 0
+        title: what === "insert" ? "Pick the rescanned page(s) to put in after page " + arg : "Pick the rescan"
+        currentFolder: app.rescanFolder
+        nameFilters: rescanPicker.nameFilters
+        onAccepted: app.workPages.filePicked(what, arg, selectedFile)
+    }
+    Connections {
+        target: app.workPages
+        function onPickFile(what, arg) { workScanPicker.what = what; workScanPicker.arg = arg; workScanPicker.open() }
+    }
+    FileDialog {
+        id: saveListDialog
+        title: "Save the list of bad pages"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "csv"
+        currentFolder: app.rescanFolder
+        currentFile: app.rescanFolder + "/" + app.rescanFileName
+        nameFilters: ["Spreadsheet (*.csv)", "Text file (*.txt)"]
+        onAccepted: app.exportRescanList(selectedFile)
+    }
     FolderDialog {
         id: chapterRootDialog
         title: "Where should the chapter folders go?"
@@ -483,14 +589,14 @@ ApplicationWindow {
         nameFilters: ["PDF files (*.pdf)"]
         onAccepted: app.addChapterFiles(selectedFiles)
     }
-    Lazy { id: joinLoader; sourceComponent: Component { JoinDialog {} } }
+    Lazy { id: joinLoader; sourceComponent: Component { JoinDialog { here: !win.workOn } } }
     FolderDialog {
         id: joinSetsFolderDialog
         title: "A folder holding sets of files to join (_P1, _P2...)"
         currentFolder: app.lastAddFolder
         onAccepted: app.joinSets.openFolder(selectedFolder)
     }
-    Lazy { id: joinSetsLoader; sourceComponent: Component { JoinSetsDialog {} } }
+    Lazy { id: joinSetsLoader; sourceComponent: Component { JoinSetsDialog { here: !win.workOn } } }
     Lazy { id: chapterTableLoader; sourceComponent: Component { ChapterTableDialog {} } }
     Lazy { id: partsPlanLoader; sourceComponent: Component { PartsPlanDialog {} } }
     Connections {   // the parts plan for the whole book (18 Dec 2026): built the first time it opens
@@ -514,12 +620,14 @@ ApplicationWindow {
     Connections {
         target: app.joinSets
         function onReady() {
+            if (win.workOn && workLoader.item !== null) { workLoader.item.openJoin(true); return }
             if (joinSetsLoader.item === null) { const d = win.need(joinSetsLoader); if (!d.visible) d.open() }
         }
     }
     Connections {   // the dialog opens itself on ready(); if it was not built yet, build and open it
         target: app.joinParts
         function onReady() {
+            if (win.workOn && workLoader.item !== null) { workLoader.item.openJoin(false); return }
             if (joinLoader.item === null) { const d = win.need(joinLoader); if (!d.visible) d.open() }
         }
     }
@@ -531,6 +639,50 @@ ApplicationWindow {
         needed: want || app.partsEditor.isOpen
         sourceComponent: Component { ReviewView {} }
         onLoaded: if (app.partsEditor.isOpen) item.forceActiveFocus()
+    }
+
+    // The new working screen, over the old ones and under Review, which can still open above it.
+    // By file name: a type named here would be read at every start, in the installed app too.
+    Loader {
+        id: workLoader
+        objectName: "workLoader"
+        anchors.fill: parent
+        z: 40
+        active: win.workWanted
+        visible: win.workOn
+        source: win.workWanted ? "WorkView.qml" : ""
+        onLoaded: item.keysOn = Qt.binding(function() { return win.workKeys })
+    }
+    Connections {
+        target: workLoader.item
+        function onHomeChanged() { Qt.callLater(win.placeBack) }
+        function onGoOld(v) { win.showNewScreen(false); if (v >= 0) win.go(v) }
+        function onCloseAgain() { Qt.callLater(win.close) }
+        function onCutFileIn(folder) { win.splitChapterFile(folder) }
+        function onAsk(what) {
+            if (what === "addBooks") win.addBooks()
+            else if (what === "addFolder") win.addFolder()
+            else if (what === "joinParts") win.joinParts()
+            else if (what === "joinSets") win.joinSets()
+            else if (what === "splitChapterFile") win.splitChapterFile("")
+            else if (what === "saveList") saveListDialog.open()
+            else if (what === "chooseFolder") { folderDialog.thenExport = false; folderDialog.open() }
+            else if (what === "chooseChapterFolder") { app.byChapter.cancelRootChoice(); chapterRootDialog.open() }
+            else if (what === "chapterRoot") chapterRootDialog.open()
+            else if (what === "splitFolder") splitFolderDialog.open()
+        }
+    }
+    Loader {
+        active: app.offersNew
+        sourceComponent: Component {
+            Item {
+                Shortcut {
+                    sequence: "F12"
+                    enabled: !win.dialogOpen && !existingDialog.visible && !app.partsEditor.isOpen
+                    onActivated: win.showNewScreen(!win.newScreen)
+                }
+            }
+        }
     }
 
     AskDialog {
@@ -887,12 +1039,14 @@ ApplicationWindow {
     Popup {
         id: toast
         objectName: "toast"
-        x: sidebar.width + (parent.width - sidebar.width - width) / 2      // in the middle of what is right of the panel
+        readonly property real left: sidebar.width
+        readonly property real room: parent.width - left
+        x: left + (room - width) / 2      // in the middle of what is right of the panel
         // Review has its question at the top and its buttons at the bottom: the notice stands above
         // the buttons, over the foot of the page (at the top it covered "Yes" for 7 s, 28 Dec 2026)
         y: parent.height - height - (app.partsEditor.isOpen ? 62 : 28)
         // never wider than that space: a long notice ran off the right edge (24 Dec 2026)
-        width: Math.min(implicitWidth, parent.width - sidebar.width - 40)
+        width: Math.min(implicitWidth, room - 40)
         padding: 14
         // NOT CloseOnEscape: Qt blocks every window shortcut while a popup that
         // closes on Esc is open, so each notice (4.5 s) killed Ctrl+Z, F2, Ctrl+J... (8 Dec 2026)
@@ -904,7 +1058,7 @@ ApplicationWindow {
             color: "white"
             font.pixelSize: 14
             wrapMode: Text.WordWrap
-            width: Math.min(implicitWidth, win.width - sidebar.width - 68)
+            width: Math.min(implicitWidth, toast.room - 68)
         }
         Timer { id: toastTimer; objectName: "toastTimer"; onTriggered: toast.close()
                 // time to read it: a long one stays up to 12 s
@@ -915,19 +1069,31 @@ ApplicationWindow {
         target: app
         function onMessage(text) { win.showToast(text) }
         function onAskOutputFolder() { folderDialog.thenExport = true; folderDialog.open() }
-        function onConfirmExport(text) { confirmDialog.text = text; confirmDialog.open() }
+        // with the new screens in front their own export check says all of this (app.exportCheck.takes)
+        function onConfirmExport(text) { if (app.exportCheck.takes) return; confirmDialog.text = text; confirmDialog.open() }
         function onBatchFinished(text) {
+            if (app.exportCheck.takes) return
             resultDialog.title = "Export all ready books"
             resultDialog.say(text)
             resultDialog.acceptText = app.lastExportFolder !== "" ? "Open last folder" : ""
             resultDialog.open()
         }
-        function onAskExisting(text, missing) { existingDialog.text = text; existingDialog.missing = missing; existingDialog.open() }
-        function onStraightenAsked(page, start, note) { straightenDialog.openFor(page, start, note) }
-        function onRemoveAsked(uid, text) { removeDialog.uid = uid; removeDialog.text = text; removeDialog.open() }
-        function onReanalyseAsked(uid, text) { reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open() }
-        function onWelcomeAsked() { welcomeDialog.open() }
+        function onAskExisting(text, missing) { if (app.exportCheck.takes) return; existingDialog.text = text; existingDialog.missing = missing; existingDialog.open() }
+        function onStraightenAsked(page, start, note) {
+            if (win.workOn && workLoader.item !== null) { workLoader.item.straighten(page, start, note); return }
+            straightenDialog.openFor(page, start, note)
+        }
+        function onRemoveAsked(uid, text) {
+            if (win.workOn && workLoader.item !== null) { workLoader.item.askRemove(uid, text); return }
+            removeDialog.uid = uid; removeDialog.text = text; removeDialog.open()
+        }
+        function onReanalyseAsked(uid, text) {
+            if (win.workOn && workLoader.item !== null) { workLoader.item.askAgain(uid, text); return }
+            reanalyseDialog.uid = uid; reanalyseDialog.text = text; reanalyseDialog.open()
+        }
+        function onWelcomeAsked() { if (!win.workOn) welcomeDialog.open() }
         function onExportFinished(text, ok) {
+            if (app.exportCheck.takes) return
             // the folder opened itself; several notes stay in the box until he has read them
             if (ok && app.openAfterExport && text.indexOf("\n") < 0) { win.showToast(text); return }
             resultDialog.title = ok ? "Export finished" : "Export did not finish"
@@ -941,14 +1107,15 @@ ApplicationWindow {
     Connections {
         target: app.folderScan
         function onChanged() {
-            if (app.folderScan.state === "scanning") win.openFolderScan()
+            if (app.folderScan.state === "scanning" && !win.workOn) win.openFolderScan()
         }
-        function onReady() { win.openFolderScan() }
+        function onReady() { if (!win.workOn) win.openFolderScan() }     // (the new screens show it themselves)
     }
     Connections {
         target: app.byChapter
         function onAskRoot() { chapterRootDialog.open() }
         function onFinished(text, folder) {
+            if (win.workOn && workLoader.item !== null && workLoader.item.showsByChapter) return      // said there
             chaptersResultDialog.text = text
             chaptersResultDialog.folder = folder
             chaptersResultDialog.open()

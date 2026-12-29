@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl, Slot
 
-from splitplus.library import joinparts
+from splitplus.library import duplicates, joinparts
 from splitplus.log import get_logger
 from splitplus.models import BookPlan
 from splitplus.ui import bookstate
@@ -232,7 +232,7 @@ class BookList:
         info = e.duplicate if e else None
         if info is None:
             return ""
-        text = f"'{e.name}' is {info.message}."
+        text = f"'{e.name}' {duplicates.said(info.message)}."
         if getattr(info, "also", ""):
             text += f" It was also {info.also}."
         return text

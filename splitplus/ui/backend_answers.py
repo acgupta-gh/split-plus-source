@@ -164,8 +164,8 @@ class Answers:
 
     def _review_next(self) -> None:
         """After an answer the answered row is gone; the same position is now the next doubt.
-        (Review stays on its chapter and finds its own next question.)"""
-        if self.partsVm.isOpen:
+        (Review stays on its chapter and finds its own next question; so does the new working screen.)"""
+        if self.partsVm.isOpen or self.workVm.shown:
             return
         rows = self._needs.rows
         if not rows:

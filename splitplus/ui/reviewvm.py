@@ -162,6 +162,8 @@ class Review(PartsEditor):
     def _open_whole(self, uid: int) -> None:
         """A chapter file has just been opened: straight here, on its one chapter."""
         e = self._b._entry()
+        if self._b.workVm.shown:                       # the new working screen draws its parts itself
+            return
         if e is not None and e.uid == uid and e.whole_file and not self._open:
             self.openFor(0)
 

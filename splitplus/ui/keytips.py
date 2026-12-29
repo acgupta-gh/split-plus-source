@@ -24,6 +24,7 @@ class KeyTips(QObject):
         super().__init__(parent)
         self._level = 0
         self._alt_alone = False
+        self._off = False            # the new screen is in front: there is no ribbon to put letters on
 
     def _get_level(self) -> int:
         return self._level
@@ -42,7 +43,14 @@ class KeyTips(QObject):
         """What a lone Alt does (also for tests)."""
         self.setLevel(0 if self._level else 1)
 
+    @Slot(bool)
+    def setOff(self, off: bool) -> None:
+        self._off, self._alt_alone = bool(off), False
+        self.setLevel(0)
+
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802  Qt's name
+        if self._off:
+            return False
         t = ev.type()
         if t == QEvent.Type.KeyPress:
             key = ev.key()

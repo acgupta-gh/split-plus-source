@@ -13,6 +13,7 @@ Dialog {
     id: root
     objectName: "joinSetsDialog"
     readonly property var js: app.joinSets
+    property bool here: true                 // its screens are the ones in front (the other ones have a box of their own)
 
     modal: true
     closePolicy: js.working ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -26,7 +27,7 @@ Dialog {
 
     Connections {
         target: root.js
-        function onReady() { if (!root.visible) root.open() }
+        function onReady() { if (!root.visible && root.here) root.open() }
     }
 
     background: Rectangle { radius: 12; color: Theme.card; border.color: Theme.line }

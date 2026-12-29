@@ -57,6 +57,7 @@ class KeepOpen(QObject):
         self._lock = threading.Lock()           # one writer at a time
         self._asked = self._wrote = 0           # a save asked for earlier never lands on a later one
         self._heavy: dict[tuple, tuple] = {}    # (uid, part) -> (the object, its text): the page checks' report is big
+        self.came: set[int] = set()             # the books that came back, by uid
         self._back = [0, 0]                     # books brought back / with changes not exported
         self._ready = not self.rows             # nothing is written before the list was brought back
         self._mark = self.store.folder / "opening"
@@ -282,6 +283,7 @@ class KeepOpen(QObject):
     def _put_back(self, e: BookEntry, kept: dict, path: str = "") -> None:
         b = self.b
         e.restoring = None
+        self.came.add(e.uid)
         for k in KEPT:
             if k in kept:
                 setattr(e, k, kept[k])

@@ -4,6 +4,18 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.20.0] - 2026-12-29
+
+- **New screens, beside the ones you know.** Split+ opens as before. The button "New screens (F12)" at the top, or the
+  key F12, changes to them; "Old screens" or F12 changes back. The book, your changes and Undo stay the same on both,
+  and so do the files that are made. Split+ opens next time on the screens you left it on.
+- **On the new screens** the questions come first, then every chapter to look at, with its pages large in the middle.
+  Enter says yes and goes to the next one. A table of all chapters (Tab), all pages (G), all parts (W), bad pages (B),
+  History, By chapter and the settings open from the same bar. The "?" key lists every key.
+- **Names of parts:** a small slip in a part's name is mended with Enter.
+- **The message about a book that looks like one already split** reads properly.
+- Checks: full (tools.checks)
+
 ## [2.19.0] - 2026-12-28
 
 - **Folders by part.** When parts are saved as files, Output > More now lets you choose where they go. By chapter: a

@@ -21,7 +21,7 @@ from splitplus.export.options import ExportOptions, MidPage, PartLayout
 from splitplus.library import coc_export_target, corrections, held, parse_coc_name
 from splitplus.log import get_logger
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, SectionKind
-from splitplus.ui import batchwords, bookstate, pagesteps, partsout
+from splitplus.ui import batchwords, bookstate, exportwords, pagesteps, partsout
 from splitplus.ui.backend_common import _has_files, _plural, rgb_cleaner
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.libraryvm import book_short
@@ -241,13 +241,17 @@ class Exporting:
                     "(Review, F9). The file itself is never changed.")
         return ""
 
-    def _options(self, e: BookEntry) -> ExportOptions:
-        """The export options for this book, with what the button he pressed says about the parts.
+    def _options(self, e: BookEntry, parts: bool | None = None) -> ExportOptions:
+        """The export options for this book, with what the button he pressed says about the parts
+        (parts True / False: as if "chapters + parts" / "chapters" were pressed; the export check asks for both).
         Every way to export that is not "Export chapters" (Ctrl+E, the ribbon, Export all ready)
         cuts the parts the chapter list shows, as the blue button does (24 Dec 2026: with "Parts as
         files" off, one part moved by him made Ctrl+E write 2 part files where the list showed 7)."""
         o = self.settings.export_options()
-        if self._chapters_only:
+        if parts is not None:
+            o.subsection_files = parts
+            o.drawn_parts = o.drawn_parts and parts
+        elif self._chapters_only:
             o.subsection_files = o.drawn_parts = False
         elif self._parts_chosen(e):
             o.subsection_files = True
@@ -264,6 +268,22 @@ class Exporting:
         if self._can_make_parts(self._entry()) and parts != bool(self.settings.subsection_files):
             self.setSubsectionFiles(parts)
         self._request_export(chapters_only=not parts)
+
+    @Slot(bool)
+    def exportChecked(self, parts: bool) -> None:
+        """The export check's button (exportvm.py): as exportAs, without "export anyway?", because all
+        that box says stands on the check."""
+        why = self._export_blocker()
+        if why:                              # (the setting is not touched)
+            self.message.emit(why)
+            return
+        if self._demo:
+            self.message.emit("Demo mode: nothing is written. Start Split+ without --demo to export.")
+            return
+        if self._can_make_parts(self._entry()) and parts != bool(self.settings.subsection_files):
+            self.setSubsectionFiles(parts)
+        self._chapters_only = not parts
+        self.exportNow()
 
     @Slot()
     def requestExport(self) -> None:
@@ -284,6 +304,7 @@ class Exporting:
         parts = []
         n_sec, n_pages, n_parts = e.section_doubts(), len(e.page_doubts), e.part_doubts()
         noun = "paper" if e.plan.mode == BookMode.SAMPLE_PAPERS else "chapter"
+        n_sec += self.workVm.not_found()          # the new screen asks about those too, so the two numbers agree
         asked = [_plural(n, word) for n, word in ((n_sec, noun), (n_parts, "part"), (n_pages, "page")) if n]
         if asked:
             parts.append(" and ".join(asked) + (" is" if n_sec + n_parts + n_pages == 1 else " are") + " still in Questions")
@@ -534,55 +555,43 @@ class Exporting:
     def _ask_existing(self, e: BookEntry, book_dir: Path) -> None:
         """The one question when a book's folder already holds files (19 Dec 2026: it was two): what
         Replace overwrites and removes, and what is missing, all before he answers. The names are
-        the export's own (same plan, same options)."""
-        def listed(paths: list[Path]) -> str:
-            shown = "\n".join("• " + f.name for f in paths[:4])
-            return shown + (f"\n…and {len(paths) - 4} more" if len(paths) > 4 else "")
-        what = "The parts of this chapter file" if e.whole_file else "This book"
-        text = [f"{what} already {'have' if e.whole_file else 'has'} files in {os.path.normpath(str(book_dir))}.",
-                "Keep both: the new files go to a new folder beside it."]
-        missing: list[Path] = []
+        the export's own (same plan, same options). The words: exportwords.existing; the facts are kept
+        for the new screen's box."""
+        self._existing = facts = self._existing_facts(e, book_dir)
+        self.askExisting.emit(exportwords.existing(facts), 0 if facts["why"] else len(facts["missing"]))
+
+    def _existing_facts(self, e: BookEntry, book_dir: Path) -> dict:
+        """What Replace would do in that folder, and which files of this export are not there. `why` = those
+        cannot be written alone; `listed` False = it could not be told."""
+        out = {"uid": e.uid, "folder": os.path.normpath(str(book_dir)), "whole": e.whole_file, "listed": False,
+               "over": [], "changed": [], "gone": [], "missing": [], "why": ""}
         try:
             over, gone, missing, total, why = self._replace_lists(e)
         except held.Busy:
             raise                            # exportNow says so
         except Exception:  # noqa: BLE001  the list is a courtesy: never a reason not to ask
             log.exception("files to be replaced not listed")
-            text.append("Replace: files with the same names as the new ones are overwritten, and the last "
-                        "export's files this one does not write again are removed.")
-        else:
-            if len(missing) == total:
-                missing = []                    # nothing of this export is there: Replace writes them all
-            if over:
-                text.append(f"Replace: {_plural(len(over), 'file')} {'is' if len(over) == 1 else 'are'} "
-                            f"overwritten:\n{listed(over)}")
-            else:
-                text.append("Replace: no file is overwritten.")
-            mine = self._changed_by_him(e)
-            if mine:
-                text.append(f"You changed {_plural(len(mine), 'file')} there since the last export (your own "
-                            f"notes?). Replace loses those changes; Keep both leaves them:\n{listed(mine)}")
-            if gone:
-                # what the last export wrote and this one does not (a renamed chapter, old parts):
-                # removed, so the folder holds this export only (audit 2.9 F1, F2)
-                text.append(f"{_plural(len(gone), 'old file')} from the last export "
-                            f"{'is' if len(gone) == 1 else 'are'} removed (this export does not write "
-                            f"{'it' if len(gone) == 1 else 'them'} again):\n{listed(gone)}")
-            if missing:
-                text.append(f"{_plural(len(missing), 'file')} of this export {'is' if len(missing) == 1 else 'are'} "
-                            f"not there:\n{listed(missing)}")
-                if why:             # only Replace (or Keep both) gives a folder that fits together
-                    text[-1] += f"\nThey cannot be written alone: {why}."
-                    missing = []
-        self.askExisting.emit("\n\n".join(text), len(missing))
+            return out
+        if len(missing) == total:
+            missing = []                     # nothing of this export is there: Replace writes them all
+        out.update(listed=True, over=over, gone=gone, missing=missing, why=why if missing else "",
+                   changed=self._changed_by_him(e))
+        return out
 
-    def _replace_jobs(self, e: BookEntry):
-        """(book folder, jobs, options) of a Replace export of this book, as export_book makes them."""
-        from splitplus.export.exporter import _plan_jobs, _set_recipes   # read-only: the same names the export uses
-        out_dir, o = self._resolve_existing(e.plan.pdf_path, self._options(e), "replace")
+    def _jobs(self, e: BookEntry, choice: str, parts: bool | None = None):
+        """(book folder, jobs, options) of an export of this book, as export_book makes them; choice = what
+        is done with files already there, parts as _options has it. Nothing is read or written but the
+        folder's own list."""
+        from splitplus.export.exporter import _plan_jobs         # read-only: the same names the export uses
+        out_dir, o = self._resolve_existing(e.plan.pdf_path, self._options(e, parts), choice)
         book = naming.safe_name(o.book_name or Path(e.plan.pdf_path).stem, "Book")
         book_dir = Path(out_dir) / book if o.book_subfolder else Path(out_dir)
-        jobs = _plan_jobs(copy.deepcopy(e.plan), o, book, book_dir)
+        return book_dir, _plan_jobs(copy.deepcopy(e.plan), o, book, book_dir), o
+
+    def _replace_jobs(self, e: BookEntry):
+        """The same of a Replace, with what each file is made from."""
+        from splitplus.export.exporter import _set_recipes
+        book_dir, jobs, o = self._jobs(e, "replace")
         _set_recipes(e.plan, jobs)
         return book_dir, jobs, o
 
@@ -627,6 +636,7 @@ class Exporting:
 
     def _export_done(self, uid: int, result) -> None:
         self._export_uid = 0
+        self._last_result = (uid, result, self._export_note, self._export_parts)      # for the export check
         folder = str(result.out_dir) if result.out_dir else ""
         if folder:
             self._last_export_dir = folder

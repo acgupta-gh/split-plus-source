@@ -122,6 +122,7 @@ class Settings:
     sidebar_folded: bool = False         # the left panel folded to icons
     page_panel: bool = True              # F6: the page panel on the right of the chapter plan
     window_place: str = ""               # "x,y,w,h,maximized" when the window last closed
+    new_screens: bool = False            # he changed to the new screens (F12) and closed Split+ on them
     last_view: int = 0                   # the place (Chapters, History...) open when it closed
     update_feed_url: str = ""            # "" = the built-in feed (only his releases repo is used)
     welcome_seen: bool = False           # the first-run welcome card was closed (audit #5)
@@ -238,6 +239,8 @@ class Settings:
         data.update(mine)
         if self.part_layout == PartLayout.CHAPTER.value:       # as always: the file says nothing new
             data.pop("part_layout", None)
+        if not self.new_screens:
+            data.pop("new_screens", None)
         if feed:
             data[FEED_KEY] = feed
         else:

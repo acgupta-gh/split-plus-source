@@ -112,6 +112,11 @@ def _split_info(kind: DupKind, words: str, recs: list[SplitRecord]) -> Duplicate
                          date_words=rec.date_words)
 
 
+def said(message: str) -> str:
+    """The message as the rest of a sentence that begins with the book's name."""
+    return message if message.startswith("looks ") else "is " + ("the " if message.startswith("same ") else "") + message
+
+
 def compare(ident: BookIdentity, others: Iterable[BookIdentity]) -> DuplicateInfo | None:
     """Byte-identical first (cheap), then same-content among equal page counts."""
     others = [o for o in others if o.ok and norm(o.path) != norm(ident.path)]

@@ -93,6 +93,17 @@ COMPONENTS: list[dict] = [
         "files": ["pywinrt-MIT.txt"],
         "dist_files": False,
     },
+    {
+        "title": "Hanken Grotesk (font)",
+        "dists": [],
+        "version": "variable font, Google Fonts",
+        "covers": [],
+        "licence": "SIL Open Font License 1.1",
+        "source": "https://github.com/marcologous/hanken-grotesk",
+        "note": "The font of Split+'s screens: splitplus/ui/qml/fonts/HankenGrotesk.ttf, unmodified.",
+        "files": ["HankenGrotesk-OFL.txt"],
+        "dist_files": False,
+    },
 ]
 
 
@@ -149,7 +160,7 @@ def _resolve(c: dict) -> dict:
             texts += _dist_licence_texts(n)
         if not texts:
             raise RuntimeError(f"no licence file found for {c['title']}")
-    return {"title": c["title"], "version": ", ".join(versions), "licence": c["licence"],
+    return {"title": c["title"], "version": ", ".join(versions) or c["version"], "licence": c["licence"],
             "source": c["source"], "note": c["note"], "texts": texts}
 
 

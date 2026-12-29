@@ -31,6 +31,7 @@ Rectangle {
     signal showShortcuts()
     signal showAbout()
     signal showView(int view)
+    signal newScreen()                   // the Preview only: the new working screen
     signal pickRescan(bool insert)       // Main asks for the rescan's file
     signal turnPages(int degrees)        // Main turns the picked pages (All pages) or the page in view
     property int view: 0                 // the place in front (6 = All pages)
@@ -221,6 +222,19 @@ Rectangle {
                     hint: app.redoText !== "" ? app.redoText + "." : "Nothing to redo."
                     enabled: app.redoText !== ""
                     onClicked: app.redoEdit()
+                }
+            }
+            Loader {
+                active: app.offersNew
+                visible: active
+                sourceComponent: Component {
+                    ActionButton {
+                        objectName: "newScreenButton"
+                        implicitHeight: 26
+                        text: "New screens (F12)"
+                        focusPolicy: Qt.NoFocus
+                        onClicked: ribbon.newScreen()
+                    }
                 }
             }
             // the look switch, where Tax+ keeps its own: top right, one click

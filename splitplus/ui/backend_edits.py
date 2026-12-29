@@ -263,7 +263,7 @@ class PlanEdits:
         taken, dismissed = list(e.suggestions_taken), list(e.suggestions_dismissed)
         back = self._apply_step(e, step)
         if step[1] is not None:
-            again = {g.page for g in step[1]}       # asked again: his earlier answer does not count
+            again = {p for g in step[1] for p in (g.page, getattr(g, "tried", None))}   # asked again: his earlier answer does not count
             e.suggestions_taken = [p for p in taken if p not in again]
             e.suggestions_dismissed = [p for p in dismissed if p not in again]
         self._redo.setdefault(e.uid, []).append((back, taken, dismissed))

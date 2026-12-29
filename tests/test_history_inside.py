@@ -2,6 +2,9 @@
 
 Every record, file and book is made up and lives in tmp_path; no Explorer window and no PDF
 program opens (stand-ins). The window test runs in a Python of its own, as in test_history_ui."""
+import itertools
+import shutil
+import tempfile
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -59,21 +62,27 @@ def write_record(folder, chapters, *, old=False, files=True):
     return folder
 
 
+_NTH = itertools.count()
 ABC, DEF, OLD, NOTES = "12A_WB_TB_ABC_2025-26", "11A_WB_TB_DEF_2025-26", "Ledger Drill", "Business Notes"
 
 
 @pytest.fixture
-def shelf(make_backend, tmp_path):  # noqa: F811
+def shelf(make_backend, request):  # noqa: F811
     """Four split books, the newest last: ABC and DEF with parts, one whose own name has "Ledger",
     and one whose folder has gone."""
-    lib = Library.open(tmp_path / "library.json")
-    out = tmp_path / "out"
+    # a folder whose path holds no "ch": the search looks at a book's folder too, and pytest's own folder
+    # ("pytest-141/test_a_chapter...") answered "ch 4" for every book on some days (29 Dec 2026)
+    plain = Path(tempfile.gettempdir()) / f"inside-{os.getpid()}-{next(_NTH)}"
+    plain.mkdir()
+    request.addfinalizer(lambda: shutil.rmtree(plain, ignore_errors=True))
+    lib = Library.open(plain / "library.json")
+    out = plain / "out"
     write_record(out / ABC, [(1, "Goodwill", PARTS), (4, "Ledger", ["Theory", "MCQs"]),
                              (14, "Café Accounts & Costs", [])])
     write_record(out / DEF, [(4, "Goodwill – Résumé", ["Theory", "Case-Based"]), (5, "Trial Balance", [])])
     write_record(out / OLD, [(1, "Journal", []), (2, "Cash Book", [])])
     for day, name in enumerate((ABC, DEF, OLD, NOTES), start=1):
-        lib.records.append(SplitRecord(f"fp:{name}", str(tmp_path / "books" / f"{name}.pdf"), str(out / name),
+        lib.records.append(SplitRecord(f"fp:{name}", str(plain / "books" / f"{name}.pdf"), str(out / name),
                                        f"2026-12-0{day}T10:00:00", 3))
     lib.save()
     b = make_backend(library=lib)

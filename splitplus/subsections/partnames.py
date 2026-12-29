@@ -42,6 +42,7 @@ for _h in HEADINGS:
     _BY_SHORT.setdefault(_h.short, _h)
 
 
+@lru_cache(maxsize=4096)                 # (every heading's names are cleaned again on each call)
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 

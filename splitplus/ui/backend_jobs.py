@@ -16,7 +16,7 @@ import pymupdf
 from PySide6.QtCore import Slot
 
 from splitplus.fingerprint import fingerprint
-from splitplus.library import check_book, corrections, DupKind, learned, Library
+from splitplus.library import check_book, corrections, duplicates, DupKind, learned, Library
 from splitplus.library.readpages import ReadPages
 from splitplus.library.splitfile import exported_info
 from splitplus.log import get_logger
@@ -139,7 +139,7 @@ class BookJobs:
                     self.message.emit(gone)
                 if dup is not None:
                     e.state, e.stage, e.duplicate = BookState.HELD, "", dup
-                    self.message.emit(f"'{e.name}' is {dup.message}. Add it anyway, or skip it?")
+                    self.message.emit(f"'{e.name}' {duplicates.said(dup.message)}. Add it anyway, or skip it?")
                 self._refresh_plan()
         self._post(opened)
         if dup is None:
@@ -305,7 +305,8 @@ class BookJobs:
         """May this chapter file, added a while ago, come to the front by itself? Not while a dialog
         or Review is open or he types, nor once he picked or changed something since he added it."""
         return not (self._screen_busy or self.partsVm.isOpen or self.chapterTableVm.isOpen
-                    or self.partsPlanVm.isOpen) and self._at_work() == e.added_at
+                    or self.partsPlanVm.isOpen or self.workVm.busy
+                    or self.workTableVm.shown or self.workKindsVm.shown) and self._at_work() == e.added_at
 
     @Slot(bool)
     def setScreenBusy(self, on: bool) -> None:
@@ -348,14 +349,16 @@ class BookJobs:
     def _look_for_parts(self, e: BookEntry) -> None:
         """Look for the parts inside e's chapters, and where chapters begin part-way down a page."""
         e.parts_running, e.parts_done = True, False
-        e.answered = [c for c in self._plan_copies(e) if not any(c is u for u in e.unanswered)]
+        new = self.workVm.unsearched(e)
+        e.answered = [c for c in self._plan_copies(e) if c is not new and not any(c is u for u in e.unanswered)]
         gen = e.generation
         self._parts_lane.submit(lambda: self._parts_job(e, gen))
 
     def _plan_copies(self, e: BookEntry) -> list[list[Section]]:
-        """Every copy of the sections that can become the plan again: Undo's, Redo's, Review's Cancel."""
-        snap = self.partsVm.kept_sections(e)
-        return [step[0] for step in self._kept_steps(e) if step[0] is not None] + ([snap] if snap is not None else [])
+        """Every copy of the sections that can become the plan again: Undo's, Redo's, Review's Cancel, and the
+        new working screen's "Throw away everything I changed"."""
+        kept = (self.partsVm.kept_sections(e), self.workVm.kept_sections(e))
+        return [step[0] for step in self._kept_steps(e) if step[0] is not None] + [x for x in kept if x is not None]
 
     def _look_if_unanswered(self, e: BookEntry) -> None:
         """The plan is a copy from before the part search answered, whose chapters stood elsewhere:
