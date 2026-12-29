@@ -830,9 +830,13 @@ KEPT: list = []          # Python taking an old window's objects away while the 
 ACC, GOOD = "Accounting for Partnership Firms", "Goodwill"
 
 
+ONE = rb"(?:<[0-9A-Fa-f]*>|\((?:\\.|[^\\()])*\))"                 # the number, written <41C2...> or, about 1 file in 80, as (text)
+DRAWN = re.compile(rb"/ID ?\[" + ONE + rb" ?" + ONE + rb"\]", re.S)
+
+
 def files_in(root):
     """Every file with its bytes, but for the number a new PDF draws at random."""
-    return {p.relative_to(root).as_posix(): re.sub(rb"/ID\[<\w+><\w+>\]", b"", p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): DRAWN.sub(b"", p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def rows_of(vm):

@@ -11,7 +11,7 @@ from splitplus.ui import chapterticks, needs as needwords, workrows as rows_
 from splitplus.ui.backend_common import CHAPTER_FILE_STAYS
 from splitplus.ui.chapterstart import starts_on
 from splitplus.ui.partrows import TOO_NEAR
-from splitplus.ui.workrows import At, again, index_of, k_of, of_part, of_section, order
+from splitplus.ui.workrows import At, again, holder, index_of, k_of, of_part, of_section, order
 
 PART_TAKEN = "A part already begins there."
 FRONT_NOT_SAVED = "Front pages are not saved. “Front matter too”, in the Output settings, saves them in every book."
@@ -117,6 +117,8 @@ class Actions:
         self._show(None)
 
     def _yes_page(self) -> None:
+        if isinstance(self.at.obj, rows_.Turned):
+            return self._show(self._chapter_of_turned())
         q, p, b = self.question(), order(self.at), self.b
         if q is None or self._waits():
             return
@@ -127,6 +129,10 @@ class Actions:
             self._go_on(p)
             self._show(None)
 
+    def _chapter_of_turned(self) -> At:
+        s = holder(self.e.plan, self.at.page, self.at.obj.y)
+        return of_section(s) if s is not None else self.at
+
     def _yes_new(self) -> None:
         at, b, e = self.at, self.b, self.e
         if at.what == "part":
@@ -134,7 +140,7 @@ class Actions:
         if starts_on(e.plan, at.page):
             return self.say(f"A {rows_.noun(e)} already starts there.")
         back = at.before
-        stood, was, moves = back.copy(), e.edits, e.moves
+        stood, moves = back.copy(), e.moves
         with self._held():
             b.chapterStartVm._start(e, at.page)
             new = next((s for s in e.plan.sections if (s.start_page, s.start_y) == (at.page, 0.0)), None)
@@ -142,7 +148,7 @@ class Actions:
                 b.show_ticks()
         if e.moves == moves or new is None:
             return
-        self._trail[(e.uid, was, "undo")] = stood
+        self._trail[(e.uid, e.edits, "undo")] = stood
         self._trail[(e.uid, e.edits, "redo")] = of_section(new)
         self._show(of_section(new))
         self.editBox.emit("name")
@@ -424,7 +430,7 @@ class Actions:
     def _on_page(self, page: int, fn, done: str) -> None:
         """An edit of one page. When it answered the question in front, on to the next one."""
         b, p, said = self.b, order(self.at), self._said
-        asked, link = self.at.kind == "page", self._link()
+        asked, link = self.at.kind == "page" and not isinstance(self.at.obj, rows_.Turned), self._link()
         if not page:
             return
 

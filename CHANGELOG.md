@@ -4,6 +4,19 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.20.1] - 2026-12-29
+
+All on the new screens, found by working through a book of 638 pages.
+
+- **Turning a page twice turns that page.** At a part, the first turn could take you to the chapter's first page, and
+  the second turn then turned that one. The page you turned now stays in front until you go on.
+- **Ctrl+Z in a name box** gives the keys back to the screen. Before, the next key could be typed into another
+  chapter's name.
+- **Undo goes to the change it takes back**, also when that change was made in All pages.
+- **A message no longer covers an open menu.** It waits until the menu is closed.
+- **Adding a big book no longer stops the window** for some seconds.
+- Checks: quick (screens only; chapter finding and export unchanged since 2.20.0)
+
 ## [2.20.0] - 2026-12-29
 
 - **New screens, beside the ones you know.** Split+ opens as before. The button "New screens (F12)" at the top, or the

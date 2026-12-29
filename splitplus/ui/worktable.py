@@ -125,6 +125,7 @@ class WorkTable(Actions, QObject):
         self._stood: dict[int, At] = {}                   # book -> the row he left marked
         self._trail: dict[tuple[int, int, str], At] = {}  # (book, state, "undo" | "redo") -> the row that change was on
         self._menu: At | None = None
+        self.still: rows_.Turned | None = None            # a page he turned at a part that went with it: it stays shown
         self._shown, self._old, self._holding = False, True, 0
         self.lines = _Lines(backend)
         backend.stateChanged.connect(self._follow)
@@ -211,12 +212,19 @@ class WorkTable(Actions, QObject):
             note = self._drop_words() or self._bad_words()
             if self.now is not None:
                 self._stood[left.uid] = self.now
+            self.still = None
             self.now, self.draft, self.bad, self.look_end, self._known, self._menu = None, None, None, False, {}, None
         self.e = e
         if e is not None:
             self.asked = questions(self)
             was = self.now if self.now is not None else self._stood.pop(e.uid, None)
             now = self._strict(was)
+            if self.still is not None:                    # a page he turned: its part may be back
+                back = rows_.after_turning(self, self.still)
+                if not isinstance(back, rows_.Turned):
+                    now, self.still = back or now, None
+            elif now is None and was is not None:
+                self.still = rows_.after_turning(self, was)
             if now is None and was is not None:
                 note = note or self._drop_words()
                 self.draft, self.look_end = None, False
@@ -296,10 +304,11 @@ class WorkTable(Actions, QObject):
     def _bad_words(self) -> str:
         return (f"“{self.bad.text}” was not kept. " if self.bad.text else "") + self.bad.why if self.bad is not None else ""
 
-    def _to(self, at: At | None, end: bool = False) -> None:
+    def _to(self, at: At | None, end: bool = False, still: "rows_.Turned | None" = None) -> None:
         """This row is marked; a move shown on another one goes, and he is told."""
         if at is None:
             return self._again()
+        self.still = still
         other = not same(at, self.now)
         words = self._drop_words() if other else ""
         if other:
@@ -437,7 +446,7 @@ class WorkTable(Actions, QObject):
 
         def hear(text: str) -> None:
             heard.append(text)
-        seen, was, moves, before = list(e.parts_seen), e.edits, e.moves, at.copy()
+        seen, moves, before = list(e.parts_seen), e.moves, at.copy()
         b.message.connect(hear)
         try:
             with self._held():
@@ -450,7 +459,7 @@ class WorkTable(Actions, QObject):
                 b.partRowsVm.clear()                          # (else it would tick it again at the next change)
             return heard[-1] if heard else NOTHING
         self.asked = questions(self)
-        self._trail[(e.uid, was, "undo")] = before
+        self._trail[(e.uid, e.edits, "undo")] = before           # (by the state Undo leaves, as in workvm)
         self._trail[(e.uid, e.edits, "redo")] = self._strict(at) or rows_.fallback(self, at.page, at.y) or before
         return ""
 

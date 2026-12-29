@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, Section, SectionKind, SubSection
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, needs as needwords
+from splitplus.ui import chapterticks, needs as needwords, turnedparts
 from splitplus.ui.backend_common import SUGGEST_LABEL, _unread_text
 from splitplus.ui.terms import WORDS
 from splitplus.ui.partrows import TOP, _place, rows_of
@@ -50,6 +50,16 @@ def of_part(s: Section, k: int, **kw: Any) -> At:
     """Part k of a chapter (TOP = its first part, which no line names)."""
     x = s.subsections[k] if k >= 0 else None
     return At("part", x, s, x.start_page if x else s.start_page, x.start_y if x else s.start_y, **kw)
+
+
+class Turned:
+    """Stands in for a part Split+ found that went when its page was turned: its heading cannot be read that way.
+    The page stays in front, so that turning on turns this page and no other."""
+
+    __slots__ = ("page", "y", "kind", "name")
+
+    def __init__(self, page: int, y: float, kind: Any, name: str):
+        self.page, self.y, self.kind, self.name = page, y, kind, name
 
 
 # ---- finding places ------------------------------------------------------------
@@ -100,6 +110,29 @@ def _part_again(vm: "WorkScreen", at: At) -> At | None:
     return of_part(s, k) if any(r["k"] == k for r in part_rows(vm, s)) else None
 
 
+def _on_turned_page(vm: "WorkScreen", gone: Turned) -> At | None:
+    """The part that went when its page was turned, if one of its kind begins on that page again; else the page itself."""
+    s = next((s for s in vm.e.plan.sections if s.start_page <= gone.page <= s.end_page
+              and any(x.start_page == gone.page and x.kind == gone.kind for x in s.subsections)), None)
+    if s is not None:
+        x = min((x for x in s.subsections if x.start_page == gone.page and x.kind == gone.kind), key=lambda x: abs(x.start_y - gone.y))
+        k = k_of(s, x)
+        if any(r["k"] == k for r in part_rows(vm, s)):
+            return of_part(s, k)
+    return At("page", gone, holder(vm.e.plan, gone.page, gone.y), gone.page, 0.0) if 1 <= gone.page <= vm.e.plan.page_count else None
+
+
+def _went_by_turning(vm: "WorkScreen", at: At) -> Turned | None:
+    """Did this part (Split+'s own guess) go because its page was turned, or is that page being read again?"""
+    x, plan = at.obj, vm.e.plan
+    if x is None or x.by_hand or not (vm.e.turns_checking or turnedparts.turns_of(plan).get(at.page)):
+        return None
+    s = holder(plan, at.page, at.y)
+    if s is None or partnames.is_dropped(s, x):
+        return None
+    return Turned(at.page, at.y, x.kind, partnames.name_of(x) or "A part")
+
+
 def again(vm: "WorkScreen", at: At | None) -> At | None:
     """Where `at` is in the plan as it stands now; None = it is gone."""
     if at is None:
@@ -113,6 +146,9 @@ def again(vm: "WorkScreen", at: At | None) -> At | None:
             new.kind = at.kind
     elif at.kind == "part":
         new = _part_again(vm, at)
+        gone = _went_by_turning(vm, at) if new is None else None
+        if gone is not None:
+            new = _on_turned_page(vm, gone)
         if new is None:
             s = holder(plan, at.page, at.y)
             new = of_section(s) if s is not None else None
@@ -120,6 +156,8 @@ def again(vm: "WorkScreen", at: At | None) -> At | None:
         g = next((g for g in plan.suggestions if g is at.obj), None) \
             or next((g for g in plan.suggestions if (g.page or 0) == at.page and g.title == at.title), None)
         new = of_missing(g) if g is not None else None
+    elif at.kind == "page" and isinstance(at.obj, Turned):
+        new = _on_turned_page(vm, at.obj)
     elif at.kind == "page":
         d = next((d for d in e.page_doubts if d is at.obj), None) \
             or next((d for d in e.page_doubts if (d.page, d.why) == (at.page, at.title)), None)
@@ -207,6 +245,8 @@ def key_of(e: "BookEntry", at: At) -> str:
     if at.kind == "missing":
         same = [g for g in e.plan.suggestions if (g.page or 0) == at.page]
         return f"m:{at.page}:{next((i for i, g in enumerate(same) if g is at.obj), 0)}"
+    if at.kind == "page" and isinstance(at.obj, Turned):
+        return f"t:{at.page}"
     if at.kind == "page":
         same = [d for d in e.page_doubts if d.page == at.page]
         return f"q:{at.page}:{next((i for i, d in enumerate(same) if d is at.obj), 0)}"
@@ -572,14 +612,37 @@ def _missing(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
         f["hint"] = "If it is in the book, go to its first page."
 
 
+TURNS = ({"id": "left", "text": "Turn left", "keys": "Shift+R"}, {"id": "right", "text": "Turn right", "keys": "R"},
+         {"id": "over", "text": "Turn upside down", "keys": "U"})
+
+
+def part_went(e: "BookEntry", gone: Turned) -> str:
+    """Why no part begins on the page he turned."""
+    if e.turns_checking:
+        return "Split+ is reading the page again."
+    return f"“{gone.name}” began here. Split+ cannot find its heading on the page as it is now."
+
+
+def _turned(vm: "WorkScreen", at: At, f: dict[str, Any]) -> None:
+    """A page he turned, whose part went with it: he goes on turning it, or goes on."""
+    e, s = vm.e, holder(vm.e.plan, at.page)
+    f["what"], f["why"], f["extra"] = "page", part_went(e, at.obj), [dict(t) for t in TURNS]
+    f["heading"] = f"Page {at.page} is turned" if turnedparts.turns_of(e.plan).get(at.page) else f"Page {at.page}"
+    f["yes"], f["yesKey"] = "Go on", "Enter"
+    f["boxes"] = BOXES | {"canOut": True, "out": _left_out(e, at.page), "note": "" if s is None else f"It is in {called(e, s)}."}
+    f["before"] = {"page": at.page - 1, "text": f"Page {at.page - 1}" if at.page > 1 else "The book begins here",
+                   "note": "the page before" if at.page > 1 else ""}
+
+
 def _page(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
+    if isinstance(at.obj, Turned):
+        return _turned(vm, at, f)
     e, d = vm.e, at.obj
     r = q.row if q is not None else {"kind": "page", "turn": 0, "why": d.why, "page": d.page}
     group, fix = needwords.group_of(r, False), d.suggested
     s = holder(e.plan, d.page)
     f["what"], f["why"], f["turn"] = "page", needwords.short_why(d.why), r["turn"] or -1
-    turns = [{"id": "left", "text": "Turn left", "keys": "Shift+R"}, {"id": "right", "text": "Turn right", "keys": "R"},
-             {"id": "over", "text": "Turn upside down", "keys": "U"}]
+    turns = [dict(t) for t in TURNS]
     f["noKey"], f["extra"] = "Del", turns
     if group == "turn":
         f["heading"], f["yes"], f["yesKey"], f["no"] = "Turn this page the right way up?", "Yes, turn it", "Enter", "No, leave it"

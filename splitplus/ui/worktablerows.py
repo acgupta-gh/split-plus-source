@@ -11,8 +11,8 @@ from splitplus.subsections import partnames
 from splitplus.ui import chapterticks, needs as needwords
 from splitplus.ui.backend_common import SUGGEST_LABEL
 from splitplus.ui.partrows import _place, rows_of
-from splitplus.ui.workrows import (At, _left_out, holder, index_of, k_of, noun, number_of, of_part,
-                                   of_section, order, saved)
+from splitplus.ui.workrows import (At, Turned, _left_out, _on_turned_page, _went_by_turning, holder, index_of, k_of, noun, number_of, of_part,
+                                   of_section, order, part_went, saved)
 
 if TYPE_CHECKING:
     from splitplus.models import Section
@@ -255,6 +255,11 @@ def _asked(t: "WorkTable", at: At, q: At) -> tuple[str, str, str]:
 
 # ---- the page beside the table -----------------------------------------------------------
 def page(t: "WorkTable") -> dict[str, Any]:
+    if t.still is not None:                               # the page he turned; its part went, so there is no line on it
+        x, last = t.still.page, t.e.plan.page_count
+        return {**PAGE, "page": x, "caption": f"Page {x}", "leftOut": _left_out(t.e, x), "note": "turned", "hint": part_went(t.e, t.still),
+                "near": [{"page": p if p <= last else 0, "label": word, "canPress": False}
+                         for p, word in ((x - 1, "Before"), (x + 1, "Next"), (x + 2, "Then"))]}
     e, at, q = t.e, t.now, t.question()
     p, y = t.draft or (at.page, at.y)
     ends, moves = t.look_end and at.kind in ("sec", "part") and t.draft is None, movable(t, at)
@@ -381,6 +386,15 @@ def find(t: "WorkTable", kind: str, pg: int, y: float) -> At | None:
         elif kind == "chapter" and s.start_page == pg and abs(s.start_y - y) < partnames.TOP_SAME:
             return of_section(s)
     return None
+
+
+def after_turning(t: "WorkTable", was: At | Turned) -> At | Turned | None:
+    """A part Split+ found that went when its page was turned: that page; the part itself once it is back."""
+    if isinstance(was, Turned):
+        new = _on_turned_page(t, was)
+        return new.obj if new is not None and new.kind == "page" else new
+    gone = _went_by_turning(t, was) if was.kind == "part" else None
+    return gone
 
 
 def fallback(t: "WorkTable", pg: int, y: float) -> At | None:

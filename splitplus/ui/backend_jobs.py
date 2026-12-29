@@ -24,6 +24,7 @@ from splitplus.models import BookPlan, FixKind, PageFix, Section
 from splitplus.ui import pagesteps, partanswer, partsout, turnedparts
 from splitplus.ui.backend_common import _parts_unread_text, _unread_text, _Unreadable, whole_file_plan
 from splitplus.ui.books import BookEntry, BookState
+from splitplus.ui.giveway import giving_way
 from splitplus.ui.keepopen import Busy
 from splitplus.ui.pagesteps import LEFT_OUT_BY_YOU, TURNED_BY_YOU, UNLEARN_STEP
 from splitplus.ui.partanswer import plan_shape as _plan_shape
@@ -181,7 +182,8 @@ class BookJobs:
 
         t0 = time.perf_counter()
         try:
-            plan = self._analyze(e.plan.pdf_path, None, progress, cancel.is_set)
+            with giving_way():
+                plan = self._analyze(e.plan.pdf_path, None, progress, cancel.is_set)
         except Exception as ex:
             log.exception("analysis failed", extra={"book": e.plan.pdf_path})
             msg = f"The chapters of '{e.name}' could not be found: {ex}. The details are in the log."

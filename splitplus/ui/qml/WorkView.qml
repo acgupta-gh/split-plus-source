@@ -405,7 +405,7 @@ Rectangle {
     }
 
     // ---- short notices, over the foot of the page. Not a Popup: a press goes through it, to the page under it
-    function tell(text) { said.text = app.work.words(text); note.on = text !== ""; saidTimer.restart() }
+    function tell(text) { said.text = app.work.words(text); note.on = text !== ""; if (!note.waits) saidTimer.restart() }
     Rectangle {
         id: note
         objectName: "workNotice"
@@ -418,7 +418,10 @@ Rectangle {
         readonly property real room: root.width - from - (exporting ? (root.width < 1180 ? 412 : 492) : root.panel === "bad" ? root.width * 0.45 + 12
                                                           : root.panel === "" && !root.home ? 276 : 12)
         property bool on: false
-        visible: on
+        // a menu's words are never covered: the notice waits, and has its whole time after it
+        readonly property bool waits: menu.visible || bar.menuOpen || bookMenu.visible
+        onWaitsChanged: if (on) waits ? saidTimer.stop() : saidTimer.restart()
+        visible: on && !waits
         z: 50
         x: from + (room - width) / 2
         y: root.height - height - (root.panel === "table" ? 74 : 62)       // (the table's buttons stand higher)

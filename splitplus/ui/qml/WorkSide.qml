@@ -97,8 +97,9 @@ Rectangle {
     component Box: WorkBox {
         about: root.f.key
         onDone: root.giveBack()
-        onUndoAsked: app.work.undo()
-        onRedoAsked: app.work.redo()
+        // the keys go back first: the box may be another chapter's after it, and the next key must not go into its name
+        onUndoAsked: { root.giveBack(); app.work.undo() }
+        onRedoAsked: { root.giveBack(); app.work.redo() }
         ToolTip.visible: hovered && !activeFocus && contentWidth > width - leftPadding - rightPadding
         ToolTip.delay: 600
         ToolTip.text: text

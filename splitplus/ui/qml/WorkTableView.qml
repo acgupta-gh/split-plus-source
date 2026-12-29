@@ -332,8 +332,8 @@ FocusScope {
                     onMoved: (dRow, dBox) => root.moveBox(cell, dRow, dBox)
                     onDone: root.home()
                     onForget: (about, box) => root.table.drop(about, box)
-                    onUndoAsked: root.table.undo()
-                    onRedoAsked: root.table.redo()
+                    onUndoAsked: { root.home(); root.table.undo() }
+                    onRedoAsked: { root.home(); root.table.redo() }
                     onMenuAsked: (x, y) => { root.leaveBox(); root.menuAsked(root.mark.key || "", cell, x, y) }
                     onTextEdited: if (!over.seen) root.bring(root.table.at)
                 }

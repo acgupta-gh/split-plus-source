@@ -21,6 +21,8 @@ class Actions:
         if not self._ready():
             return False
         why = rows_.boxes(self, self.now)["start"][1]
+        if self.still is not None and not why:            # the page shown is not the start of the row marked
+            why = f"This is page {self.still.page}, which you turned. Pick a row to move its start."
         self.say(why if self.now.kind in ("sec", "part") else "")
         return not why
 
@@ -254,13 +256,16 @@ class Actions:
         elif at.kind == "sec":
             self._done(self._change(at, lambda: self._select(at.sec) and b.toggleIncluded()))
 
+    def _page_shown(self) -> int:
+        return self.still.page if self.still is not None else self.draft[0] if self.draft else self.now.page
+
     def _on_page(self, fn, done: str) -> None:
         """An edit of the page of the marked row. When it answered the question there, on to the next one."""
         at, p, asked = self.now, order(self.now), self.now.kind == "page"
         said: list[str] = []
 
         def do() -> None:
-            self.b.selectPage(self.draft[0] if self.draft else at.page)
+            self.b.selectPage(self._page_shown())
             fn()
 
         def hear(text: str) -> None:
@@ -282,7 +287,7 @@ class Actions:
         if not self._ready() or not self.now.page or degrees % 360 == 0:
             return
         b, at, q = self.b, self.now, self.question()
-        page, turn = self.draft[0] if self.draft else at.page, degrees % 360
+        page, turn = self._page_shown(), degrees % 360
         if at.kind == "page" and q is not None:
             if b._answers_wait():
                 return
@@ -353,18 +358,20 @@ class Actions:
             return self._again()
         if not (b._undo if way == "undo" else b._redo).get(e.uid):
             return self.say(f"Nothing to {way}")
-        moves = e.moves
+        moves, left = e.moves, e.edits
         with self._held():
             b.undoEdit() if way == "undo" else b.redoEdit()
         if e.moves == moves:
             return self._again()
         self.bad = None
         self.asked = questions(self)
-        at = self._trail.get((e.uid, e.edits, way))
-        at = self._strict(at) or (rows_.fallback(self, at.page, at.y) if at is not None else None)
+        was = self._trail.get((e.uid, left if way == "undo" else e.edits, way))
+        at, still = self._strict(was), None
+        if at is None and was is not None:
+            at, still = rows_.fallback(self, was.page, was.y), rows_.after_turning(self, was)
         if at is None and 0 <= b._sel < len(e.plan.sections):
             at = of_section(e.plan.sections[b._sel])
-        self._to(at)
+        self._to(at, still=still)
 
     # ---- the menus ----------------------------------------------------------------------------------------------------------
     @Slot(str, result=list)

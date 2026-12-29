@@ -391,7 +391,9 @@ class WorkScreen(Actions, Menus, QObject):
         if e.moves == moves:
             return False
         self.asked = rows_.questions(self)
-        self._trail[(e.uid, was, "undo")], self._answered[(e.uid, was)] = stood, said
+        # (Undo looks it up by the state it leaves: an undone state's number is met again, and the change made from it
+        # next may be another one, made in another place)
+        self._trail[(e.uid, e.edits, "undo")], self._answered[(e.uid, was)] = stood, said
         there = again(self, about if stood.kind != "look" else stood)
         if there is not None:
             self._trail[(e.uid, e.edits, "redo")] = there.copy()
@@ -616,6 +618,8 @@ class WorkScreen(Actions, Menus, QObject):
             self._drop(say=False)
         elif self.at.back:
             self.at = again(self, self.at.before) or self.at
+        elif isinstance(self.at.obj, rows_.Turned):      # from a page he turned: back to its chapter
+            self.at = self._chapter_of_turned()
         self._show(None)
 
     # ---- trying a place out ------------------------------------------------------------------------
@@ -758,7 +762,7 @@ class WorkScreen(Actions, Menus, QObject):
         steps = (b._undo if way == "undo" else b._redo).get(e.uid)
         if not steps:
             return self.say(f"Nothing to {way}")
-        moves = e.moves
+        moves, left = e.moves, e.edits
         with self._held():
             b.undoEdit() if way == "undo" else b.redoEdit()
         if e.moves == moves:
@@ -766,7 +770,7 @@ class WorkScreen(Actions, Menus, QObject):
         self.asked = rows_.questions(self)
         if way == "undo" and (e.uid, e.edits) in self._answered:     # (Backend's Undo works it out from the pages asked about)
             e.suggestions_taken, e.suggestions_dismissed = map(list, self._answered[(e.uid, e.edits)])
-        at = self._trail.get((e.uid, e.edits, way))
+        at = self._trail.get((e.uid, left if way == "undo" else e.edits, way))
         at = again(self, at.before if at is not None and at.kind == "new" else at)    # (Undo never starts placing something)
         if at is None and 0 <= b._sel < len(e.plan.sections):
             at = of_section(e.plan.sections[b._sel])

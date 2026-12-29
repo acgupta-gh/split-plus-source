@@ -96,8 +96,8 @@ Item {
                         onActiveFocusChanged: if (activeFocus) card.mark()
                         onSave: function(about, text) { const i = root.indexOf(about); if (i >= 0) root.work.cardNumber(i, text); else root.work.keepOn(about, "number", text) }
                         onDone: root.done()
-                        onUndoAsked: root.work.undo()
-                        onRedoAsked: root.work.redo()
+                        onUndoAsked: { root.done(); root.work.undo() }
+                        onRedoAsked: { root.done(); root.work.redo() }
                     }
                     WorkBox {
                         id: name
@@ -114,8 +114,8 @@ Item {
                         onActiveFocusChanged: if (activeFocus) card.mark()
                         onSave: function(about, text) { const i = root.indexOf(about); if (i >= 0) root.work.cardRename(i, text); else root.work.keepOn(about, "name", text) }
                         onDone: root.done()
-                        onUndoAsked: root.work.undo()
-                        onRedoAsked: root.work.redo()
+                        onUndoAsked: { root.done(); root.work.undo() }
+                        onRedoAsked: { root.done(); root.work.redo() }
                     }
                     WorkBox {
                         id: page
@@ -137,8 +137,8 @@ Item {
                         onSave: function(about, text) { const i = root.indexOf(about); if (i >= 0) refused = root.work.cardPage(i, text) === false }
                         showsFirst: true
                         onDone: root.done()
-                        onUndoAsked: root.work.undo()
-                        onRedoAsked: root.work.redo()
+                        onUndoAsked: { root.done(); root.work.undo() }
+                        onRedoAsked: { root.done(); root.work.redo() }
                     }
                     WorkButton {
                         objectName: "workCardEarlier_" + card.index
