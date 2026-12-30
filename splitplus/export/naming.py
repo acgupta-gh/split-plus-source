@@ -152,6 +152,16 @@ def part_label(title: str) -> str:
     return safe_name(text, "Part")
 
 
+def as_appendix(pattern: str) -> str:
+    """The chapter (or part) name pattern for back material without a chapter number:
+    '{book} - Ch-{num} - {title}' -> '{book} - Appendix {num} - {title}', '{num} {title}' ->
+    'Appendix {num} {title}'. A pattern without {num} stays."""
+    for said in ("Ch-{num}", "Chapter {num}", "Ch {num}", "{num}"):
+        if said in pattern:
+            return pattern.replace(said, "Appendix {num}", 1)
+    return pattern
+
+
 def with_part(pattern: str, label: str) -> str:
     """The name pattern with the Part label after the book name:
     '{book} - Ch-{num} - {title}' -> '{book} - Part B - Ch-{num} - {title}'.

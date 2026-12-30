@@ -1204,6 +1204,18 @@ def _range_last(line: str) -> int | None:
     return None
 
 
+def _own_range(line: str) -> tuple[str, int, int] | None:
+    """A range in page numbers of the section's own, with two letters or more ('P.E.1-P.E.76', which
+    RE_ENTRY reads as page 76 of a series E): (letters, first, last), else None. A letter read wrong
+    at one end ('P.8.29-P.8.76') does no harm: the list prints the same letters twice."""
+    m = re.search(r"(?<![\w.])((?:[A-Z]\s?\.\s?)(?:[A-Z0-9]\s?\.\s?){1,2})([lI|]|\d{1,3})\s*[" + DASH
+                  + r"]\s*((?:[A-Z]\s?\.\s?)(?:[A-Z0-9]\s?\.\s?){1,2})(\d{1,3})\s*$", line)
+    if not m or m.group(1).count(".") != m.group(3).count("."):
+        return None
+    first, last = int(re.sub(r"[lI|]", "1", m.group(2))), int(m.group(4))
+    return (re.sub(r"\s", "", m.group(1)), first, last) if first < last else None
+
+
 def find_contents_candidates(book: Book, front_span: int) -> list[int]:
     """Pages that may be a contents list (to be read whole when picture-only)."""
     out = []
@@ -1273,7 +1285,7 @@ def page_entries(book: Book, p: Page, known: set[int], need_word: bool = False) 
                       "y": r.y, "dash": bool(re.search(r"\d\s*[" + DASH + r"]\s*\d{1,3}\s*$", line)),
                       "end": int(rng_end.group(1)) if (rng_end := re.search(r"\d\s*[" + DASH + r"]\s*(\d{1,3})\s*$",
                                                                               line)) else None,
-                      "last": _range_last(line)})
+                      "last": _range_last(line), "own": _own_range(line)})
     # "Topper's Sheet ... 25 44": a page range whose dash the scan lost; the
     # entry starts on the first number (only where the list gives ranges)
     if sum(1 for f in found if f["dash"]) >= 2:
@@ -1774,8 +1786,10 @@ def listed_spans(book: Book) -> list[tuple[int, int, dict]]:
     out = []
     for e in book.entries:
         first, last = e.get("pdf"), e.get("last")
+        k = int(e["num"].split(".")[-1])
+        if e.get("own"):
+            _, k, last = e["own"]
         if first and last and not e.get("inside"):
-            k = int(e["num"].split(".")[-1])
             end = min(book.n, first + last - k)
             # a range read too long never runs into the next listed section
             nxt = min((x["pdf"] for x in book.entries if x.get("pdf") and not x.get("inside") and x["pdf"] > first),

@@ -67,6 +67,14 @@ WorkAsk {
             ["Enter, Esc", "In a box: keep it, put the old words back"],
             textbook ? ["Space", "Show or hide the parts"] : null,
             ["Tab", "Back to checking"]]},
+        textbook ? {name: "Checking the parts of a chapter", place: "parts", rows: [
+            ["Arrows", "Another part"],
+            ["Space", "Open the marked part, to see or correct it"],
+            ["1 to 9, F2", "Name the marked part"],
+            ["Delete", "Join it to the one before"],
+            ["P", "Mark a part that is missing"],
+            ["Enter or PgDn", "Show the rest, then: these parts are right"],
+            ["PgUp", "Back"]]} : null,
         textbook ? {name: "In All parts", place: "kinds", rows: [
             ["Up, Down", "Another kind of part"],
             ["Enter or F2", "Change its name"],

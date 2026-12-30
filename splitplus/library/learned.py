@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from splitplus.library import corrections, held
+from splitplus.engine.plan import RE_NEXT_PART
 from splitplus.library.coc import parse_coc_name
 from splitplus.log import get_logger
 from splitplus.models import TOP_SAME, BookPlan, Certainty, FixKind, Section, SectionKind, SubKind, SubSection
@@ -43,6 +44,10 @@ log = get_logger(__name__)
 
 SOURCE = "learned"
 WHY_BOOK = "learned from your earlier fix of this book"
+# asked once (his answer goes into the export record): a second part of the back material that an
+# older Split+ offered him as a chapter (30 Dec 2026)
+PART_OF_BACK = ("Your last export began a chapter here, but the book's own contents page has this page inside "
+                "“{t}”. Yes keeps it a chapter of its own; no puts the two together again.")
 WHY_PUB = "learned from your earlier fixes of {pub} books"
 RULE_MIN = 3          # the same shift made at least this many times...
 RULE_SHARE = 0.8      # ...and for at least this share of that kind of start
@@ -145,7 +150,7 @@ def _cut(secs: list[Section], i: int, page: int, y: float, kind: SectionKind, ti
     s = secs[i]
     at = (page, y)
     new = Section(start_page=page, end_page=s.end_page, kind=kind, title=title or s.title,
-                  included=s.included, start_y=y, end_y=s.end_y, part=s.part,
+                  included=s.included, start_y=y, end_y=s.end_y, part=s.part, back=s.back,
                   subsections=[x for x in s.subsections if (x.start_page, x.start_y) >= at])
     s.subsections = [x for x in s.subsections if (x.start_page, x.start_y) < at]
     if y > 0.0:
@@ -236,6 +241,9 @@ def apply_same_book(plan: BookPlan, rec: dict, chapter_file: bool = False) -> li
             continue
         made[p] = _cut(secs, j, p, y, kind, str(d.get("title") or ""))
         _mark(made[p], WHY_BOOK)
+        if made[p].back and RE_NEXT_PART.match(made[p].title):
+            made[p].certainty = Certainty.CHECK
+            made[p].why = PART_OF_BACK.format(t=secs[j].title)
         cut.add(p)
     for m in diff.moved:
         if m["from"] in joined and m["to"] in cut:

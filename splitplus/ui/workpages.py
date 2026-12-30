@@ -350,6 +350,14 @@ class PagesWork(QObject):
     def openChapter(self) -> None:
         self._open(self._here)
 
+    @Slot()
+    def showLarge(self) -> None:
+        """The page he picked, large, only to be read."""
+        if self._entry() is not None and self._here:
+            self.b.workVm.showPage(self._here)
+            self.show("")
+            self.went.emit()
+
     def _open(self, page: int) -> None:
         e = self._entry()
         if e is None or not page:
@@ -558,7 +566,7 @@ class PagesWork(QObject):
         if not many and (page in ed.replaced or page in ed.inserted or page in ed.before):
             out.append(_entry("pg:off", "Take the rescan off"))
         out += [one("pg:earlier", "Move earlier", "Alt+Left"), one("pg:later", "Move later", "Alt+Right"), LINE,
-                one("pg:open", f"Open its {noun(e)}", "Enter")]
+                *([one("pg:large", "Show it large")] if grid else []), one("pg:open", f"Open its {noun(e)}", "Enter")]
         return out if grid else out + [_entry("pg:grid", "Show in all pages", "G")]
 
     @Slot(str, result=list)
@@ -606,7 +614,7 @@ class PagesWork(QObject):
             return self._ask_rescan(what, page) if self._one() else None
         {"start": self.start, "part": self.part, "out": self.leaveOrKeep, "straight": self.straighten,
          "off": lambda: self._do(self.b.takeRescanOff), "earlier": lambda: self.move(-1), "later": lambda: self.move(1),
-         "open": self.openChapter}[what]()
+         "large": self.showLarge, "open": self.openChapter}[what]()
 
     def _do_page(self, what: str, page: int, y: float, where: str) -> None:
         """In Bad pages and in the working screen: this page alone, whatever is still picked in All pages."""

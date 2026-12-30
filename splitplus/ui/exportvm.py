@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.export import ExportStatus, naming
-from splitplus.export.exporter import _Refused, NOTHING_WRITTEN, other_book_in, page_edits_refused, RECORD_BUSY
+from splitplus.export.exporter import _Refused, is_back, NOTHING_WRITTEN, other_book_in, page_edits_refused, RECORD_BUSY
 from splitplus.export.options import Compression, PartLayout, Preset
 from splitplus.library.held import Busy
 from splitplus.log import get_logger
@@ -336,7 +336,7 @@ class ExportCheck(QObject):
         """"16 chapters", "8 papers, 8 marking schemes": the files beside the parts."""
         s = self.b.settings
         secs = [x for x in e.plan.sections if x.included and (x.kind != SectionKind.FRONT_MATTER or s.include_front_matter)]
-        n = {k: sum(1 for x in secs if x.kind == k) for k in SectionKind}
+        n = {k: sum(1 for x in secs if (SectionKind.APPENDIX if is_back(x) else x.kind) == k) for k in SectionKind}
         inside = sum(1 for x in secs if x.kind == SectionKind.SAMPLE_PAPER and x.paired_with is not None
                      and any(e.plan.sections[x.paired_with] is y for y in secs)) if s.paper_layout == "combined" else 0
         return W.kinds(n[SectionKind.CHAPTER], n[SectionKind.SAMPLE_PAPER], n[SectionKind.MARKING_SCHEME] - inside,
@@ -828,7 +828,7 @@ class ExportCheck(QObject):
             self.goPlace.emit("badPages" if key == "rescan" else "allPages")
 
     def _show_page(self, page: int) -> None:
-        show = getattr(self.b.workVm, "openPage", None)      # (stage 4 gives the working screen this)
+        show = getattr(self.b.workVm, "showPage", None)
         if show is not None:
             show(page)
         else:

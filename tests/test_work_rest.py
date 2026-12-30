@@ -719,8 +719,8 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
             "pg:replace": "", "pg:insert": "", "pg:earlier": "Alt+Left", "pg:later": "Alt+Right", "pg:open": "Enter", "pg:grid": "G"}
     pages = {k: v for k, v in page.items() if k != "here"}
     back_pg, picks = {"pg:undo": "Ctrl+Z", "pg:redo": "Ctrl+Y"}, {"pg:all": "Ctrl+A", "pg:marked": ""}
-    assert said(w.menu("page", s.start_page + 1, 0.3)) == page | back_pg
-    assert said(b.workPages.menu(5, "pages")) == {k: v for k, v in pages.items() if k != "pg:grid"} | picks | {"pg:one": ""} | back_pg
+    assert said(w.menu("page", s.start_page + 1, 0.3)) == page | {"large": ""} | back_pg
+    assert said(b.workPages.menu(5, "pages")) == {k: v for k, v in pages.items() if k != "pg:grid"} | {"pg:large": ""} | picks | {"pg:one": ""} | back_pg
     assert said(b.workPages.menu(0, "pages")) == picks | back_pg                    # beside the pages
     assert said(b.workPages.menu(3, "bad")) == pages | back_pg
     act(r, "badPages")

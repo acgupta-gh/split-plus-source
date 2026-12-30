@@ -455,6 +455,7 @@ def test_the_mark_of_an_export_made_before_this_still_fits(demo):
     rows = pack(secs)
     for r in rows:
         r.pop("one_file")                                        # ... and 2.17 did not know it
+        assert r.pop("back") is False                            # (nor this one, 30 Dec 2026)
     import json
     fixes = sorted([f.page, f.kind.value, f.rotate_degrees] for f in plan.fixes if f.applied)
     text = json.dumps([rows, pack(fixes), pack(plan.page_edits)], separators=(",", ":"))

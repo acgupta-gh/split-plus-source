@@ -926,7 +926,7 @@ def test_the_buttons_of_the_lines(desk):
     desk.add("Book", book(), unread=[9], rescan=[RescanItem(8, "", "blurred")], suggestions=[Suggestion(None, "Index")])
     went = []
     b.workVm.openNeed, b.workVm.openLook = (lambda: went.append("need")), (lambda: went.append("look"))
-    b.workVm.openPage = went.append
+    b.workVm.showPage = went.append                    # (30 Dec 2026: the page itself, large; it was its chapter)
     for key, does in (("questions", "need"), ("starts", "look"), ("unread", 9)):
         x.open("")
         x.line(key)

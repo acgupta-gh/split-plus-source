@@ -1844,6 +1844,24 @@ def _opener_clue(book: Book, no: int) -> Clue | None:
     return best
 
 
+RE_NEXT_PART = re.compile(r"^\W{0,3}PART\s*[-\u2013\u2014.]?\s*([B-F]|I{2,3}|IV|V|VI)\s*[:.\-\u2013\u2014)]?\s+[A-Za-z]", re.I)
+_PART_BEFORE = {"B": "A", "C": "B", "D": "C", "E": "D", "F": "E", "II": "I", "III": "II", "IV": "III", "V": "IV", "VI": "V"}
+
+
+def _part_goes_on(book: Book, starts: list[Start], no: int, title: str) -> bool:
+    """'PART B: PRACTICAL PROBLEMS' where the same section already prints its 'PART A: ...': the
+    second part of that section, not a chapter of its own (30 Dec 2026: offered, taken, and the
+    back section's parts were lost with it)."""
+    m = RE_NEXT_PART.match(title or "")
+    if not m or not m.group(1).isupper():
+        return False
+    before = re.compile(r"^\W{0,3}PART\s*[-\u2013\u2014.]?\s*" + _PART_BEFORE[m.group(1)]
+                        + r"\s*[:.\-\u2013\u2014)]?\s+[A-Za-z]", re.I)
+    first = max((s.page for s in starts if s.page < no), default=no)
+    return any(before.match(r.readable.strip()) and len(letters(r.readable)) <= 60
+               for q in range(first, no) for r in book.page(q).rows)
+
+
 def page_openers(book: Book, starts: list[Start]) -> list[tuple[int, str, str, str]]:
     """Pages whose own heading looks like an opener (see _opener_clue) that
     the start rules did not take: (page, title, kind, why), to offer. Left
@@ -1873,7 +1891,8 @@ def page_openers(book: Book, starts: list[Start]) -> list[tuple[int, str, str, s
         if c is not None and any(a < no <= b and not (c.kind == "paper" and _entry_kind_of(e) in ("paper", "scheme"))
                                  for a, b, e in spans):
             continue          # inside a page range the contents list prints for one section
-        if c is None or seen[_heading_key(c.title)] >= 3 or {no - 1, no + 1} & heady:
+        if c is None or seen[_heading_key(c.title)] >= 3 or {no - 1, no + 1} & heady \
+                or _part_goes_on(book, starts, no, c.title):
             continue
         kind = "paper" if c.kind == "paper" else "chapter"
         out.append((no, c.title, kind, PAGE_WHY.format(t=clean_title(c.title, 50),

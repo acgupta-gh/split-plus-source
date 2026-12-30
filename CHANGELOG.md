@@ -4,6 +4,22 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.21.0] - 2026-12-30
+
+- **Check the parts of every chapter (new screens).** After the chapter starts, Split+ shows one chapter at a time with
+  all its parts side by side. Enter says they are right. Names, joins, moves, new parts and parts to leave out can be
+  corrected from there, and you come back to the same chapter. It also says when a chapter lacks a part that the others
+  have. "Skip this check" leaves it out for this book.
+- **Any page can be shown large (new screens):** press its small picture, or choose "Show it large". The pages before
+  the first chapter too.
+- **Material after the last chapter is an appendix.** Where the book's own contents list gives it no chapter number and
+  its own page numbers, its files are named "Appendix 01" and no longer "Ch-08". Its "Part A" and "Part B" are parts
+  of it, not chapters.
+- **More parts are found:** headings printed white on a dark or grey bar, "Short Question Answers", "Self Practice
+  Questions", "Solutions for Practice Questions" and others. Fewer false parts on pages of answers.
+- **A part no longer begins in the middle of its own heading** in scans that hold the heading twice.
+- Checks: full (tools.checks)
+
 ## [2.20.1] - 2026-12-29
 
 All on the new screens, found by working through a book of 638 pages.

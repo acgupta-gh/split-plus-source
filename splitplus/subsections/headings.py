@@ -67,18 +67,19 @@ HEADINGS: tuple[Heading, ...] = (
     Heading(SubKind.CASE_STUDY, "Case Based Questions", "Case-Based",
             _c("Case Based Questions", "Case Based Integrated Questions", "Case Study Based Questions",
                "Case Study Questions", "Case Studies", "Case Based", "Source Based Questions",
-               "Passage Based Questions", "Competency Based Questions",
+               "Passage Based Questions", "Competency Based Questions", "Contextual Questions",
                "Case Study Based Multiple Choice Questions", "Case Study Based MCQs", "Case Based MCQs")),
     # --- exercises
     Heading(SubKind.EXERCISES, "Very Short Answer Questions", "Very Short Answer",
             _c("Very Short Answer Questions", "Very Short Answer Type Questions", "Very Short Answer",
-               "Very Short Answer Type")),
+               "Very Short Answer Type", "Very Short Question Answers")),
     Heading(SubKind.EXERCISES, "Short Answer Questions", "Short Answer",
             _c("Short Answer Questions", "Short Answer Type Questions", "Short Answer Type I Questions",
-               "Short Answer Type II Questions", "Short Answer", "Short Answer Type")),
+               "Short Answer Type II Questions", "Short Answer", "Short Answer Type",
+               "Short Question Answers")),
     Heading(SubKind.EXERCISES, "Long Answer Questions", "Long Answer",
             _c("Long Answer Questions", "Long Answer Type Questions", "Long Answer", "Long Answer Type",
-               "Essay Type Questions")),
+               "Essay Type Questions", "Long Question Answers")),
     Heading(SubKind.EXERCISES, "Practical Problems", "Practical Problems",
             _c("Practical Problems", "Numerical Questions", "Numerical Problems", "Practical Questions")),
     Heading(SubKind.EXERCISES, "Missing Value Questions", "Missing Value",
@@ -93,23 +94,25 @@ HEADINGS: tuple[Heading, ...] = (
             _c("Practical Exercises", "Practicals", "Practical Work")),
     Heading(SubKind.EXERCISES, "Previous Years' Questions", "Previous Years",
             _c("Previous Years Questions", "Previous Year Questions", "Previous Years Board Questions",
-               "Questions from Previous Years", "Previous Years Examination Questions", "PYQs")),
+               "Questions from Previous Years", "Previous Years Examination Questions", "PYQs", "Board Examination Questions")),
     Heading(SubKind.EXERCISES, "Exercises", "Exercises",
             _c("Exercises", "Exercise", "Unsolved Questions", "Unsolved Problems", "Test Yourself",
                "Practice Questions", "Questions for Practice", "Self Assessment",
-               "Unsolved Practicals",
+               "Unsolved Practicals", "Self Practice Questions",
                "Value Based Questions", "Revision Exercise", "Review Questions")),
     Heading(SubKind.EXERCISES, "HOTS Questions", "HOTS",
             _c("HOTS Questions", "Higher Order Thinking Skills", "Higher Order Thinking Skills Questions",
-               "HOTS Higher Order Thinking Skills", "HOTS Higher Order Thinking Skills Questions")),
+               "HOTS Higher Order Thinking Skills", "HOTS Higher Order Thinking Skills Questions",
+               "HOTS and Application Based Questions")),
     Heading(SubKind.EXERCISES, "Chapter Test", "Test",
             _c("Chapter Test", "Revision Test", "Revision Test Paper", "Revision Test Papers",
-               "Chapter Test Paper", "Test Your Knowledge")),
+               "Chapter Test Paper", "Test Your Knowledge", "Self Evaluation Test", "Self Assessment Test")),
     # --- revision / NCERT
     Heading(SubKind.REVISION, "NCERT Questions", "NCERT",
             _c("NCERT Questions", "NCERT Textbook Questions", "NCERT Textbook Questions Solved", "NCERT Exercises", "NCERT Solutions",
                "NCERT Corner", "NCERT Exemplar", "NCERT Exemplar Questions", "Questions from NCERT",
-               "Textbook Questions", "NCERT Textbook Exercises")),
+               "Textbook Questions", "NCERT Textbook Exercises", "Guidelines to NCERT Questions",
+               "Textual Questions")),
     Heading(SubKind.REVISION, "Chapter at a Glance", "Revision",
             _c("Chapter at a Glance", "Quick Revision", "Revision Notes", "Key Points",
                "Points to Remember", "Summary", "Key Terms", "Revision of Key Points", "Quick Review",
@@ -235,6 +238,38 @@ _MARKS = re.compile(r"[(\[]\s*[0-9]{1,2}(?:\s*[x×X*]\s*[0-9]+\s*=?\s*[0-9]*)?\s
 _NUMBERED = re.compile(r"^\W*[0-9]{1,2}\s?[.·]\s?[0-9]{1,2}\s+|\s*[-–—]*\s*[0-9]{1,2}\s*$")  # "7.4 SOLVED...", "... PAPER - 1"
 
 
+_ASIDE = re.compile(r"\s*[(\[][^()\[\]]{3,45}[)\]]?[\s.:;,]*$")     # "TEXTUAL QUESTIONS (Solved)", "... (3-4 marks, 60-100 words)"
+_ANSWERS_OF = re.compile(r"\W*(answers?|answer key|solutions?|hints (?:and|&) solutions|hints)\s+(?:of|to|for)\s+(?:the\s+)?(.+)$", re.I)
+_ASKED = re.compile(r"questions?|problems?|exercises?|MCQs?|tests?|papers?", re.I)
+
+
+def answers_of(text: str) -> Match | None:
+    """"ANSWERS OF COMPETENCY-BASED QUESTIONS", "Solutions for Practice Questions (Topic-1)": the
+    answers to those questions, not the questions themselves (30 Dec 2026)."""
+    m = _ANSWERS_OF.match(text)
+    if m is None or len(text) > 60 or not (text.isupper() or m[2][:1].isupper()):
+        return None
+    rest = _ASIDE.sub("", _ABBREVIATION.sub(" ", m[2])).strip(" .:-")
+    words = re.findall(r"[A-Za-z]+", rest)
+    if re.search(r"[0-9]", rest) or not 1 <= len(words) <= 6 or not _ASKED.fullmatch(words[-1]) or not all(w[0].isupper() or len(w) <= 3 for w in words):
+        return None             # "Solutions to the Problem of unemployment", "answers to these questions"
+    title = "Hints & Solutions" if re.match(r"\W*(?:solutions?|hints)", text, re.I) else "Answers"
+    h = next(x for x in HEADINGS if x.title == title)
+    said = compact(text)
+    return Match(h, 1.0, 0, text.strip(), len(said), said)
+
+
+_BOARD = re.compile(r"\W*C\.?\s?B\.?\s?S\.?\s?E\.?\s+(?:board\s+|exam(?:ination)?\s+)?questions?\W*", re.I)
+
+
+def _board_questions(text: str) -> Match | None:
+    """"CBSE QUESTIONS", as it stands: with slips allowed, a badly read "Competency Based Questions" is one too."""
+    if not _BOARD.fullmatch(text):
+        return None
+    h = next(x for x in HEADINGS if x.short == "Previous Years")
+    return Match(h, 1.0, 0, text.strip(), len(compact(text)), compact(text))
+
+
 @lru_cache(maxsize=8192)
 def match_heading(text: str) -> Match | None:
     """The sub-section heading this line is, or None. Prefers the longest
@@ -242,12 +277,21 @@ def match_heading(text: str) -> Match | None:
     text = text or ""
     if re.match(r"\W*(?:\S\W+)?scan\b", text, re.I):
         return None             # "Scan for Very Short Answer Questions": the line beside a QR code
+    of = answers_of(text) or _board_questions(text)
+    if of is not None:
+        return of
     plain = _NUMBERED.sub("", _MARKS.sub("", text))
     best: Match | None = None
     for t in dict.fromkeys((plain, _ABBREVIATION.sub(" ", plain, count=1))):
         m = _match(compact(t), text.strip())
         if m is not None and (best is None or m.sure and not best.sure):
             best = m
+    if best is None or not best.sure:   # what it says in brackets after a heading is not the heading
+        short = _ASIDE.sub("", plain)
+        if short != plain:
+            m = _match(compact(short), text.strip())
+            if m is not None and m.exact and m.form > SHORT_FORM:     # "Exercise (see page 12)" is a sentence
+                best = m
     return best
 
 
@@ -282,6 +326,22 @@ def _match(line: str, text: str) -> Match | None:
             if best_key is None or key > best_key:
                 best, best_key = Match(h, score, extra, text, len(form), form), key
     return best
+
+
+NEARLY = 0.5         # of a long heading's letters, in order, in a line about as long
+
+
+@lru_cache(maxsize=8192)
+def nearly_heading(text: str) -> bool:
+    """May this badly read line be one of the long headings (LONG_FORM)? A question to put to the
+    page's picture, never an answer."""
+    line = compact(text)
+    for h in HEADINGS:
+        for form in h.forms:
+            if len(form) >= LONG_FORM and abs(len(line) - len(form)) <= 4 and _at_most(form, line) / len(form) >= NEARLY \
+                    and contained(form, line)[0] >= NEARLY:
+                return True
+    return False
 
 
 def starts_like(text: str, forms: tuple[str, ...], max_extra: int = 40) -> float:

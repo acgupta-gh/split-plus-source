@@ -7,7 +7,7 @@ from PySide6.QtCore import Slot
 
 from splitplus.models import Certainty, SectionKind
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, needs as needwords, workrows as rows_
+from splitplus.ui import chapterticks, needs as needwords, workparts, workrows as rows_
 from splitplus.ui.backend_common import CHAPTER_FILE_STAYS
 from splitplus.ui.chapterstart import starts_on
 from splitplus.ui.partrows import TOO_NEAR
@@ -23,7 +23,7 @@ class Actions:
     def yes(self) -> None:
         """Enter: yes, looks right, keep the move, make the new one; then on to what comes next."""
         if self._ready():
-            {"look": self._yes_look, "sec": self._yes_start, "problem": self._yes_start, "part": self._yes_part,
+            {"look": self._yes_look, "parts": self._yes_parts, "sec": self._yes_start, "problem": self._yes_start, "part": self._yes_part,
              "missing": self._yes_missing, "page": self._yes_page, "new": self._yes_new,
              "end": lambda: self.b.exportVm.open("parts" if self._front["extra"] != [] and self._front["extra"][0]["id"] == "exportChapters" else "chapters")
              }[self.at.kind]()
@@ -62,7 +62,7 @@ class Actions:
         self._show(None)
 
     def _yes_part(self) -> None:
-        at, p, b = self.at, order(self.at), self.b
+        at, p, b, link = self.at, order(self.at), self.b, self._link()
         s, x, asked = at.sec, at.obj, at.asked
         if self.draft is not None:
             k, to = k_of(s, x), self.draft
@@ -77,8 +77,8 @@ class Actions:
         else:
             self._pick_part(at)                          # looked at
         self.draft = None
-        if asked:
-            self._go_on(p)
+        if asked or link is not None:                    # opened from the parts side by side: back to them
+            self._go_on(p, link)
             return self._show(None)
         rows = rows_.part_rows(self, s)
         i = next((i for i, r in enumerate(rows) if r["k"] == k_of(s, x)), len(rows))
@@ -130,6 +130,10 @@ class Actions:
             self._show(None)
 
     def _chapter_of_turned(self) -> At:
+        if isinstance(self.at.obj, rows_.Shown):         # from a page he only looked at: back to where he was
+            back = again(self, self.at.before)
+            if back is not None:
+                return back
         s = holder(self.e.plan, self.at.page, self.at.obj.y)
         return of_section(s) if s is not None else self.at
 
@@ -163,6 +167,8 @@ class Actions:
             return self.escape()
         if at.kind in ("look", "end"):
             return
+        if at.kind == "parts":
+            return self._not_a_part(at.batch[at.focus], p) if at.batch else None
         if at.kind == "problem" or at.kind == "missing" and self._waits():
             return
         self.draft = None
@@ -199,8 +205,10 @@ class Actions:
         before = of_part(s, rows[i - 1]["k"]) if i > 0 else of_section(s)
         if not self._change(lambda: self.b.dropPart(index_of(self.e.plan, s), k_of(s, at.obj)), at):
             return self._show(None)
-        if asked:
-            self._go_on(p)
+        if self.at.kind == "parts":
+            return self._show(None)
+        if asked or self.at.back:
+            self._go_on(p, self._link())
             return self._show(None)
         self._show(again(self, before) or of_section(s))
 
@@ -211,6 +219,8 @@ class Actions:
         b, p, link, q = self.b, order(self.at), self._link(), self.question()
         if what == "cancel":
             return self.escape()
+        if what == "parts":
+            return self.openParts()
         if what in ("exportParts", "exportChapters"):
             return b.exportVm.open("parts" if what == "exportParts" else "chapters")
         if what == "keepAll":
@@ -244,8 +254,8 @@ class Actions:
     def _item(self) -> At | None:
         """The chapter or part the boxes are about."""
         at = self.at
-        if at.kind == "look":
-            return at.batch[at.focus]
+        if at.kind in ("look", "parts"):
+            return at.batch[at.focus] if at.batch else None
         if at.kind == "part":
             return at
         return of_section(at.sec) if at.kind in ("sec", "end", "problem") and at.sec is not None else None
@@ -281,7 +291,7 @@ class Actions:
         names = self.b.settings.names()
         if not self._ready() or not 1 <= n <= min(9, len(names)):
             return
-        if self.at.kind == "part" or self.at.kind == "new" and self.at.what == "part":
+        if self.at.kind in ("part", "parts") or self.at.kind == "new" and self.at.what == "part":
             self.rename(names[n - 1])
 
     def _make_part(self, name: str) -> None:
@@ -311,7 +321,7 @@ class Actions:
             return self._show(None)
         new = of_part(s, k_of(s, x))
         self._trail[(e.uid, e.edits, "redo")] = new.copy()
-        self._show(new)
+        self._show(workparts.of_parts(self, s, x) if self.at.kind == "parts" else new)
         if self._said == said:                           # (what the edit itself had to say stays in sight)
             self.say(f"“{partnames.name_of(x) or 'The part'}” begins on page {x.start_page}. Ctrl+Z undoes it.")
 
@@ -332,7 +342,8 @@ class Actions:
         if s.kind != SectionKind.CHAPTER or rows_.noun(e) == "paper":
             self.say("Parts are for chapters.")
             return self._show(None)
-        page, y = self.place()
+        here = self.at.batch[self.at.focus] if self.at.kind == "parts" and self.at.batch else None
+        page, y = (here.page, here.y) if here is not None else self.place()
         ed = self.lines.on(e, s)
         at = (page + 1, 0.0) if page < s.end_page else ed.next_gap(page, y, 1)
         while at is not None and (at[0] > s.end_page or at >= (s.end_page, s.end_y) or ed._existing(at) is not None):
@@ -386,7 +397,8 @@ class Actions:
             return
         if self.at.kind == "page":
             return self.leavePage()
-        self._leave_out(self._item())
+        if self._item() is not None:
+            self._leave_out(self._item())
 
     def _leave_out(self, at: At) -> None:
         b, own = self.b, at.sec.kind == SectionKind.FRONT_MATTER
@@ -445,7 +457,7 @@ class Actions:
         self._show(None)
 
     def _shown_page(self) -> int:
-        return self.place()[0] if self.at.kind != "look" else self.at.batch[self.at.focus].page
+        return self.at.batch[self.at.focus].page if self.at.kind in ("look", "parts") and self.at.batch else self.place()[0]
 
     @Slot(int)
     def turn(self, degrees: int) -> None:
@@ -468,7 +480,7 @@ class Actions:
 
     # ---- the cards of the three: kept at once, one Undo step each --------------------------------------------------------
     def _card(self, i: int) -> At | None:
-        if not self._ready() or self.at.kind != "look" or not 0 <= i < len(self.at.batch):
+        if not self._ready() or self.at.kind not in ("look", "parts") or not 0 <= i < len(self.at.batch):
             return None
         self.at.focus = i
         return self.at.batch[i]
@@ -480,13 +492,17 @@ class Actions:
 
     @Slot(int)
     def cardStep(self, by: int) -> None:
-        if self._ready() and self.at.kind == "look":
+        if self._ready() and self.at.kind in ("look", "parts") and self.at.batch:
             self.cardFocus(max(0, min(len(self.at.batch) - 1, self.at.focus + by)))
 
     @Slot(int)
     def cardOpen(self, i: int) -> None:
         x = self._card(i)
-        if x is not None:
+        if x is not None and x.kind == "part":
+            at = of_part(x.sec, k_of(x.sec, x.obj), back=True, before=self.at.copy())
+            at.asked = self.question(at) is not None
+            self._show(at)
+        elif x is not None:
             self._show(of_section(x.obj, back=True, before=self.at.copy()))
 
     @Slot(int, str)
@@ -518,6 +534,8 @@ class Actions:
             self._card_to(x, x.page + (1 if by > 0 else -1))
 
     def _card_to(self, x: At, page: int) -> None:
+        if x.kind == "part":
+            return self._part_to(x, page)
         if (page, 0.0) != (x.page, x.y) and self._start_ok(x.sec, page):
             self._move_start(x, page)
         self._show(None)

@@ -274,10 +274,22 @@ def _cut_above(pl: PageLines, ln: Line) -> float:
     (review, 6 Dec 2026: counting only boxes that end above the heading put the
     cut through that line and it vanished from both files). The cut is the middle
     of the gap, or of the overlap when the boxes touch, where there is no ink.
+
+    A box that covers most of the heading is no line before it: it is the heading
+    itself, read a second time (the garbled reading beside the good one), or stands
+    beside it. The cut goes above both (30 Dec 2026: the garbled box ended below the
+    heading, so the cut ran through the middle of its words).
     """
-    above = [a for a in pl.lines if a is not ln and a.y0 < ln.y0 - 1e-6]
+    top = ln.y0
+    for a in pl.lines:
+        if a is not ln and min(a.y1, ln.y1) - max(a.y0, ln.y0) > SAME_LINE * (ln.y1 - ln.y0):
+            top = min(top, a.y0)
+    above = [a for a in pl.lines if a is not ln and a.y0 < top - 1e-6]
     prev = max((a.y1 for a in above), default=0.0)
-    return round((prev + ln.y0) / 2, 4)
+    return round((prev + top) / 2, 4)
+
+
+SAME_LINE = 0.6      # a box over more than this share of the heading's height is the heading, or beside it
 
 
 TOP_CUT = 0.2    # a doubtful part-page start above this is a whole-page start
@@ -572,6 +584,7 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
     the headings inside them are not parts of their own (17 Dec 2026)."""
     hits: list[SubSection] = []
     inside: set[str] = set()
+    answers_on = 0              # the page where "ANSWERS OF OBJECTIVE QUESTIONS" was last printed
     for p in range(s.start_page, s.end_page + 1):
         pl = pages.get(p)
         if pl is None:
@@ -606,6 +619,10 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
             if len({k for q, y, k in topics if (q, y) > (p, ln.y0)}) >= 2:
                 inside.add(h.title)
                 continue            # numbered topics go on after it: a short exercise inside the theory
+            if hd.answers_of(ln.text) is not None:
+                answers_on = p
+            elif p == answers_on and h.kind in _OBJECTIVE_LIKE:
+                continue            # "Assertion Reason Questions" under it: their answers
             if (h.kind in _OBJECTIVE_LIKE and hits and hits[-1].kind not in _OBJECTIVE_LIKE
                     and any(x.kind in _OBJECTIVE_LIKE for x in hits) and _answer_key_below(pl, ln)):
                 h = next(x for x in hd.HEADINGS if x.title == "Answers")

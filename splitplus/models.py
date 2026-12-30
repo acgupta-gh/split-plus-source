@@ -132,6 +132,9 @@ class Section:
     # "One file" in the parts plan (27 Dec 2026): the kinds of part ("MCQs") whose parts go into ONE
     # file where they come more than once in the chapter. The same in every chapter of the book
     one_file: list = field(default_factory=list)
+    # back material by the book's own contents list ("Past Examination Questions P.E.1 - P.E.76", after
+    # the last numbered chapter): counted and named as an appendix while it has no number (30 Dec 2026)
+    back: bool = False
 
     @property
     def whole(self) -> bool:

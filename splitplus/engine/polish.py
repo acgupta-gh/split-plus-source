@@ -602,6 +602,26 @@ def _name_numbered(book: Book, chapters: list[Section], vocab: Counter) -> None:
             s.title = name
 
 
+LISTED_CHAPTERS = 3    # so many numbered chapters in the list before a line without a number means something
+
+
+def mark_back(book: Book, sections: list[Section]) -> None:
+    """Back material is named so when the BOOK says it is: its contents list numbers the chapters and,
+    after the last of them, gives this section no number and pages lettered on their own ('Past
+    Examination Questions P.E.1 - P.E.76'). A section without a number alone says nothing: in three
+    test books such a one is a chapter whose number was not read."""
+    es = [e for e in book.entries if not e.get("inside")]
+    for i, e in enumerate(es):
+        if not e.get("pdf") or e.get("cnum") is not None or not (e.get("own") or e.get("series") and e.get("last")):
+            continue
+        if sum(1 for x in es[:i] if x.get("cnum") is not None and not x.get("series")) < LISTED_CHAPTERS \
+                or any(x.get("cnum") is not None and not x.get("series") for x in es[i + 1:]):
+            continue
+        for s in sections:
+            if s.kind == SectionKind.CHAPTER and s.start_page == e["pdf"] and not s.number:
+                s.back = True
+
+
 def polish(book: Book, sections: list[Section]) -> None:
     for s in sections:
         s.title = roman_appendix(s.title)
@@ -697,6 +717,7 @@ def polish(book: Book, sections: list[Section]) -> None:
             s.certainty = Certainty.SURE
             s.why = ""
 
+    mark_back(book, sections)
     doubt_against_print(book, sections)
 
 

@@ -53,7 +53,7 @@ def files_key(plan: BookPlan) -> str:
                 for s in plan.sections]
     fixes = sorted([f.page, f.kind.value, f.rotate_degrees] for f in plan.fixes if f.applied)
     # a mark no book had before 2.18 is not written when it is not set: the key of an older export stays
-    text = text_of([sections, fixes, plan.page_edits]).replace(',"one_file":[]', "")
+    text = text_of([sections, fixes, plan.page_edits]).replace(',"one_file":[]', "").replace(',"back":false', "")
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 

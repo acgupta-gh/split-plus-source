@@ -29,6 +29,7 @@ from splitplus.library.openbooks import text_of  # noqa: E402
 from splitplus.models import (BookMode, BookPlan, Certainty, FixKind, PageFix, Section, SectionKind,  # noqa: E402
                               SubKind, SubSection, Suggestion)
 from splitplus.quality.book import NeedsYou, QualityReport  # noqa: E402
+from splitplus.ui.partrows import rows_of  # noqa: E402
 from splitplus.ui import chapterticks, turnedparts  # noqa: E402
 from splitplus.ui.keepopen import KEPT  # noqa: E402
 from tests.test_redo import _settled  # noqa: E402
@@ -620,7 +621,8 @@ def _an_action(d, rnd):
     w = d.w
     f, look = w.front, w.look
     keys = [r["key"] for r in w.rows.rows if r["key"] and not r["head"]] + [p["key"] for p in f["parts"]] \
-        + ([c["key"] for c in look["cards"]] if f["kind"] == "look" else [])
+        + ([c["key"] for c in look["cards"]] if f["kind"] == "look" else []) \
+        + ([c["key"] for c in w.partsLook["cards"]] if f["kind"] == "parts" else [])
     key, by, page = rnd.choice(keys or [""]), rnd.choice((-1, 1)), rnd.randint(1, PAGES)
     near, card, word = max(1, min(PAGES, f["page"] + rnd.randint(-2, 2))), rnd.randint(0, 2), rnd.choice(("Sums", "MCQs", "", "??"))
     menu = [m["id"] for m in w.menu(key, near, rnd.random()) if m["id"]] if rnd.random() < 0.15 and key else []
@@ -641,7 +643,9 @@ def _an_action(d, rnd):
             ("nextQuestion", 1, w.nextQuestion), ("newPart", 3, w.newPart), ("newChapter", 2, w.newChapter),
             ("joinNext", 1, w.joinNext), ("leaveOut", 2, w.leaveOut), ("keepWhole", 1, w.keepWhole),
             ("notLooked", 1, w.notLooked), ("turn", 1, lambda: w.turn(rnd.choice((90, -90, 180)))),
-            ("leavePage", 1, w.leavePage), ("undo", 3, w.undo), ("redo", 2, w.redo)]
+            ("leavePage", 1, w.leavePage), ("undo", 3, w.undo), ("redo", 2, w.redo),
+            ("showPage", 1, lambda: w.showPage(page)), ("openParts", 1, w.openParts), ("cutFound", 1, w.cutFound),
+            ("skipParts", 0.5, w.skipParts)]
     acts += [(f"extra {x['id']}", 2, lambda i=x["id"]: w.extra(i)) for x in f["extra"] if not x["id"].startswith("export")]
     if f["kind"] == "end":                                        # (there it is the blue button: it exports)
         acts = [a for a in acts if a[0] != "yes"]
@@ -671,6 +675,13 @@ def _stands_well(d, trail):
             s = starts.get((c["page"], round(c["y"], 3)))
             assert s is not None and s.title == c["title"], (c, trail)
         return
+    if f["kind"] == "parts":                                      # (30 Dec 2026: the parts of a chapter side by side)
+        x = w.partsLook
+        s = next(s for s in e.plan.sections if s is w.at.sec)
+        rows = rows_of(s, e.whole_file, b._whole_pages(e))
+        assert [(c["page"], c["y"], c["title"]) for c in x["cards"]] == [(r["page"], r["fromY"], r["title"]) for r in rows], trail
+        assert 0 <= x["focus"] < max(1, len(rows)) and len({c["key"] for c in x["cards"]}) == len(rows), trail
+        return
     assert f["kind"] in ("sec", "part", "page", "missing", "problem", "new"), (f["kind"], trail)
     assert f["kind"] == "problem" or f["kind"] == "missing" or 1 <= f["page"] <= PAGES, (f, trail)
     if f["kind"] == "sec" and not f["draft"]:
@@ -684,7 +695,7 @@ def _stands_well(d, trail):
     assert len(on) <= 1 and len({r["key"] for r in w.rows.rows if r["key"]}) == len([r for r in w.rows.rows if r["key"]]), trail
 
 
-@pytest.mark.parametrize("seed, papers", [(1, False), (2, False), (3, False), (4, True)])
+@pytest.mark.parametrize("seed, papers", [(1, False), (2, False), (3, False), (4, True), (5, False), (6, False)])
 def test_a_long_walk_loses_nothing_and_undo_and_redo_go_all_the_way(desk, no_errors, monkeypatch, seed, papers):
     # A turned page's guesses are looked for again on the page itself, in Undo's copies too (nobody's change).
     # These books' guesses stand on no printed heading: they would go, and Undo could not bring them back.

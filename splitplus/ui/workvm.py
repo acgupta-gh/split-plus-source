@@ -19,7 +19,7 @@ from splitplus.library import learned
 from splitplus.log import get_logger
 from splitplus.models import Certainty, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, workrows as rows_
+from splitplus.ui import chapterticks, workparts, workrows as rows_
 from splitplus.ui.backend_common import CHAPTER_FILE_STAYS, PAGES_WOULD_BE_LOST, _touch
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partrows import hold
@@ -28,6 +28,7 @@ from splitplus.ui.partsvm import FIRST_HERE, STEP, PartsEditor
 from splitplus.ui.workback import AsOpened
 from splitplus.ui.workdoes import PART_TAKEN, Actions
 from splitplus.ui.workmenus import Menus
+from splitplus.ui.workparts import PartsCheck
 from splitplus.ui.workrows import At, again, holder, index_of, k_of, of_part, of_section, order
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ class Lines(PartsEditor):
             return None
 
 
-class WorkScreen(Actions, Menus, QObject):
+class WorkScreen(Actions, Menus, PartsCheck, QObject):
     told = Signal()                 # something shown differs
     shownChanged = Signal()
     editBox = Signal(str)           # "name" | "number" | "page": that box, its text selected
@@ -104,7 +105,7 @@ class WorkScreen(Actions, Menus, QObject):
         self.counts = (0, 0)
         self._rows = DictListModel(rows_.ROLES, self)
         self._refs: dict[str, At] = {}
-        self._front, self._look = rows_.front(self), dict(rows_.LOOK)
+        self._front, self._look, self._parts = rows_.front(self), dict(rows_.LOOK), dict(workparts.LOOK)
         self._numbers = (0, 0, 0, 0, False)
         self._stood: dict[int, At] = {}                   # book -> where he stood in it
         self._passed: dict[int, list[At]] = {}            # book -> the threes gone by, for Back
@@ -137,6 +138,7 @@ class WorkScreen(Actions, Menus, QObject):
     rows = Property(QObject, lambda s: s._read("_rows"), constant=True)
     front = Property("QVariantMap", lambda s: s._read("_front"), notify=told)
     look = Property("QVariantMap", lambda s: s._read("_look"), notify=told)
+    partsLook = Property("QVariantMap", lambda s: s._read("_parts"), notify=told)
     needCount = Property(int, lambda s: s._read("_numbers")[0], notify=told)
     lookCount = Property(int, lambda s: s._read("_numbers")[1], notify=told)
     seenCount = Property(int, lambda s: s._read("_numbers")[2], notify=told)
@@ -224,16 +226,16 @@ class WorkScreen(Actions, Menus, QObject):
                 self.at = self._stood.pop(e.uid)
             self.asked = rows_.questions(self)
             was, now = self.at, again(self, self.at)
-            if now is None and was is not None and was.page and was.kind != "end":
+            if now is None and was is not None and was.page and was.kind not in ("end", "parts"):
                 s = holder(e.plan, was.page, was.y)          # its question is gone: its page stays in front
                 now = of_section(s) if s is not None else None
-            if now is not None and now.kind == "end" and (self.asked or rows_.to_look(e)):
+            if now is not None and now.kind == "end" and (self.asked or rows_.to_look(e) or workparts.left(self)):
                 now = None                                   # something turned up: not everything is checked
             if self.draft is not None and (now is None or was is None or now.kind != was.kind):
                 note, self.draft = self._drop_words(), None
             own = [s for s in e.plan.sections if s.included and s.kind != SectionKind.FRONT_MATTER]
             self.counts = (sum(1 for s in own if chapterticks.looked(e, s)), len(own))
-            self.at = now if now is not None else self._next(None)
+            self.at = now if now is not None else self._next(order(was) if was is not None and was.kind == "parts" else None)
             if self.draft is not None and self.draft == (self.at.page, self.at.y) and self.at.kind != "new":
                 self.draft = None
             rows, self._refs = rows_.list_rows(self)
@@ -242,12 +244,12 @@ class WorkScreen(Actions, Menus, QObject):
         else:
             self.at, self.asked, self.counts, rows, self._refs = None, [], (0, 0), [], {}
             numbers = (0, 0, 0, 0, False)
-        front, look = rows_.front(self), rows_.look(self)
+        front, look, parts = rows_.front(self), rows_.look(self), workparts.look(self)
         new = rows != self._rows.rows
         if new:
             self._rows.set_rows(rows)
-        if new or front != self._front or look != self._look or numbers != self._numbers:
-            self._front, self._look, self._numbers = front, look, numbers
+        if new or front != self._front or look != self._look or parts != self._parts or numbers != self._numbers:
+            self._front, self._look, self._parts, self._numbers = front, look, parts, numbers
             self.told.emit()
         if self._shown and self.at is not None:
             self._pick()
@@ -320,6 +322,9 @@ class WorkScreen(Actions, Menus, QObject):
         left = rows_.to_look(self.e)
         if left:
             return again(self, At("look", batch=[of_section(s) for s in left[:3]]))
+        parts = self._next_parts(p)
+        if parts is not None:
+            return parts
         if self.e.whole_file:                            # a chapter file: its one chapter stays in front
             return of_section(self.e.plan.sections[0])
         own = [s for s in self.e.plan.sections if s.kind != SectionKind.FRONT_MATTER and s.included] or self.e.plan.sections
@@ -335,10 +340,10 @@ class WorkScreen(Actions, Menus, QObject):
         return sum(1 for x in self.asked if x.kind == "missing")
 
     def _go_on(self, p: tuple, link: At | None = None) -> None:
-        """After an answer: back to the three it was opened from while one of them is there, else the next."""
+        """After an answer: back to the three, or the parts, it was opened from while they are there, else the next."""
         self.draft = None
         back = again(self, link) if link is not None else None
-        if back is not None:
+        if back is not None and back.kind == "look":
             back.focus = next((i for i, x in enumerate(back.batch) if not chapterticks.looked(self.e, x.obj)), 0)
             back = again(self, back)
         self.at = back or self._next(p)
@@ -394,7 +399,7 @@ class WorkScreen(Actions, Menus, QObject):
         # (Undo looks it up by the state it leaves: an undone state's number is met again, and the change made from it
         # next may be another one, made in another place)
         self._trail[(e.uid, e.edits, "undo")], self._answered[(e.uid, was)] = stood, said
-        there = again(self, about if stood.kind != "look" else stood)
+        there = again(self, about if stood.kind not in ("look", "parts") else stood)
         if there is not None:
             self._trail[(e.uid, e.edits, "redo")] = there.copy()
         return True
@@ -506,6 +511,22 @@ class WorkScreen(Actions, Menus, QObject):
             s = holder(self.e.plan, page)
             self._drop()
             self._show(of_section(s) if s is not None else None)
+            if s is not None and s.kind == SectionKind.FRONT_MATTER and page != s.start_page:
+                self.showPage(page)                      # (nothing starts there: the page itself, the contents list say)
+
+    @Slot(int)
+    def showPage(self, page: int) -> None:
+        """This page large, only to be read. Enter or Esc goes back to where he was."""
+        if not self._ready() or not 1 <= page <= self.e.plan.page_count:
+            return
+        if self.at.kind == "new":
+            return self.say("Place the new one first, or press Esc.")
+        self._drop()
+        was = self.at.before if self._shows() and self.at.before is not None else self.at
+        self._show(At("page", rows_.Shown(page), holder(self.e.plan, page), page, 0.0, before=was.copy()))
+
+    def _shows(self) -> bool:
+        return self.at is not None and isinstance(self.at.obj, rows_.Shown)
 
     @Slot(str, int, float)
     def placeNew(self, what: str, page: int, y: float) -> None:
@@ -555,6 +576,8 @@ class WorkScreen(Actions, Menus, QObject):
         at = self.at
         if at.kind == "look":
             return at.batch[at.focus].obj
+        if at.kind == "parts":
+            return at.sec
         return at.sec or holder(self.e.plan, self.place()[0])
 
     @Slot(int)
@@ -571,7 +594,7 @@ class WorkScreen(Actions, Menus, QObject):
 
     @Slot(int)
     def walkPart(self, by: int) -> None:
-        if not self._ready() or self.at.kind in ("new", "look") or not by:
+        if not self._ready() or self.at.kind in ("new", "look", "parts") or not by:
             return
         self._drop()
         s = self._chapter()
@@ -580,7 +603,7 @@ class WorkScreen(Actions, Menus, QObject):
         if i >= len(rows):
             self.say("That was the last part." if rows else "This one has no parts.")
         elif i >= 0:
-            at = of_part(s, rows[i]["k"])
+            at = of_part(s, rows[i]["k"], back=self.at.back, before=self.at.before)
             at.asked = self.question(at) is not None
             return self._show(at)
         elif self.at.kind == "part":
@@ -597,7 +620,7 @@ class WorkScreen(Actions, Menus, QObject):
 
     @Slot()
     def lookBack(self) -> None:
-        """PgUp at the three: the three before, their ticks as they are."""
+        """PgUp at the three, or at the parts: the ones before, their ticks as they are."""
         if not self._ready():
             return
         while self._passed.get(self.e.uid):
@@ -629,10 +652,12 @@ class WorkScreen(Actions, Menus, QObject):
         if not self._ready():
             return
         at = self.at
+        if self._shows() or at.kind == "sec" and at.sec.kind == SectionKind.FRONT_MATTER:
+            return self.showPage(page)                   # (the front pages have no start to move)
         if at.kind == "page":
             s = holder(self.e.plan, page)
             return self._show(of_section(s) if s is not None else None)
-        if at.kind == "look":
+        if at.kind in ("look", "parts"):
             return
         if self.one_chapter():
             return self._new_here(True, page, 0.0)
@@ -641,7 +666,7 @@ class WorkScreen(Actions, Menus, QObject):
     @Slot(int, float)
     def goPlace(self, page: int, y: float) -> None:
         """A press, or the line let go, on the large page. A chapter begins at a page's top only."""
-        if not self._ready() or self.at.kind in ("page", "look"):
+        if not self._ready() or self.at.kind in ("page", "look", "parts"):
             return
         if self.one_chapter():
             return self._new_here(True, page, y)
@@ -652,7 +677,9 @@ class WorkScreen(Actions, Menus, QObject):
 
     @Slot(int)
     def step(self, by: int) -> None:
-        if not self._ready() or self.at.kind in ("page", "look") or not by:
+        if self._ready() and self._shows() and by:
+            return self.showPage(self.at.page + (1 if by > 0 else -1))
+        if not self._ready() or self.at.kind in ("page", "look", "parts") or not by:
             return
         if self.one_chapter():
             return self.say(CHAPTER_FILE_STAYS)

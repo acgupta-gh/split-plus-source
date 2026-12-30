@@ -62,6 +62,15 @@ class Turned:
         self.page, self.y, self.kind, self.name = page, y, kind, name
 
 
+class Shown(Turned):
+    """Any page of the book shown large, only to be read (30 Dec 2026: page 7, the contents list, could not be opened)."""
+
+    __slots__ = ()
+
+    def __init__(self, page: int):
+        super().__init__(page, 0.0, None, "")
+
+
 # ---- finding places ------------------------------------------------------------
 def holder(plan: BookPlan, page: int, y: float = 0.0) -> Section | None:
     """The chapter that holds this place (of two sharing a page, the one whose share it is)."""
@@ -183,6 +192,9 @@ def again(vm: "WorkScreen", at: At | None) -> At | None:
             new.obj = new.sec = left[new.focus].obj
             new.page, new.y = left[new.focus].page, left[new.focus].y
             return new
+    elif at.kind == "parts":
+        from splitplus.ui import workparts
+        return workparts.again(vm, at, section_at(plan, at))
     if new is not None:
         new.asked, new.back, new.before = at.asked and new.kind == at.kind, at.back, at.before
     return new
@@ -254,6 +266,8 @@ def key_of(e: "BookEntry", at: At) -> str:
         return f"x:{at.n}"
     if at.kind in ("sec", "end"):
         return f"s:{_place(at.page, at.y)}"
+    if at.kind == "parts":
+        return f"a:{_place(at.page, at.y)}"
     return at.kind
 
 
@@ -338,6 +352,8 @@ def list_rows(vm: "WorkScreen") -> tuple[list[dict[str, Any]], dict[str, At]]:
     for s in look:
         under("look", s)
         row("look", of_section(s), st="new", num=number_of(e, s), title=b._name_of(s), pageText=str(s.start_page))
+    from splitplus.ui import workparts                 # (it is built on this file)
+    workparts.list_rows(vm, row, head)
     waiting = {id(s) for s in look}
     done = [s for s in e.plan.sections if id(s) not in waiting and not (s.included and s.certainty == Certainty.CHECK)]
     head("done", "Done", sum(1 for s in done if saved(vm, s)), "")
@@ -381,7 +397,7 @@ FRONT = {"kind": "", "key": "", "what": "", "sign": "", "left": "", "heading": "
          "noKey": "", "extra": [], "page": 0, "y": 0.0, "turn": -1, "draft": False, "line": False, "lineMoves": False,
          "lineText": "", "pageText": "", "pageNote": "", "hint": "", "before": {"page": 0, "text": "", "note": ""}, "near": [],
          "marks": [], "leftOut": False, "unreadNote": "", "boxes": BOXES, "names": [], "partsHead": "", "parts": [],
-         "canAddPart": False, "partsNote": ""}
+         "canAddPart": False, "partsNote": "", "shown": False}
 LOOK = {"cards": [], "focus": 0, "said": "", "yes": "", "canBack": False}
 NOT_THERE = "Not there? Press the right place, or drag the line."
 
@@ -401,9 +417,9 @@ def front(vm: "WorkScreen") -> dict[str, Any]:
     f["page"], f["y"] = vm.place()
     f["draft"] = vm.draft is not None
     f["dropText"], f["next"] = vm._drop_words(), _drawn_next(vm, at)
-    {"look": _look_front, "sec": _sec, "end": _end, "part": _part, "missing": _missing, "page": _page, "problem": _problem,
+    {"look": _look_front, "parts": _look_front, "sec": _sec, "end": _end, "part": _part, "missing": _missing, "page": _page, "problem": _problem,
      "new": _new}[at.kind](vm, at, f, q)
-    if at.kind == "look":
+    if at.kind in ("look", "parts"):
         return f
     page, y = f["page"], f["y"]
     if page:
@@ -500,7 +516,7 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     span = pages_text(s.start_page, s.end_page)
     span = span[0].upper() + span[1:] + "."
     if own:
-        f["heading"], f["hint"] = "Front pages", f"These pages come before the first {noun(e)}."
+        f["heading"], f["hint"] = "Front pages", f"These pages come before the first {noun(e)}. Press a small page to see it large."
         f["why"] = f"{span}{'' if saved(vm, s) else ' Not saved.'}"
     elif vm.draft is not None:
         f["heading"], f["why"] = f"Start “{name}” on page {f['page']}?", f"Split+ had page {s.start_page}."
@@ -555,6 +571,9 @@ def _end(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     blue = parts and b._parts_chosen(e)
     f["yes"], f["yesKey"], f["no"], f["noKey"], f["hint"] = b._export_words(blue), "Ctrl+E", "", "", ""
     f["extra"] = [{"id": "exportChapters" if blue else "exportParts", "text": b._export_words(not blue), "keys": ""}] if parts else []
+    from splitplus.ui import workparts
+    if parts and workparts.in_use(vm):
+        f["extra"].append({"id": "parts", "text": "Look at the parts", "keys": ""})
 
 
 def _names(vm: "WorkScreen", name: str) -> list[dict[str, Any]]:
@@ -623,6 +642,19 @@ def part_went(e: "BookEntry", gone: Turned) -> str:
     return f"“{gone.name}” began here. Split+ cannot find its heading on the page as it is now."
 
 
+def _shown_large(vm: "WorkScreen", at: At, f: dict[str, Any]) -> None:
+    """A page he opened to read: nothing is asked and nothing moves."""
+    e, s = vm.e, holder(vm.e.plan, at.page)
+    f["what"], f["shown"], f["extra"] = "page", True, [dict(t) for t in TURNS]
+    f["heading"] = f"Page {at.page}"
+    where = "It is in no file." if s is None else f"It is in {called(e, s)}" + (f", {s.title}." if number_of(e, s) and s.title else ".")
+    f["why"] = "Only to look at: nothing is changed."
+    f["yes"], f["yesKey"] = "Go back", "Enter"
+    f["hint"] = "Press another small page, or use Left and Right."
+    f["boxes"] = BOXES | {"canOut": True, "out": _left_out(e, at.page), "note": where}
+    _around(vm, at, f)
+
+
 def _turned(vm: "WorkScreen", at: At, f: dict[str, Any]) -> None:
     """A page he turned, whose part went with it: he goes on turning it, or goes on."""
     e, s = vm.e, holder(vm.e.plan, at.page)
@@ -635,6 +667,8 @@ def _turned(vm: "WorkScreen", at: At, f: dict[str, Any]) -> None:
 
 
 def _page(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
+    if isinstance(at.obj, Shown):
+        return _shown_large(vm, at, f)
     if isinstance(at.obj, Turned):
         return _turned(vm, at, f)
     e, d = vm.e, at.obj

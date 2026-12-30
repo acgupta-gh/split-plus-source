@@ -442,7 +442,7 @@ def test_the_list_of_keys_fits_scrolls_and_begins_with_the_place_he_is_in(qapp, 
     try:
         s.win.resize(*size)
         box = s.box("workKeysBox")
-        for place, first in (("", "Checking"), ("table", "In the table"), ("bychapter", "History and By chapter")):
+        for place, first in (("", "Checking"), ("table", "In the table"), ("parts", "Checking the parts of a chapter"), ("bychapter", "History and By chapter")):
             box.setProperty("place", place)
             box.open()
             QTest.qWait(80)

@@ -430,6 +430,11 @@ def listed_chapters(book: Book) -> list[ListedChapter]:
         pre = e["series"].upper() + "." if e["series"] else ""
         printed = pre + e["num"]
         last = e.get("last") or e.get("end")
+        if e.get("own"):                       # "P.E.1 - P.E.76": the section's own page numbers
+            pre, first, last = e["own"]
+            out.append(ListedChapter(number=m.group(1) if m else "", title=m.group(2) if m else title,
+                                     printed=f"{pre}{first} - {pre}{last}", page=e.get("pdf"), pages=last - first + 1))
+            continue
         if last:
             printed += " - " + (pre or (e["num"].split(".")[0] + "." if "." in e["num"] else "")) + str(last)
         first = int(e["num"].split(".")[-1])

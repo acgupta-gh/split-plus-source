@@ -300,18 +300,30 @@ def _part(s: Section) -> str:
     return str(getattr(s, "part", "") or "").strip()
 
 
+def is_back(s: Section) -> bool:
+    """Back material the book gives no chapter number, and he none either."""
+    return s.back and s.kind == SectionKind.CHAPTER and naming.parse_number(s.number) is None
+
+
 def _numbers(plan: BookPlan) -> dict[int, int]:
     """Section index -> number used in its file name. Unnumbered sections are
-    counted within their book Part, so each Part starts again at 1."""
+    counted within their book Part, so each Part starts again at 1. Back material (Section.back) is
+    counted as an appendix, after those the book itself calls one ("Appendix I" stays 1)."""
     order = sorted(range(len(plan.sections)), key=lambda i: plan.sections[i].start_page)
     seq: dict[tuple[str, SectionKind], int] = {}
     nums: dict[int, int] = {}
     for i in order:
         s = plan.sections[i]
+        if is_back(s):
+            continue
         key = (_part(s), s.kind)
         seq[key] = seq.get(key, 0) + 1
         n = naming.parse_number(s.number)
         nums[i] = n if n is not None else seq[key]
+    for i in order:
+        if is_back(plan.sections[i]):
+            key = (_part(plan.sections[i]), SectionKind.APPENDIX)
+            nums[i] = seq[key] = seq.get(key, 0) + 1
     # a marking scheme without its own number takes its paper's
     for i in order:
         s = plan.sections[i]
@@ -428,6 +440,9 @@ def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> li
                 folder = base / SCHEMES_FOLDER
         else:
             kind, pattern, title = "chapter", o.chapter_pattern, s.title
+        part_pattern = o.part_pattern
+        if is_back(s):                          # never "Ch-08" in a book of seven chapters
+            pattern, part_pattern = naming.as_appendix(pattern), naming.as_appendix(part_pattern)
         pattern = naming.with_part(pattern, label)
         stem = naming.fit_stem(folder, pattern, book, num, title)
         segs = [_seg(x, crop, _part_label(x)) for x in group]
@@ -436,7 +451,7 @@ def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> li
         if s.kind == SectionKind.CHAPTER and (o.subsection_files or (o.drawn_parts and any(x.by_hand for x in s.subsections))):
             # "Parts as files": every part line cuts (the chapter's own rule); off, only the
             # lines he drew make files
-            subs = _sub_jobs(s, segs[0], folder, pattern, naming.with_part(o.part_pattern, label),
+            subs = _sub_jobs(s, segs[0], folder, pattern, naming.with_part(part_pattern, label),
                              book, num, title or stem, crop, part,
                              pfolder=folder if how == PartLayout.PART else None,
                              only_hand=None if o.subsection_files else True,

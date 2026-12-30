@@ -758,6 +758,8 @@ class PlanEdits:
             s.certainty, s.why = Certainty.SURE, ""      # the doubt was about the start that is gone
         del secs[self._sel + 1]
         self._shift_pairs(secs, self._sel + 1, -1)
+        if s.back and s.included and not e.parts_running:
+            self._look_for_parts(e)            # back material whole again: the book's own Part A, Part B are its parts
         self._refresh_plan()
         self.selectedSectionChanged.emit()
         text = f"{joined}, pages {s.start_page} to {s.end_page}.{note} Ctrl+Z undoes it."
@@ -786,7 +788,7 @@ class PlanEdits:
         front = s.kind == SectionKind.FRONT_MATTER
         part = Section(start_page=page, end_page=s.end_page, kind=SectionKind.CHAPTER if front else s.kind,
                        title="New chapter" if front else f"{s.title} (part 2)" if s.title else "Part 2",
-                       source="manual", included=front or s.included, start_y=0.0, end_y=s.end_y, part=s.part,
+                       source="manual", included=front or s.included, start_y=0.0, end_y=s.end_y, part=s.part, back=s.back,
                        subsections=[x for x in s.subsections if (x.start_page, x.start_y) >= cut])
         s.subsections = [x for x in s.subsections if (x.start_page, x.start_y) < cut]
         s.end_page, s.end_y = page - 1, 1.0

@@ -112,12 +112,12 @@ def test_every_question_answered_then_three_at_a_time_then_the_end(d):
     w.lookBack()
     assert [c["page"] for c in w.look["cards"]] == first and w.seenCount == seen
     w.yes()                                                          # on to the first not seen
-    while w.front["kind"] == "look":
+    while w.front["kind"] in ("look", "parts"):                      # (30 Dec 2026: after the starts, each chapter's parts)
         w.yes()
     f = w.front
     assert f["kind"] == "end" and w.needCount == w.lookCount == 0 and w.seenCount == w.allCount
     assert f["why"] == f"No questions are open. All {w.allCount} starts looked at."
-    assert f["yesKey"] == "Ctrl+E" and [x["id"] for x in f["extra"]] == ["exportChapters"]
+    assert f["yesKey"] == "Ctrl+E" and [x["id"] for x in f["extra"]] == ["exportChapters", "parts"]
 
 
 def test_yes_at_the_end_is_the_blue_button_and_the_other_one_is_beside_it(d, monkeypatch):
@@ -132,6 +132,8 @@ def test_yes_at_the_end_is_the_blue_button_and_the_other_one_is_beside_it(d, mon
             x.certainty = SURE
     d.b._refresh_plan()
     d.w.openLook()
+    while d.w.front["kind"] == "parts":
+        d.w.yes()
     assert d.w.front["kind"] == "end"
     d.w.yes()
     d.w.extra(d.w.front["extra"][0]["id"])
@@ -517,6 +519,8 @@ def test_front_pages_can_only_be_saved_or_left_out(d):
     for key in (w.no, lambda: w.step(1), lambda: w.rename("x"), lambda: w.goPage(2)):
         key()
         assert not w.front["draft"] and book_state(d.b, d.e) == before
+    assert w.front["shown"] and w.front["page"] == 2                 # (a small page pressed: that page, large. 30 Dec 2026)
+    w.escape()
     w.leaveOut()                                                     # a setting for every book: said, not changed
     assert "Output settings" in d.b.said[-1] and not d.b.settings.include_front_matter and book_state(d.b, d.e) == before
     d.b.setIncludeFrontMatter(True)

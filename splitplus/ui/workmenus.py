@@ -37,7 +37,7 @@ class Menus:
         """The entries for a row, a part, a card, "page" (the place clicked) or "needs"."""
         if not self._ready():
             return []
-        card = next((x for x in self.at.batch if rows_.key_of(self.e, x) == key), None) if self.at.kind == "look" else None
+        card = next((x for x in self.at.batch if rows_.key_of(self.e, x) == key), None) if self.at.kind in ("look", "parts") else None
         at = None if key in ("page", "needs") else card or self._refs.get(key) or self._part_by_key(key)
         if key not in ("page", "needs") and at is None:
             self._menu = ("", None, 0, 0.0)
@@ -47,6 +47,9 @@ class Menus:
             return self._needs_menu()
         if at is None:
             return self._page_menu(page, y)
+        if at.kind == "parts":                           # its row in the list
+            return [_entry("open", "Look at its parts"), LINE, _entry("chapter", "Open the chapter"), _entry("all", "Show in all pages")] \
+                + self._back_entries()
         if at.kind == "page":                            # its row in the list and "...": the page's own menu
             self._menu = ("page", at, at.page, 0.0)
             front = key == self._front["key"]
@@ -115,6 +118,8 @@ class Menus:
         elif not e.whole_file and at.kind in ("sec", "end", "problem") and at.sec is not None and at.sec.kind != SectionKind.FRONT_MATTER:
             n = rows_.number_of(e, at.sec)
             out.append(_entry("here", f"Chapter {n} begins here" if n else f"“{at.sec.title}” begins here"))
+        if at.kind != "new" and page != self._shown_page():
+            out.append(_entry("large", "Show this page large"))
         return out + self.b.workPagesVm.menu(page, "page", y)      # (one page menu for all the new screens)
 
     # ---- one entry chosen -----------------------------------------------------------------------------
@@ -144,7 +149,10 @@ class Menus:
         if what == "last":
             return b.showInAllPages(at.sec.end_page)
         if kind == "card":
-            return self._card_do(what, at)
+            return self._parts_card_do(what, at) if at.kind == "part" else self._card_do(what, at)
+        if what == "chapter":
+            at = of_section(at.sec, asked=False)
+            what = "open"
         if what == "open" or rows_.key_of(self.e, at) != self._front["key"]:
             self._drop()
             at.asked = self.question(at) is not None
@@ -213,6 +221,8 @@ class Menus:
         if what == "here":
             part = self.at.kind == "part"
             self._try(page, y if part else 0.0)
+        elif what == "large":
+            self.showPage(page)
         elif what in ("newhere", "parthere"):
             self._new_here(what == "parthere", page, y)
         elif what in ("tr", "tl", "tu") and self.at.kind == "page" and self.at.page == page:

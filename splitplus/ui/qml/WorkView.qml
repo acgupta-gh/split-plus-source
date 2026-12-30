@@ -20,6 +20,9 @@ Rectangle {
     readonly property var front: app.work.front
     readonly property string kind: front.kind || ""
     readonly property bool three: kind === "look"
+    readonly property bool parts: kind === "parts"           // the parts of one chapter side by side
+    readonly property bool cards: three || parts
+    readonly property var cardsLook: (parts ? app.work.partsLook : app.work.look) || ({})
     readonly property bool placing: kind === "new"
     readonly property bool textbook: bar.textbook
     readonly property bool busy: menu.visible || bar.menuOpen || throwBox.visible || noticeBox.visible
@@ -45,7 +48,7 @@ Rectangle {
     property bool toTable: false             // All parts was opened from the table: closing it goes back there
     readonly property Item panelItem: ({"table": tablePlace, "kinds": kindsPlace, "pages": pagesPlace, "bad": badPlace, "export": exportPlace, "done": donePlace,
                                           "settings": settingsPlace, "history": historyPlace, "bychapter": bychapterPlace})[panel]?.item ?? null
-    readonly property bool listSeen: !home && (panel === "kinds" || panel === "pages" || (panel === "" && !three))
+    readonly property bool listSeen: !home && (panel === "kinds" || panel === "pages" || (panel === "" && !cards))
     function openPanel(name) {
         if (panel === name) { closePanel(); return }
         if (placing) { app.message("Place the new one first, or press Esc."); return }
@@ -134,6 +137,8 @@ Rectangle {
         if (panel === "table") return app.workTable.here()
         const card = three ? (app.work.look.cards || [])[app.work.look.focus || 0] : null
         if (card) return {kind: "chapter", page: card.page, y: 0}
+        const part = parts ? (cardsLook.cards || [])[cardsLook.focus || 0] : null
+        if (part) return {kind: "part", page: part.page, y: part.y}
         return {kind: ["part", "page", "missing"].includes(kind) ? kind : "chapter", page: front.page || 0, y: front.y || 0}
     }
     function goPlace(kind, page, y) { dropPanel(); app.work.openPlace(kind, page, y) }
@@ -207,7 +212,7 @@ Rectangle {
         function onGoOld(view) { root.goOld(view) }
         function onEditBox(what) { root.edit(what) }
     }
-    function edit(what) { if (panel === "") (three ? look : side).edit(what) }
+    function edit(what) { if (panel === "") (three ? look : parts ? partsLoader.item : side)?.edit(what) }
 
     // ---- away from a start that was moved but not kept: said, so it is never lost unseen
     function leave() {
@@ -301,13 +306,13 @@ Rectangle {
         }
         WorkPage {
             id: page
-            visible: root.panel === "" && !root.three && !root.home
+            visible: root.panel === "" && !root.cards && !root.home
             anchors { left: list.right; right: side.left; top: parent.top; bottom: parent.bottom }
             onMenuAsked: (key, page, at, item, x, y) => root.menuFor(key, page, at, item, x, y)
         }
         WorkSide {
             id: side
-            visible: root.panel === "" && !root.three && !root.home
+            visible: root.panel === "" && !root.cards && !root.home
             drawn: root.drawn
             anchors.right: parent.right
             width: 276
@@ -321,6 +326,22 @@ Rectangle {
             onAsk: (what) => root.act(what)
             onDone: root.settle()
             onMenuAsked: (key, item, x, y) => root.menuFor(key, 0, 0, item, x, y)
+        }
+        Loader {
+            id: partsLoader
+            property bool wanted: false      // built at its first use, then kept (as the places below)
+            readonly property bool here: root.parts && root.panel === "" && !root.home
+            onHereChanged: if (here) wanted = true
+            active: wanted
+            visible: here
+            anchors.fill: parent
+            source: "WorkParts.qml"
+            Connections {
+                target: partsLoader.item
+                function onAsk(what) { root.act(what) }
+                function onDone() { root.settle() }
+                function onMenuAsked(key, item, x, y) { root.menuFor(key, 0, 0, item, x, y) }
+            }
         }
         Place {
             id: exportPlace
@@ -473,6 +494,9 @@ Rectangle {
             const card = (app.work.look.cards || [])[app.work.look.focus || 0]
             const at = find("workCard_" + (app.work.look.focus || 0))
             if (card) menuFor(card.key, 0, 0, at || look, 40, 60)
+        } else if (parts) {
+            const part = (cardsLook.cards || [])[cardsLook.focus || 0], where = find("workPartPaper_" + (cardsLook.focus || 0))
+            if (part) menuFor(part.key, 0, 0, where || partsLoader, 40, 30)
         } else if (kind === "page") {
             menuFor("page", front.page, 0, page, page.width / 2 - 110, 60)
         } else if (front.key) {
@@ -545,7 +569,7 @@ Rectangle {
         }
     }
     WorkAgain { id: again }                  // "these files are already in the folder": opens and answers by itself
-    WorkKeys { id: keysBox; objectName: "workKeysBox"; textbook: root.textbook; place: root.panel }
+    WorkKeys { id: keysBox; objectName: "workKeysBox"; textbook: root.textbook; place: root.panel === "" && root.parts ? "parts" : root.panel }
     WorkHelp { id: helpBox; onAsk: (what) => root.act(what) }
     WorkAbout { id: aboutBox }
     WorkWelcome { id: welcomeBox }
@@ -563,7 +587,7 @@ Rectangle {
 
     // ---- the keys, in the order of the drawing's table (docs/redesign): the first rule that takes one has it
     property real answeredAt: 0
-    readonly property bool drawn: three ? look.drawn : page.drawn
+    readonly property bool drawn: three ? look.drawn : parts ? partsLoader.item !== null && partsLoader.item.drawn : page.drawn
     // An answer: never from a key held down, nor from a double press, nor for a page not on the screen yet.
     // The time is taken after it too: on a large book the answer takes longer than a double press.
     function once(ev, what) {
@@ -629,9 +653,9 @@ Rectangle {
         if (ctrl) {                          // the old screens' own keys for the same things
             if (k === Qt.Key_Up || k === Qt.Key_Down) return walk(k === Qt.Key_Up ? -1 : 1, ev)
             if (k === Qt.Key_Left || k === Qt.Key_Right) {
-                if (held && (shift || three)) return true          // each one is a change of its own
+                if (held && (shift || cards)) return true          // each one is a change of its own
                 if (shift) { if (kind !== "page") w.endStep(k === Qt.Key_Left ? -1 : 1) }       // its END, as in the old screens
-                else if (three) w.cardNudge(w.look.focus || 0, k === Qt.Key_Left ? -1 : 1)
+                else if (cards) w.cardNudge(cardsLook.focus || 0, k === Qt.Key_Left ? -1 : 1)
                 else if (kind !== "page") w.step(k === Qt.Key_Left ? -1 : 1)
                 return true
             }
@@ -651,19 +675,20 @@ Rectangle {
         if (k === Qt.Key_Delete || k === Qt.Key_N) { once(ev, () => w.no()); return true }
         if (k === Qt.Key_Left || k === Qt.Key_Right) {
             const by = k === Qt.Key_Left ? -1 : 1
-            if (three) w.cardStep(by)
-            else if (kind !== "page") w.step(by)
+            if (cards) w.cardStep(by)
+            else if (kind !== "page" || front.shown) w.step(by)
             return true
         }
         if (k === Qt.Key_Up || k === Qt.Key_Down) {
             const by = k === Qt.Key_Up ? -1 : 1
             if (three) { if (by > 0 && !held) w.cardOpen(w.look.focus || 0) }
+            else if (parts) w.cardStep(by * 3)
             else if (kind === "page") return true
             else if (shift) w.lineStep(by)
             else if (!placing) w.walkPart(by)
             return true
         }
-        if (k === Qt.Key_Space) { if (three && !held) w.cardOpen(w.look.focus || 0); return true }
+        if (k === Qt.Key_Space) { if (cards && !held) w.cardOpen(cardsLook.focus || 0); return true }
         if (held) return true
         if (ev.text === "?") { act("keys"); return true }
         if (ev.text >= "0" && ev.text <= "9" && ev.text.length === 1) { digit(ev.text); return true }
@@ -681,18 +706,19 @@ Rectangle {
         return true
     }
     function answer(ev) {
-        if (kind !== "end") once(ev, () => app.work.yes())   // nothing is ever exported by Enter
+        if (parts) once(ev, () => { if (!partsLoader.item.scrollOn()) app.work.yes() })     // the rest is shown first
+        else if (kind !== "end") once(ev, () => app.work.yes())   // nothing is ever exported by Enter
         return true
     }
     function walk(by, ev) {
-        if (!three) app.work.walk(by)
+        if (!cards) app.work.walk(by)
         else if (by < 0) { if (!ev.isAutoRepeat) app.work.lookBack() }
         else answer(ev)
         return true
     }
     function turn(degrees) { if (!placing) app.work.turn(degrees) }
     function digit(d) {
-        const part = kind === "part" || (placing && front.what === "part")
+        const part = kind === "part" || parts || (placing && front.what === "part")
         if (three || kind === "page") return
         if (part) { if (d !== "0") app.work.nameKey(parseInt(d)); return }
         if (!(front.boxes && front.boxes.canStart)) return

@@ -42,6 +42,8 @@ Rectangle {
         going()
         if (group === "need")
             app.work.openNeed()
+        else if (group === "parts")
+            app.work.openParts()
         else
             app.work.openLook()
     }
@@ -129,7 +131,7 @@ Rectangle {
     component Head: Rectangle {
         id: head
         property var h: ({})
-        readonly property bool door: (h.group === "need" || h.group === "look") && h.count > 0
+        readonly property bool door: ["need", "look", "parts"].includes(h.group) && h.count > 0
         height: 32
         color: Press.panel
         Text {

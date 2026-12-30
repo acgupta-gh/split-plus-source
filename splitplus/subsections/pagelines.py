@@ -173,7 +173,8 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         """A heading the layer read badly in another way (only read again in place):
         set in small capitals ("AssBnrroN-REAsoN BasBo MCQs"), or a heading word among
         the ornaments of its banner ("-, :t EXERCISE ;i")."""
-        if not ln.text or not (_small_caps_misread(ln) or _heading_in_junk(ln.text, match_heading)):
+        if not ln.text or not (_small_caps_misread(ln) or _heading_in_junk(ln.text, match_heading)
+                               or _like_a_heading(ln)):
             return False      # (the cheap looks first: matching a line costs ~20 ms)
         return not garbled(ln) and match_heading(ln.text) is None
 
@@ -196,6 +197,11 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         for ln in redo:
             if not ln.text or match_heading(ln.text) is None:
                 ln.text = old[id(ln)]
+        still = [ln for ln in redo[:MAX_CANDIDATES] if match_heading(ln.text or "") is None
+                 and (ln.big or ln.alone) and sum(c.isdigit() for c in ln.text or "") <= 2]
+        if still:
+            # the layer's box can hold a slice of the heading only: each across its whole run of ink
+            _reread_in_place(img, still, match_heading)
     if not any(garbled(ln) for ln in pl.lines):
         if gaps:
             _read_gaps(img, pl, gaps, match_heading)
@@ -348,6 +354,15 @@ def _small_caps_misread(ln: Line) -> bool:
     return bool(odd) and (len(odd) >= len(runs) / 3 or jumbled)
 
 
+def _like_a_heading(ln: Line) -> bool:
+    """A big or lone line that holds half the letters of a long heading, in order, and is about as
+    long: "Mrsstxc Ver,uB Quesrroxs" is "MISSING VALUE QUESTIONS" (30 Dec 2026). Only a reason to
+    look at the picture: what counts is what is read there."""
+    from .headings import nearly_heading
+    t = ln.text or ""
+    return (ln.big or ln.alone) and sum(c.isdigit() for c in t) <= 2 and not _OPTION.match(t) and nearly_heading(t)
+
+
 def _heading_in_junk(text: str, match_heading) -> bool:
     """A heading word in capitals among the ornaments a scan's OCR layer read on its
     banner ("-, :t EXERCISE ;i" inside a line of dots, dashes and stray letters)."""
@@ -479,12 +494,71 @@ def read_picture(page: pymupdf.Page, page_no: int, extra_rot: int = 0,
     t0 = time.perf_counter()
     if cands:
         _ocr_stacked(img, cands)
+    lines = _read_bars(img, lines, cands)
     return PageLines(page_no, "ocr", lines, time.perf_counter() - t0)
+
+
+PAPER = 200          # lighter than this is paper, or a letter printed white
+BAR_WIDE = 0.25      # a heading's bar crosses at least this much of the page
+BAR_TALL = (0.008, 0.035)   # and is this tall
+BARS = 3             # of one page, at most
+
+
+def _bars(img: np.ndarray) -> list[Line]:
+    """Dark or grey bars across the page with something printed white on them."""
+    H, W = img.shape
+    grey = img < PAPER
+    full = grey.mean(axis=1) > 0.6 * BAR_WIDE    # (its letters take the rest of a row)
+    full[1:-1] |= full[:-2] & full[2:]           # (a row the scan spoilt does not cut a bar in two)
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], full.astype(np.int8), [0]))))
+    out = []
+    for a, b in zip(edges[::2], edges[1::2]):
+        if not BAR_TALL[0] * H <= b - a <= BAR_TALL[1] * H:
+            continue
+        xs = np.flatnonzero(grey[a:b].mean(axis=0) > 0.5)
+        if not xs.size or (wide := xs[-1] + 1 - xs[0]) < BAR_WIDE * W or xs.size < 0.5 * wide:
+            continue
+        inside = img[a:b, xs[0]:xs[-1] + 1]
+        if np.median(inside) < PAPER - 10 and 0.01 < (inside >= PAPER).mean() < 0.4:
+            out.append(Line(float(a / H), float(b / H), float(xs[0] / W), float((xs[-1] + 1) / W), None, float(b - a) * 72.0 / OCR_DPI, shaded=True))
+    return out
+
+
+def _mostly_grey(img: np.ndarray, ln: Line) -> bool:
+    H, W = img.shape
+    inside = img[int(ln.y0 * H):max(int(ln.y0 * H) + 1, int(ln.y1 * H)), int(ln.x0 * W):int(ln.x1 * W)]
+    return inside.size > 0 and ln.x1 - ln.x0 > 0.12 and ln.y1 - ln.y0 <= BAR_TALL[1] and float(np.median(inside)) < PAPER - 10
+
+
+def _read_bars(img: np.ndarray, lines: list[Line], cands: list[Line] = ()) -> list[Line]:
+    """Headings printed white on a dark or grey bar: the ink has no line for them, or an empty one, and
+    Windows reads them in pieces. They are read with the letters black on white, and count only when
+    each clearly is a heading (30 Dec 2026)."""
+    from .headings import match_heading
+    known = [ln for ln in lines if ln.text and match_heading(ln.text)]
+    bars = [b for b in _bars(img) if not any(ln.y0 < b.y1 and ln.y1 > b.y0 for ln in known)]
+    # a short bar, or one in pieces, that the ink did find
+    bars = (bars + [Line(ln.y0, ln.y1, ln.x0, ln.x1, None, ln.size, shaded=True) for ln in cands
+                    if not any(ln is k for k in known) and _mostly_grey(img, ln)
+                    and not any(ln.y0 < b.y1 and ln.y1 > b.y0 for b in bars)])[:BARS]
+    if not bars:
+        return lines
+    found: list[Line] = []
+    for white in (PAPER, PAPER + 25):            # (a speckled bar: only its whitest parts are letters)
+        left = [b for b in bars if not any(b is f for f in found)]
+        if left:
+            _ocr_stacked(np.where(img >= white, 0, 255).astype(np.uint8), left, plain=True)
+            found += [b for b in left if (m := match_heading(b.text or "")) is not None and m.sure]
+    if not found:
+        return lines
+    # (what the ink had of the same bar goes: its empty line is no print above the heading)
+    kept = [ln for ln in lines if not any(ln.y0 >= b.y0 - 0.004 and ln.y1 <= b.y1 + 0.004 for b in found)]
+    return sorted(kept + found, key=lambda ln: ln.y0)
 
 
 def _ocr_stacked(img: np.ndarray, cands: list[Line],
                  pieces: dict[int, list[tuple[float, str]]] | None = None,
-                 boxes: dict[int, list[Line]] | None = None) -> None:
+                 boxes: dict[int, list[Line]] | None = None, plain: bool = False) -> None:
     """OCR the candidate lines in ONE call: crops stacked with white gaps.
 
     pieces, when given, gets each candidate's OCR lines one by one: (where the
@@ -500,7 +574,7 @@ def _ocr_stacked(img: np.ndarray, cands: list[Line],
         a, b = max(0, int(ln.y0 * H) - pad), min(H, int(ln.y1 * H) + pad)
         c, d = max(0, int(ln.x0 * W) - 10), min(W, int(ln.x1 * W) + 10)
         crop = img[a:b, c:d]
-        if ln.shaded:   # grey box behind the letters: OCR reads plain black on white better
+        if ln.shaded and not plain:   # grey box behind the letters: OCR reads plain black on white better
             bg = float(np.median(crop))
             crop = np.where(crop < max(40.0, bg - 45), crop, 255).astype(np.uint8)
         # headings are short: reading them at double size costs little and helps a lot
