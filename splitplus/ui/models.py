@@ -213,6 +213,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self._export_lane = Lane("export")
         # the open books, kept for next time (keepopen.py); None in tests, demo and tools
         self._keep_lane = Lane("open-books")
+        self._again_told: list[tuple] = []       # open books asked for their parts again (lookagain.words)
         self._keep = KeepOpen(self, open_books_dir) if open_books_dir else None
         if self._keep:
             self.stateChanged.connect(self._keep.soon)

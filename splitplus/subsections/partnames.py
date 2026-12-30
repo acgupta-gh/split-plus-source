@@ -32,8 +32,8 @@ OLD_DEFAULT: tuple[str, ...] = ("Theory", "Examples", "MCQs", "Exercise", "Very 
                                 "Long Answer", "Case Study", "Answers")
 
 # what he typed in 2.4-2.12 for a kind the finder names otherwise
-_ALIASES = {"casestudy": "Case-Based", "casestudies": "Case-Based", "competency": "Case-Based",
-            "competencybased": "Case-Based", "exercise": "Exercises", "mcq": "MCQs",
+_ALIASES = {"casestudy": "Case-Based", "casestudies": "Case-Based", "competency": "Competency-Based",
+            "competencies": "Competency-Based", "exercise": "Exercises", "mcq": "MCQs",
             "assertionreasoning": "Assertion-Reason", "assertionreasoningquestions": "Assertion-Reason",
             "missingvalues": "Missing Value", "missingvalue": "Missing Value"}
 
@@ -80,7 +80,7 @@ def _words(text: str) -> set[str]:
 
 def _own_words(name: str, h: Heading, near: bool = False) -> bool:
     """Is `name` this list name in other letters ("exercise", "Case Study"), with no word of its
-    own? "Competency Based Questions" is read as "Case-Based" too, but it is another name.
+    own? "Source Based Questions" is read as "Case-Based" too, but it is another name.
     near: a misspelt word counts as the word it is close to."""
     known = _words(h.short) | _words(h.title) | ({"study"} if h.kind is SubKind.CASE_STUDY else set())
     for w in _words(name) - known:
@@ -91,7 +91,7 @@ def _own_words(name: str, h: Heading, near: bool = False) -> bool:
 
 def typed(name: str) -> str:
     """A name as he typed or picked it: a spelling of a list name is written as the list has it; one
-    with a word of its own stays as he typed it (audit 2.16: "Competency Based Questions" became
+    with a word of its own stays as he typed it (audit 2.16: "Source Based Questions" became
     "Case-Based" without a word). heading_of still says which kind it is."""
     text = " ".join(str(name or "").split())
     h = heading_of(text)
@@ -179,8 +179,9 @@ def key_of(sub: SubSection) -> str:
 
 
 # ---- two parts of one kind in a chapter (audit 2.16, 22) -----------------------------------
-# "Competency Based Questions" and "Case Study Based Multiple Choice Questions" are both the kind
+# "Source Based Questions" and "Case Study Based Multiple Choice Questions" are both the kind
 # "Case-Based": the heading printed in the book tells them apart, on the screens and in the plan.
+# ("Competency Based Questions" was one of them until 30 Dec 2026; it is a kind of its own now.)
 
 _WHY = re.compile(r"heading (?:read as )?'(.+?)' on page \d")      # books kept open since before `printed`
 
@@ -194,15 +195,19 @@ def _wording(text: str) -> str:
 def wording_of(sub: SubSection) -> str:
     """The wording of the heading it was found by, letters only, whatever OCR made of it; "" = a line
     he drew himself, or a part no heading names."""
-    text = sub.printed
-    if not text:
-        m = _WHY.search(sub.why or "") or _WHY.search(sub.answered or "")
-        text = m.group(1) if m else ""
+    text = _heading_text(sub)
     return _wording(text) if text else ""
 
 
+def _heading_text(sub: SubSection) -> str:
+    if sub.printed:
+        return sub.printed
+    m = _WHY.search(sub.why or "") or _WHY.search(sub.answered or "")
+    return m.group(1) if m else ""
+
+
 def said(sub: SubSection) -> str:
-    """The heading as the book prints it: "Competency Based Questions", or ""."""
+    """The heading as the book prints it: "Source Based Questions", or ""."""
     return SAID.get(wording_of(sub), "")
 
 
@@ -325,13 +330,36 @@ def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
     return out
 
 
+OLD_CASE, COMPETENCY = "Case-Based", "Competency-Based"      # until 30 Dec 2026 the second was the first
+
+
+def _older_rule(kind: str, rules: dict) -> dict | None:
+    """What he decided about "Competency Based Questions" while they were the kind "Case-Based": the
+    name he gave them and their "cut". (The old kind's own name is not his: they have a better one.)"""
+    if kind != COMPETENCY:
+        return None
+    r = rules.get(f"{OLD_CASE}|{compact(COMPETENCY + ' Questions')}") or rules.get(OLD_CASE)
+    if not isinstance(r, dict):
+        return None
+    return {"cut": r.get("cut", True)} if str(r.get("short") or OLD_CASE) == OLD_CASE else r
+
+
+def renew_name(sub: SubSection) -> bool:
+    """A part line kept from before 30 Dec 2026 that stands at "Competency Based Questions" and still has
+    the list's name of then: it takes the list's name of now. A name of his own stays."""
+    if name_of(sub) != OLD_CASE or (h := match_heading(_heading_text(sub))) is None or h.heading.short != COMPETENCY:
+        return False
+    set_name(sub, COMPETENCY)
+    return True
+
+
 def apply_rules(subs: Iterable[SubSection], rules: dict) -> None:
     """Fresh guesses take the names and cut of their kind as the book has them now."""
     for x in subs:
         if x.by_hand:
             continue
         k = key_of(x)
-        r = (rules.get(f"{k}|{wording_of(x)}") or rules.get(k)) if k else None
+        r = (rules.get(f"{k}|{wording_of(x)}") or rules.get(k) or _older_rule(k, rules)) if k else None
         if not isinstance(r, dict):
             continue
         x.group = k
@@ -448,6 +476,12 @@ def parts_stay(s: Section, was_whole: bool) -> None:
         s.keep_whole = False
 
 
+def stands_at(line: SubSection, guess: SubSection) -> None:
+    """His line and what is found there are one part: the line takes the heading as the book prints it."""
+    if not line.printed and (key_of(line) == key_of(guess) or {key_of(line), key_of(guess)} == {OLD_CASE, COMPETENCY}):
+        line.printed = guess.printed
+
+
 def give_way(s: Section) -> int:
     """A guess that is the same part as a line of his goes (19 Dec 2026: a book opened again
     listed each part twice, and the second line cut a file of one heading). Where it was is
@@ -461,8 +495,8 @@ def give_way(s: Section) -> int:
         s.subsections = [x for x in s.subsections if not any(x is g for g in gone)]
         for g in gone:
             x = twin_of(g, his)
-            if x is not None and not x.printed and key_of(x) == key_of(g):
-                x.printed = g.printed            # the heading it stands at
+            if x is not None:
+                stands_at(x, g)
             drop(s, g)
     return len(gone)
 

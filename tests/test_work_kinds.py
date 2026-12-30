@@ -29,7 +29,7 @@ from tests.test_parts_plan import _book_state  # noqa: E402
 from tests.test_ui_wiring import qapp  # noqa: E402,F401
 
 QML = Path(__file__).parent.parent / "splitplus" / "ui" / "qml"
-TWO = "Case-Based|COMPETENCYBASEDQUESTIONS"
+TWO = "Case-Based|SOURCEBASEDQUESTIONS"
 
 
 def _backend(where):
@@ -148,7 +148,7 @@ def test_one_change_here_is_the_same_change_there(pair, what):
 def test_one_change_after_another_stays_the_same(pair):
     pair.both(lambda plan: _two_kinds(plan))
     pair.do(lambda k: k.toggleOne(TWO), lambda pp, at: pp.setOne(at(TWO), True))
-    pair.do(lambda k: k.rename(TWO, "Competency"), lambda pp, at: pp.setName(at(TWO), "Competency"))
+    pair.do(lambda k: k.rename(TWO, "Source"), lambda pp, at: pp.setName(at(TWO), "Source"))
     pair.do(lambda k: k.toggleSaved("Answers"), lambda pp, at: pp.setOut(at("Answers"), True))
     pair.do(lambda k: k.toggleCut("Revision"), lambda pp, at: pp.setCut(at("Revision"), False))
     pair.do(lambda k: k.setWhole(2, True), lambda pp, _at: pp.setWhole([w[0] for w in pp._whole].index(2), True))
@@ -226,7 +226,7 @@ def test_two_headings_have_a_row_each(pair):
     pair.both(lambda plan: _two_kinds(plan))
     k = pair.kinds
     rows = [r for r in k.rows.rows if r["key"].startswith("Case-Based")]
-    assert {r["printed"] for r in rows} == {"Competency Based Questions", "Case Study Based Multiple Choice Questions"}
+    assert {r["printed"] for r in rows} == {"Source Based Questions", "Case Study Based Multiple Choice Questions"}
     assert all(r["canOne"] and r["one"] == "A file each" for r in rows)
     assert not any(r["canOne"] for r in k.rows.rows if r not in rows)
     k.toggleOne(rows[0]["key"])

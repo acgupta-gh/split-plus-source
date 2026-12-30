@@ -601,7 +601,7 @@ def test_what_today_refuses_the_table_refuses_and_nothing_is_changed(desk, table
 def _an_action(d, rnd):
     """One thing he might do in the table or in All parts, sensible or not: (what, call)."""
     t, k = d.t, d.kinds
-    keys = [r["key"] for r in d.rows]
+    keys = [r["key"] for r in d.rows if r["kind"] != "head"]     # (a head line has no boxes; its switch is "saveAfter")
     key = rnd.choice(keys) if rnd.random() < 0.9 else rnd.choice(("", "c|3|0.9", "p|99|0.0", d.stale))
     d.stale = rnd.choice(keys)
     row = next((r for r in d.rows if r["key"] == key), None)
@@ -640,7 +640,8 @@ def _an_action(d, rnd):
             ("draftPlace", 4, lambda: t.draftPlace(rnd.random())), ("lineStep", 3, lambda: t.lineStep(by)),
             ("nameKey", 3, lambda: t.nameKey(rnd.randint(1, 9))), ("joinNext", 0.7, t.joinNext), ("leaveOut", 2, t.leaveOut),
             ("keepWhole", 1, t.keepWhole), ("notLooked", 1, t.notLooked), ("turn", 1, lambda: t.turn(rnd.choice((90, -90, 180)))),
-            ("undo", 2, t.undo), ("redo", 1.5, t.redo),
+            ("undo", 2, t.undo), ("redo", 1.5, t.redo), ("saveAfter", 0.7, t.saveAfter),
+            ("showPage", 1, lambda: t.showPage(rnd.randint(1, PAGES))),
             ("new chapter", 1.5, lambda: _split(d, rnd))]        # (what the single view does: chapters come as well as go)
     what, _n, call = rnd.choices(acts, [a[1] for a in acts])[0]
     return what, call, key
@@ -656,7 +657,7 @@ def _split(d, rnd):
 
 DRAFTS = {"draftStep", "draftPage", "draftPlace", "lineStep"}
 LOOKS = DRAFTS | {"setMark", "step", "first", "last", "walk", "nextQuestion", "toggleOpen", "toggleAllOpen", "nextBox", "boxInRow",
-                  "escape"}
+                  "escape", "showPage"}
 
 
 def _stands_well(d, trail):

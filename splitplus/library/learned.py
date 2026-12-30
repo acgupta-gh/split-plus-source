@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from splitplus import backmatter
 from splitplus.library import corrections, held
 from splitplus.engine.plan import RE_NEXT_PART
 from splitplus.library.coc import parse_coc_name
@@ -79,6 +80,7 @@ class Learned:
     undone: list = field(default_factory=list)
     answers: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    parts_by: int = 0           # same book: which part finder that export's parts are from (finder.FINDER; 0 = not said)
 
     @property
     def count(self) -> int:
@@ -290,28 +292,31 @@ def apply_same_book(plan: BookPlan, rec: dict, chapter_file: bool = False) -> li
     _restore_pairs(secs, pairs)
     parts = last.get("parts") if isinstance(last.get("parts"), dict) else {}
     old_rule = int(parts.get("rule") or 1) < PARTS_RULE
-    changes += _put_back_parts(secs, last.get("hand_parts") or [], hand_only=old_rule)
+    changes += _put_back_parts(secs, last.get("hand_parts") or [])
     if not old_rule:
         changes += _put_back_parts_plan(plan, parts)
+    end = next((i for i, s in enumerate(secs) if s.start_page == parts.get("chapters_end")
+                and s.kind in (SectionKind.CHAPTER, SectionKind.APPENDIX)), None)
+    if end is not None:                              # "Chapters end here" (30 Dec 2026)
+        backmatter.end_at(secs, end)
+        changes.append(f"p. {secs[end].start_page}: '{secs[end].title}' is the last chapter")
     return changes
 
 
 # 2: the finder's guesses keep cutting beside his lines, Section.hand_only, dropped lines and
 # the parts plan's names (18 Dec 2026). A record without it (2.4-2.12) cut a chapter that had
-# a line of his ONLY at his lines: such a chapter reopens with hand_only, so its files stay.
+# a line of his ONLY at his lines, and such a chapter went on that way (Section.hand_only) until
+# 30 Dec 2026: his "Drop the old rule", since parts found later never got a file there. Nothing
+# sets hand_only any more; his lines stay where they are and what Split+ finds is cut too.
 PARTS_RULE = 2
 
 
 def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
-    """The parts plan of his last export: chapters where only his lines cut, the lines he
+    """The parts plan of his last export: the lines he
     removed (a guess found there again stays away) and the names / cut of each kind (given
     to the guesses the part search finds)."""
     secs = plan.sections
     out: list[str] = []
-    only = {int(p) for p in parts.get("hand_only") or [] if str(p).lstrip("-").isdigit()}
-    for s in secs:
-        if s.kind == SectionKind.CHAPTER and s.start_page in only and not s.hand_only:
-            s.hand_only = True
     for key, value in (("whole", True), ("not_whole", False)):     # "Keep whole, no parts" (19 Dec 2026)
         pages = {int(p) for p in parts.get(key) or [] if str(p).lstrip("-").isdigit()}
         for s in secs:
@@ -371,11 +376,9 @@ def _subkind(value: str) -> SubKind:
         return SubKind.THEORY
 
 
-def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -> list[str]:
+def _put_back_parts(secs: list[Section], parts: list) -> list[str]:
     """The part lines he drew last time, each into the chapter that now holds it (2.4).
-    A line at a chapter's own start, or one already there, is not added again.
-    hand_only: the record is from before PARTS_RULE, when only his lines cut a chapter
-    that had one: each chapter given a line of his gets Section.hand_only (same files)."""
+    A line at a chapter's own start, or one already there, is not added again."""
     changes: list[str] = []
     for d in parts:
         try:
@@ -386,15 +389,9 @@ def _put_back_parts(secs: list[Section], parts: list, hand_only: bool = False) -
             continue
         j = _index_containing(secs, page, y)
         if j is None:
-            if hand_only:   # his name on a chapter's top part: then too only his lines cut it
-                for s in secs:
-                    if s.start_page == page and abs(s.start_y - y) < TOP_SAME:
-                        s.hand_only = True
             continue
         s = secs[j]                      # (a line at a chapter's own top finds no chapter: its first part begins there anyway)
         subs = s.subsections
-        if hand_only:
-            s.hand_only = True
         if any(sub.start_page == page and abs(sub.start_y - y) < TOP_SAME and sub.by_hand for sub in subs):
             continue
         # a guess of the finder at the same place gives way to his line
@@ -681,6 +678,8 @@ def apply_learned(plan: BookPlan, book: str, base: Path | None = None,
         last = _last_session(rec, chapter_file) if rec else None
         if last is not None and int(rec.get("page_count") or 0) == plan.page_count:
             out.changes, out.origin = apply_same_book(plan, rec, chapter_file), "book"
+            by = (last.get("parts") or {}).get("finder") if isinstance(last.get("parts"), dict) else 0
+            out.parts_by = by if isinstance(by, int) else 0
             _put_back_pages(out, last, plan.page_count)
             out.answers = _answers_in(last)
             settle(plan.sections, out.answers)

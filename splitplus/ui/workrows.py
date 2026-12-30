@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, Any
 
+from splitplus import backmatter
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, Section, SectionKind, SubSection
 from splitplus.subsections import partnames
 from splitplus.ui import chapterticks, needs as needwords, turnedparts
@@ -324,10 +325,11 @@ def list_rows(vm: "WorkScreen") -> tuple[list[dict[str, Any]], dict[str, At]]:
             row(group, title=none, quiet=True)
 
     has_parts, last = any(s.part for s in e.plan.sections), {"look": "", "done": ""}
+    after = {id(e.plan.sections[i]) for i in backmatter.group(e.plan.sections)} if noun(e) == "chapter" and not e.whole_file else set()
 
     def under(group: str, s: Section) -> None:     # a book in Part A and Part B: which of them the next rows are of
-        part = s.part or "Other pages"
-        if has_parts and part != last[group]:
+        part = backmatter.TITLE if id(s) in after else s.part or "Other pages"
+        if (has_parts or id(s) in after) and part != last[group]:
             row(group, title=part, st="part")
             last[group] = part
 

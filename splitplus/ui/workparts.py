@@ -44,6 +44,11 @@ def _ticked(vm: "WorkScreen", s: Section, r: dict[str, Any]) -> bool:
     return r["place"] in vm.e.parts_seen or r["leftOut"] or x is not None and (x.by_hand or bool(x.answered))
 
 
+def is_new(vm: "WorkScreen", s: Section, r: dict[str, Any]) -> bool:
+    """Found when the open book was asked for its parts again (lookagain), and not looked at since."""
+    return r["cuts"] and r["place"] in vm.e.parts_new and not _ticked(vm, s, r)
+
+
 def left(vm: "WorkScreen") -> list[Section]:
     """The chapters whose parts he has not looked at. None while they are still being looked for."""
     e = vm.e
@@ -128,20 +133,25 @@ def look(vm: "WorkScreen") -> dict[str, Any]:
         return dict(LOOK)
     s, rows = at.sec, rows_.part_rows(vm, at.sec)
     missing, long = unlike(vm, s)
-    cards = []
+    cards, fresh = [], []
     for r, x in zip(rows, at.batch):
         sub = x.obj
         kind = partnames.key_of(sub) if sub is not None else ""
+        new = is_new(vm, s, r)
+        if new:
+            fresh.append(r["title"])
         cards.append({"key": rows_.key_of(e, x), "title": r["title"], "name": r["name"], "said": r["said"],
                       "pages": r["rangeText"], "count": r["countText"], "page": r["page"], "y": r["fromY"],
                       "st": "out" if r["leftOut"] else "check" if r["check"] else "seen" if _ticked(vm, s, r) else "new",
-                      "tail": "not saved" if r["leftOut"] else "" if r["cuts"] else "bookmark only", "note": long.get(kind, "")})
+                      "tail": "not saved" if r["leftOut"] else "new" if new else "" if r["cuts"] else "bookmark only", "note": long.get(kind, "")})
     notes = []
     if not rows:
         notes.append("No parts were found here. Most other chapters have them. Press P to mark one.")
     elif missing:
         words = " and ".join([", ".join(f"“{k}”" for k in missing[:-1]), f"“{missing[-1]}”"] if len(missing) > 1 else [f"“{missing[0]}”"])
         notes.append(f"Most other chapters have {words}. This one has not. If you see one here, press P to mark it.")
+    if fresh:
+        notes.append(f"Found after you last looked: {', '.join(dict.fromkeys(fresh))}. {'It is' if len(fresh) == 1 else 'They are'} marked “new”.")
     found = not_cut(vm, s)
     if found:
         names = ", ".join(dict.fromkeys(r["title"] for r in found))
@@ -169,9 +179,10 @@ def list_rows(vm: "WorkScreen", row: Any, head: Any) -> None:
     if rows_.to_look(vm.e):
         return
     for s in todo:
-        n = sum(1 for r in rows_.part_rows(vm, s) if r["cuts"])
+        rows = rows_.part_rows(vm, s)
+        n, new = sum(1 for r in rows if r["cuts"]), sum(1 for r in rows if is_new(vm, s, r))
         row("parts", of_parts(vm, s), st="new", num=rows_.number_of(vm.e, s), title=vm.b._name_of(s),
-            tail="no parts" if not n else f"{n} part{'' if n == 1 else 's'}", pageText=str(s.start_page))
+            tail="no parts" if not n else f"{n} part{'' if n == 1 else 's'}" + (f", {new} new" if new else ""), pageText=str(s.start_page))
 
 
 # ---- what he does ------------------------------------------------------------------------------------------------------------

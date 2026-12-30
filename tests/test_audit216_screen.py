@@ -197,7 +197,7 @@ def test_a_name_being_typed_stays_when_a_search_ends(qapp, make_backend, tmp_pat
 
 
 # ------------------------------------------------------- 12. his own wording
-@pytest.mark.parametrize("text", ["Competency Based Questions", "Source Based Questions", "Key Points", "Test Yourself"])
+@pytest.mark.parametrize("text", ["Passage Based Questions", "Source Based Questions", "Key Points", "Test Yourself"])
 def test_another_wording_is_kept_as_typed(text):
     assert partnames.typed(text) == text
     x = SubSection(3, 0.0, SubKind.OBJECTIVE, "Multiple Choice Questions", short="MCQs")
@@ -218,8 +218,8 @@ def test_a_spelling_of_a_list_name_is_still_put_right(text, want):
 def test_the_box_does_not_pick_the_other_name_for_him(qapp, make_backend, tmp_path):  # noqa: F811
     b = make_backend()
     vm = b.partsVm
-    assert vm.nameHint("Competency Based Questions") == "" and b.partsPlan.nameHint("Competency Based Questions") == ""
-    assert "Case-Based" in vm.nameChoices("Competency Based Questions")          # still offered, not taken
+    assert vm.nameHint("Source Based Questions") == "" and b.partsPlan.nameHint("Source Based Questions") == ""
+    assert "Case-Based" in vm.nameChoices("Source Based Questions")          # still offered, not taken
     assert vm.nameHint("Asserson Reasoning Question") == "Assertion-Reason"      # his 14 Dec typo
     assert vm.nameHint("Multiple Choise Questions") == "MCQs"
 
@@ -235,7 +235,7 @@ def test_the_name_he_gave_is_in_the_list_and_in_the_file_name(make_backend, tmp_
     b.selectSection(0)
     b.partRowsVm.setOpen(0, True)
     b.partRowsVm.select(0, 1)
-    b.partRowsVm.rename("Competency Based Questions")
-    assert partnames.name_of(s.subsections[1]) == "Competency Based Questions"
+    b.partRowsVm.rename("Source Based Questions")
+    assert partnames.name_of(s.subsections[1]) == "Source Based Questions"
     b.undoEdit()
     assert partnames.name_of(e.plan.sections[0].subsections[1]) == "Case-Based"

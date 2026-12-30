@@ -4,6 +4,19 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.22.0] - 2026-12-31
+
+- **Open books are looked at again for parts.** When an update of Split+ finds more parts, books that are still open get
+  them too. Your lines, names and chapter starts stay. What is new is marked "new" in the parts check. Every part that is
+  found is cut, also in a chapter where you drew a line yourself.
+- **"Competency-Based" is a part of its own** and no longer called "Case-Based".
+- **After the chapters.** Old exam papers, practical work and appendices behind the last chapter stand in a group of
+  their own, and are not counted as chapters. One switch saves all of it or none of it. Right-click a chapter and
+  choose "Chapters end here" where Split+ did not see it by itself. It is remembered for the book.
+- **All front pages can be looked at in the table,** with Left and Right or by pressing a small page.
+- **A damaged PDF of a few pages could close Split+** while its parts were looked for. Fixed.
+- Checks: full (tools.checks)
+
 ## [2.21.0] - 2026-12-30
 
 - **Check the parts of every chapter (new screens).** After the chapter starts, Split+ shows one chapter at a time with

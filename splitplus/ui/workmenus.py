@@ -12,6 +12,7 @@ from PySide6.QtCore import Slot
 from splitplus.models import SectionKind
 from splitplus.ui import chapterticks, workrows as rows_
 from splitplus.ui.workrows import At, index_of, of_section
+from splitplus.ui.worktablerows import end_entry
 
 LINE = {"id": "", "text": "", "keys": "", "on": False}
 # the "..." beside "Needs you": what one answer for every question of a kind says
@@ -95,7 +96,13 @@ class Menus:
                 _entry("out", "Leave it out of the export" if saved else "Put it back in the export", "L"),
                 _entry("whole", "Parts allowed in it again" if s.whole else "Keep whole, no parts",
                        on=parts and (s.whole or bool(s.subsections))),
+                *([LINE, end_entry(plan, i)] if parts or s.kind == SectionKind.APPENDIX else []),
                 LINE, _entry("all", "Show in all pages"), _entry("last", "Show its last page in all pages")]
+
+    def _end_here(self, at: At) -> None:
+        """The chapters end with this one (or: this one is a chapter too). What is in front stays there."""
+        self._change(lambda: self.b.chaptersEndAt(index_of(self.e.plan, at.sec)))
+        self._show(None)
 
     def _part_menu(self, at: At) -> list:
         r = self._row_of(at)
@@ -174,6 +181,8 @@ class Menus:
                 self._show(None)
         elif what == "every":
             b.partsPlanVm.open()
+        elif what == "endhere":
+            self._end_here(at)
         elif what != "open":
             {"right": self.yes, "notlooked": self.notLooked, "before": self.no, "joinnext": self.joinNext,
              "inside": self.newChapter, "part": self.newPart, "out": self.leaveOut, "whole": self.keepWhole}[what]()
@@ -206,6 +215,8 @@ class Menus:
             self.newChapter()
         elif what == "out":
             self._leave_out(at)
+        elif what == "endhere":
+            self._end_here(at)
         else:
             self._on_item({"notlooked": "markNotLooked", "joinnext": "mergeWithNext", "whole": "toggleWhole"}[what], at)
 

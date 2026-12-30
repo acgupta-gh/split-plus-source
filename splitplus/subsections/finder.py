@@ -29,6 +29,10 @@ from .pagelines import HEADER_ZONE, Line, PageLines, read_page
 
 log = get_logger("splitplus.subsections")
 
+# Which finder this is. An open book keeps the answer it got; one from an older finder is asked again (ui/lookagain).
+# Raise it whenever headings.py, pagelines.py or this file can find something they could not (a test says so).
+# 1: up to 2.21.0. 2: "Competency Based Questions" is a kind of its own; what 2.21.0 learnt reaches open books.
+FINDER = 2
 THREADS = 8
 CHUNK = 12            # pages a helper process takes at a time
 CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
@@ -100,6 +104,16 @@ def _adjacent(prev: Section, s: Section) -> bool:
     return prev.end_page == s.start_page - 1 and prev.end_y >= 1.0 and s.start_y <= 0.0
 
 
+_OPENING = threading.Lock()
+
+
+def _open(path: str) -> pymupdf.Document:
+    """One thread at a time. Several opening the same DAMAGED PDF at the same instant ended the whole
+    program (30 Dec 2026: 19 of 48 runs, 2.20.1 too; never with a whole PDF)."""
+    with _OPENING:
+        return pymupdf.open(path)
+
+
 def _read_chunk(path: str, todo: list[tuple[int, int]]) -> list[tuple[int, PageLines | None]]:
     """In a helper process: these (page, turn)s read, two at a time (Windows OCR does wait). None = not read."""
     local = threading.local()
@@ -110,7 +124,7 @@ def _read_chunk(path: str, todo: list[tuple[int, int]]) -> list[tuple[int, PageL
         try:
             d = getattr(local, "doc", None)
             if d is None:
-                d = local.doc = pymupdf.open(path)
+                d = local.doc = _open(path)
                 docs.append(d)
             return p, read_page(d[p - 1], p, turn)
         except Exception:
@@ -157,7 +171,7 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
     def read(p: int) -> PageLines:
         d = getattr(local, "doc", None)
         if d is None:
-            d = local.doc = pymupdf.open(path)
+            d = local.doc = _open(path)
             with lock:
                 docs.append(d)
         return read_page(d[p - 1], p, rot.get(p, 0))
@@ -563,6 +577,7 @@ def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
     return _with_lead(s, hits)
 
 
+UNDER_BANNER = 0.04      # of a page: a line this close below a heading has no question between the two
 _PART_ORDER = ("ABCDEF", ("I", "II", "III", "IV", "V", "VI"))
 
 
@@ -584,6 +599,7 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
     the headings inside them are not parts of their own (17 Dec 2026)."""
     hits: list[SubSection] = []
     inside: set[str] = set()
+    banner = (0, 0.0)           # where "Competency Based Questions" was last printed: page, its lower edge
     answers_on = 0              # the page where "ANSWERS OF OBJECTIVE QUESTIONS" was last printed
     for p in range(s.start_page, s.end_page + 1):
         pl = pages.get(p)
@@ -619,6 +635,11 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
             if len({k for q, y, k in topics if (q, y) > (p, ln.y0)}) >= 2:
                 inside.add(h.title)
                 continue            # numbered topics go on after it: a short exercise inside the theory
+            if h.short == "Competency-Based":
+                banner = (p, ln.y1)
+            elif (h.short == "Case-Based" and hits and hits[-1].short == "Competency-Based"
+                    and p == banner[0] and ln.y0 - banner[1] < UNDER_BANNER):
+                continue            # "Case based MCQs" straight under it: the first kind of question in it
             if hd.answers_of(ln.text) is not None:
                 answers_on = p
             elif p == answers_on and h.kind in _OBJECTIVE_LIKE:

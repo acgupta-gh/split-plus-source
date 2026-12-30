@@ -56,7 +56,7 @@ class Actions:
         if to is None:
             self.say(why)
             return self.told.emit()                           # the line dragged goes back where it was
-        self.draft, self.look_end = None if to == (at.page, at.y) else to, False
+        self.draft, self.look_end, self.look_at = None if to == (at.page, at.y) else to, False, 0
         self._again()
 
     def _start_why(self, s: Section, page: int) -> str:
@@ -73,8 +73,30 @@ class Actions:
                     "To make the two one file, use Join with the one before.")
         return ""
 
+    def elsewhere(self) -> bool:
+        """He looks at another page of a row that asks or says something about ITS page: no answer is given
+        about a page that is not on the screen, so Enter and Delete only go back to it."""
+        return self.look_at > 0 and self.now is not None and rows_.kind_of(self.now) != "front"
+
+    def _only_looks(self) -> bool:
+        """The front pages and a question about a page have no start to move: the arrows go through the pages."""
+        return self._ready() and self.still is None and self.now.page > 0 and rows_.kind_of(self.now) not in ("chapter", "part")
+
+    @Slot(int)
+    def showPage(self, page: int) -> None:
+        """A small page pressed, only to see it large: nothing is moved. A move being tried goes, and that is said."""
+        if not self._ready() or self.still is not None or not 1 <= page <= self.e.plan.page_count:
+            return
+        words = self._drop_words()
+        self.draft, self.look_end = None, False
+        self.look_at = 0 if page == self.now.page else page
+        self._again()
+        self.say(words)
+
     @Slot(int)
     def draftStep(self, by: int) -> None:
+        if by and self._only_looks():
+            return self.showPage((self.look_at or self.now.page) + (1 if by > 0 else -1))
         if by and self._movable():
             page, y = self.draft or (self.now.page, self.now.y)
             up_first = by < 0 and y > 0 and self.now.kind == "part"      # part-way down a page: its top comes first
@@ -82,6 +104,8 @@ class Actions:
 
     @Slot(int)
     def draftPage(self, page: int) -> None:
+        if self._only_looks():
+            return self.showPage(page)
         if self._movable():
             self._try(page, 0.0)
 
@@ -117,9 +141,10 @@ class Actions:
 
     @Slot(result=bool)
     def escape(self) -> bool:
-        had = self._ready() and (self.draft is not None or self.bad is not None)
+        had = self._ready() and (self.draft is not None or self.bad is not None or self.look_at > 0)
         if had:
             self.draft = self.bad = None
+            self.look_at = 0
             self._again()
         return had
 
@@ -133,6 +158,9 @@ class Actions:
     def yes(self) -> None:
         """Enter: yes, looks right, or keep the move; then on to what is still to do."""
         if not self._ready():
+            return
+        if self.elsewhere():
+            self.escape()
             return
         b, e, at, q, p = self.b, self.e, self.now, self.question(), order(self.now)
         if self.draft is not None:
@@ -174,7 +202,7 @@ class Actions:
         """Delete: no; with nothing asked, a chapter joins the one before it and a part is no part."""
         if not self._ready():
             return
-        if self.draft is not None:                            # (it would act on what is not kept yet)
+        if self.draft is not None or self.elsewhere():        # (it would act on what is not kept yet, or not seen)
             self.escape()
             return
         b, e, at, q, p = self.b, self.e, self.now, self.question(), order(self.now)
@@ -242,9 +270,10 @@ class Actions:
         if at.kind == "part":
             self._done(self._change(at, lambda: self._part_in_front(at) and b.partRowsVm.toggleLeftOut()))
         elif at.kind == "page":
-            out = not _left_out(self.e, at.page)
-            self._on_page(lambda: b._leave_pages([at.page], out),
-                          f"Page {at.page} is left out of its file." if out else f"Page {at.page} is kept.")
+            page = self._page_shown()
+            out = not _left_out(self.e, page)
+            self._on_page(lambda: b._leave_pages([page], out),
+                          f"Page {page} is left out of its file." if out else f"Page {page} is kept.")
         elif at.kind == "sec" and at.sec.kind == SectionKind.FRONT_MATTER and not saved(self, at.sec) \
                 and not b.settings.include_front_matter:
             if not at.sec.included and not self._done(self._change(at, lambda: self._select(at.sec) and b.toggleIncluded())):
@@ -257,7 +286,16 @@ class Actions:
             self._done(self._change(at, lambda: self._select(at.sec) and b.toggleIncluded()))
 
     def _page_shown(self) -> int:
-        return self.still.page if self.still is not None else self.draft[0] if self.draft else self.now.page
+        return self.still.page if self.still is not None else self.draft[0] if self.draft else self.look_at or self.now.page
+
+    @Slot()
+    def saveAfter(self) -> None:
+        """The switch on "After the chapters": all of it is saved, or none of it."""
+        if self._ready():
+            self._done(self._change(self.now, self.b.toggleAfter))
+
+    def _end_here(self, s: Section) -> None:
+        self._done(self._change(self.now, lambda: self.b.chaptersEndAt(index_of(self.e.plan, s))))
 
     def _on_page(self, fn, done: str) -> None:
         """An edit of the page of the marked row. When it answered the question there, on to the next one."""
@@ -288,7 +326,7 @@ class Actions:
             return
         b, at, q = self.b, self.now, self.question()
         page, turn = self._page_shown(), degrees % 360
-        if at.kind == "page" and q is not None:
+        if at.kind == "page" and q is not None and not self.look_at:
             if b._answers_wait():
                 return
             if q.row["turn"]:                                 # it is shown turned the suggested way already
@@ -381,6 +419,11 @@ class Actions:
         if key == "book":
             self._menu = None
             return rows_.book_menu(self, self._head)
+        if key == rows_.AFTER:
+            self._menu = None
+            return rows_.after_menu(self)
+        if self.elsewhere():                                  # the menu is about the row: its own page is shown again
+            self.escape()
         self._menu = self._by_key(key)
         return rows_.menu(self, self._menu) if self._menu is not None else []
 
@@ -391,6 +434,10 @@ class Actions:
         b, at = self.b, self._strict(self._menu)
         if what in ("undo", "redo", "allopen"):
             return {"undo": self.undo, "redo": self.redo, "allopen": self.toggleAllOpen}[what]()
+        if what == "aftersave":
+            return self.saveAfter()
+        if what == "allchapters":
+            return self._end_here(self.e.plan.sections[-1])
         if what == "contents":
             self._pick()
             return b.chapterTableVm.open()
@@ -410,7 +457,8 @@ class Actions:
             return
         do = {"open": self._leave, "rename": lambda: self.edit("name"), "right": self.yes, "notlooked": self.notLooked,
               "before": self.no, "joinnext": self.joinNext, "inside": self.newChapter, "out": self.leaveOut, "pageout": self.leaveOut,
-              "whole": self.keepWhole, "outall": self._out_everywhere, "newhere": self._chapter_here, "parthere": self.newPart}
+              "whole": self.keepWhole, "outall": self._out_everywhere, "newhere": self._chapter_here, "parthere": self.newPart,
+              "endhere": lambda: self._end_here(at.sec)}
         if what in do:
             return do[what]()
         self._pick()
@@ -421,7 +469,7 @@ class Actions:
         elif what == "rescan":
             b.workPagesVm.askRescan(at.page)
         elif what in ("move", "all"):
-            b.showInAllPages(at.page)
+            b.showInAllPages(self._page_shown() if self.look_at else at.page)
 
     def _out_everywhere(self) -> None:
         r = rows_.row_of(self, self.now)

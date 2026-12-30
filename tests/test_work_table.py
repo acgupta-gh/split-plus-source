@@ -147,9 +147,11 @@ def test_the_rows_are_the_book(desk):
     assert d.row("Front")["out"] and d.row("Front")["state"] == "Not saved"
     assert len({r["key"] for r in rows}) == len(rows) == d.t.count
     assert sum(r["marked"] for r in rows) == 1 and rows[d.t.at]["marked"]
-    assert d.t.head == {"title": "Chapters 10", "said": "0 of 10 starts looked at", "canOpenAll": True, "allOpen": False,
+    # (its last one is an appendix: it stands after the chapters since 30 Dec 2026, and is not counted as one)
+    assert d.t.head == {"title": "Chapters 9", "said": "0 of 10 starts looked at", "canOpenAll": True, "allOpen": False,
                         "papers": False, "empty": ""}
-    for r in rows:                                        # every row can be marked, and says everything QML asks for
+    assert rows[-2]["name"] != "" and [r["name"] for r in rows if r["kind"] == "head"] == ["After the chapters"]
+    for r in (r for r in rows if r["kind"] != "head"):    # every row can be marked, and says everything QML asks for
         d.t.setMark(r["key"])
         assert d.t.mark["key"] == r["key"] and set(d.t.mark) == MARK and set(d.t.page) == PAGE and len(d.t.page["near"]) == 3
     assert d.steps() == 0 and not d.e.chapters_seen and not d.e.parts_seen, "looking at rows ticks nothing"
@@ -167,7 +169,7 @@ def test_the_marked_row_says_what_its_boxes_and_buttons_are(desk):
     d.go("Front pages")
     m = d.t.mark
     assert not m["canName"] and not m["canStart"] and not m["canNumber"] and m["canEnd"]
-    assert d.t.page["hint"] == "These pages come before the first chapter."
+    assert d.t.page["note"] == "front page 1 of 2" and "show the pages one by one" in d.t.page["hint"]
     d.go("Part 1", "Sets")
     m = d.t.mark
     assert not m["canStart"] and "first part" in m["startWhy"] and m["canEnd"]
@@ -635,8 +637,8 @@ def test_front_pages(desk):
     d.t.leaveOut()
     assert d.b.settings.include_front_matter and not d.row("Front")["out"] and "Front pages are saved too now" in d.said[-1]
     assert d.t.page["line"] is False
-    d.t.draftStep(1)
-    assert not d.t.mark["draft"] and "front pages end" in d.said[-1]
+    d.t.draftStep(1)                       # (until 30 Dec 2026 this only said where the front pages end)
+    assert not d.t.mark["draft"] and d.t.page["page"] == 2 and d.t.page["line"] is False and d.steps() == 0
 
 
 def test_whole_join_next_and_a_part_left_out(desk):
@@ -985,8 +987,8 @@ def test_menus(desk):
     d = desk()
     d.go("Vectors")
     ids = [x["id"] for x in d.t.menu("")]
-    assert ids == ["open", "rename", "right", "", "earlier", "later", "before", "joinnext", "inside", "out", "whole", "", "all",
-                   "", "undo", "redo"]
+    assert ids == ["open", "rename", "right", "", "earlier", "later", "before", "joinnext", "inside", "out", "whole", "", "endhere",
+                   "", "all", "", "undo", "redo"]
     on = {x["id"]: x["on"] for x in d.t.menu(d.row("Front")["key"])}
     assert not on["rename"] and not on["before"] and not on["undo"] and on["joinnext"]
     d.go("Exercises", "Vectors")

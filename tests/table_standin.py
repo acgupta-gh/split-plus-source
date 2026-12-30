@@ -7,7 +7,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from splitplus.ui.listmodel import DictListModel
 
 ROLES = ["key", "kind", "level", "number", "name", "starts", "ends", "pages", "parts", "st", "state", "tail",
-         "canOpen", "isOpen", "out", "marked", "isDraft"]
+         "canOpen", "isOpen", "out", "marked", "isDraft", "saves"]
 KINDS = ["Theory", "MCQs", "Assertion-Reason", "Case-Based", "Very Short Answer", "Short Answer", "Long Answer",
          "Exercises", "Answers"]
 NAMES = ["Accounting for Partnership Firms", "Goodwill: Nature and Valuation", "Change in Profit Sharing Ratio",
@@ -66,6 +66,7 @@ class Table(QObject):
 
     nextQuestion, newChapter, newPart = _note("nextQuestion"), _note("newChapter"), _note("newPart")
     joinNext, leaveOut, undo, redo = _note("joinNext"), _note("leaveOut"), _note("undo"), _note("redo")
+    saveAfter = _note("saveAfter")
 
     # ---- what is shown
     def flat(self):
@@ -94,7 +95,7 @@ class Table(QObject):
             rows.append({"key": r.key, "kind": r.kind, "level": r.level, "number": r.number, "name": r.name,
                          "starts": str(r.start or ""), "ends": str(end or ""), "pages": str(end - r.start + 1) if end else "",
                          "parts": str(len(r.parts) or ""), "st": r.st if r.kind != "head" else "",
-                         "state": words.get(r.st, "") if r.kind != "head" else "", "tail": f"{doubts} parts" if doubts else "",
+                         "state": words.get(r.st, "") if r.kind != "head" else getattr(r, "said", ""), "saves": getattr(r, "saves", ""), "tail": f"{doubts} parts" if doubts else "",
                          "canOpen": bool(r.parts), "isOpen": r.key in self.open_, "out": r.out, "marked": r.key == self.marked,
                          "isDraft": r.key == self.marked and bool(self.draft)})
         self._model.update_rows(rows, "key") if len(rows) != len(self._model.rows) else self._model.set_rows(rows)
@@ -130,7 +131,8 @@ class Table(QObject):
                 "lineText": "" if not r else f"“{r.name}” begins" if r.level else f"Chapter {r.number} begins",
                 "caption": f"Page {p}" if p else "", "note": "begins part-way down" if y else "begins at the top",
                 "hint": "Not there? Press the right place, or drag the line.", "leftOut": bool(r) and r.out, "marks": [],
-                "near": [{"page": n if p and 0 < n <= self.last_ else 0, "label": t, "canPress": bool(r) and r.kind != "front"} for t, n in around]}
+                "near": [{"page": n if p and 0 < n <= self.last_ else 0, "label": t, "canPress": bool(r) and r.kind != "front",
+                          "canShow": bool(r) and r.kind == "front"} for t, n in around]}
 
     def _head(self):
         n = sum(r.kind == "chapter" for r in self.rows_)
@@ -271,6 +273,9 @@ class Table(QObject):
 
     @Slot(int)
     def draftPage(self, page): self.did.append(("draftPage", page))
+
+    @Slot(int)
+    def showPage(self, page): self.did.append(("showPage", page))
 
     @Slot(float)
     def draftPlace(self, y): self.did.append(("draftPlace", round(y, 2)))

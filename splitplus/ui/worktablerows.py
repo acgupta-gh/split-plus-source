@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from splitplus import backmatter
 from splitplus.models import Certainty, SectionKind
 from splitplus.subsections import partnames
 from splitplus.ui import chapterticks, needs as needwords
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from splitplus.ui.worktable import WorkTable
 
 ROLES = ["key", "kind", "level", "number", "name", "starts", "ends", "pages", "parts", "st", "state", "tail",
-         "canOpen", "isOpen", "out", "marked", "isDraft"]
+         "canOpen", "isOpen", "out", "marked", "isDraft", "saves"]
 BLANK = dict.fromkeys(ROLES, "") | {"level": 0, "canOpen": False, "isOpen": False, "out": False, "marked": False, "isDraft": False}
 COLS = ("number", "name", "start", "end")
 STATE = {"check": "Check this", "unread": "Could not read", "out": "Not saved", "seen": "", "new": ""}
@@ -28,7 +29,10 @@ MARK = {"key": "", "kind": "", "number": "", "name": "", "start": "", "end": "",
         "canStart": False, "canEnd": False, "startWhy": "", "endWhy": "", "numberWhy": "", "draft": False, "sign": "",
         "strip": "", "no": "", "names": [], "main": {"text": "", "keys": "", "id": ""}}
 PAGE = {"page": 0, "y": 0.0, "turn": -1, "line": False, "lineText": "", "lineMoves": False, "caption": "", "note": "", "hint": "",
-        "leftOut": False, "marks": [], "near": [{"page": 0, "label": x, "canPress": False} for x in ("Before", "Next", "Then")]}
+        "leftOut": False, "marks": [], "near": [{"page": 0, "label": x, "canPress": False, "canShow": False}
+                                                for x in ("Before", "Next", "Then")]}
+LOOKING = "Left and Right, or a small page, show the pages one by one."
+AFTER = "h|after"                     # the head line of "After the chapters"; its `saves`: "all" | "none" | "some"
 FIRST_PART = "The first part begins where the chapter does. To move it, move the chapter's start."
 LAST_PART = "The last part ends where the chapter does. To move it, move the chapter's end."
 BOOKMARK = "This is a bookmark only: it has no end of its own."
@@ -112,15 +116,20 @@ def table_rows(t: "WorkTable") -> tuple[list[dict[str, Any]], list[tuple[str, At
             (kids.setdefault(si, []) if si >= 0 else end).append(q)
     asked_parts = {(id(q.sec), id(q.obj)) for q in t.asked if q.kind == "part"}
     opened, unread, seen = t.opened(), set(e.plan.unread or ()), set(e.chapters_seen)
+    after = [] if paper or e.whole_file else backmatter.group(plan.sections)
     has_parts, last, own, n_seen, n_own, foldable = any(s.part for s in plan.sections), "", 0, 0, 0, []
     for i, s in enumerate(plan.sections):
-        if has_parts and (s.part or "") != last or has_parts and i == 0:
+        if after and i == after[0]:
+            on = [plan.sections[j].included for j in after]
+            row("head", None, AFTER, name=backmatter.TITLE, saves="all" if all(on) else "some" if any(on) else "none",
+                state="Saved" if all(on) else "Some saved" if any(on) else "Not saved")
+        elif i not in after and has_parts and ((s.part or "") != last or i == 0):
             row("head", None, f"h|{s.part or 'Other pages'}", name=s.part or "Other pages")
         last = s.part or ""
         front, kept = s.kind == SectionKind.FRONT_MATTER, saved(t, s)
         looked = s.certainty == Certainty.SURE and chapterticks.place(s) in seen
         if not front:
-            own += 1
+            own += i not in after
             n_own += s.included
             n_seen += s.included and looked
         subs = subs_of(t, s, i)
@@ -218,6 +227,8 @@ def mark(t: "WorkTable", key: str) -> dict[str, Any]:
         m["draft"], m["start"], m["no"] = True, str(t.draft[0]), ""
         m["strip"] = f"Moved from page {at.page}. Enter keeps it, Esc puts it back."
         text = "Yes, a part" if at.kind == "part" else "Yes, it starts here"
+    elif t.elsewhere():
+        text, m["no"] = f"Back to page {at.page}", ""
     elif not left and q is None:
         go, text = "back", "Back to checking"
     if at.kind == "part":
@@ -258,7 +269,7 @@ def page(t: "WorkTable") -> dict[str, Any]:
     if t.still is not None:                               # the page he turned; its part went, so there is no line on it
         x, last = t.still.page, t.e.plan.page_count
         return {**PAGE, "page": x, "caption": f"Page {x}", "leftOut": _left_out(t.e, x), "note": "turned", "hint": part_went(t.e, t.still),
-                "near": [{"page": p if p <= last else 0, "label": word, "canPress": False}
+                "near": [{"page": p if p <= last else 0, "label": word, "canPress": False, "canShow": False}
                          for p, word in ((x - 1, "Before"), (x + 1, "Next"), (x + 2, "Then"))]}
     e, at, q = t.e, t.now, t.question()
     p, y = t.draft or (at.page, at.y)
@@ -271,7 +282,11 @@ def page(t: "WorkTable") -> dict[str, Any]:
         return out
     out["leftOut"] = _left_out(e, p)
     front, last = kind_of(at) == "front", e.plan.page_count
-    if ends:
+    if t.look_at:                                         # another page of the row, only looked at
+        p = t.look_at
+        out |= {"page": p, "y": 0.0, "caption": f"Page {p}", "leftOut": _left_out(e, p), "marks": _marks(t, p), "hint": LOOKING,
+                "note": looked_at(t, at, p)}
+    elif ends:
         out["note"] = "where it ends"
     elif at.kind == "page":
         if q is not None and q.row["turn"]:
@@ -280,13 +295,25 @@ def page(t: "WorkTable") -> dict[str, Any]:
         out["note"] = "begins part-way down" if y > 0 else "begins at the top"
         out["line"], out["lineMoves"] = not front and at.kind != "problem", at.kind == "part" and moves
         out["lineText"] = begins(t, at) if out["line"] else ""
-        out["hint"] = f"These pages come before the first {noun(e)}." if front else "" if not moves else \
+        if front:
+            out["note"] = looked_at(t, at, p)
+        out["hint"] = LOOKING if front else "" if not moves else \
             "Not there? Press the right place, or drag the line." if at.kind == "part" else "Not there? Press the page where it begins."
         out["marks"] = _marks(t, p)
     low, high = (at.sec.start_page, at.sec.end_page) if at.kind == "part" else (1, last)
-    out["near"] = [{"page": x if 1 <= x <= last else 0, "label": word, "canPress": moves and low <= x <= high}
+    out["near"] = [{"page": x if 1 <= x <= last else 0, "label": word, "canPress": moves and low <= x <= high,
+                    "canShow": 1 <= x <= last and not (moves and low <= x <= high)}
                    for x, word in ((p - 1, "Before"), (p + 1, "Next"), (p + 2, "Then"))]
     return out
+
+
+def looked_at(t: "WorkTable", at: At, p: int) -> str:
+    """Which page of the row this is: "front page 3 of 8"."""
+    s = at.sec
+    if s is None or not s.start_page <= p <= s.end_page:
+        return "not of this row" if s is not None else ""
+    what = "front page" if s.kind == SectionKind.FRONT_MATTER else "page"
+    return f"{what} {p - s.start_page + 1} of {s.page_count}"
 
 
 def movable(t: "WorkTable", at: At) -> bool:
@@ -321,8 +348,23 @@ def menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
 
 
 def book_menu(t: "WorkTable", head: dict[str, Any]) -> list[dict[str, Any]]:
-    return [entry("allopen", "Hide all parts" if head["allOpen"] else "Show all parts", on=head["canOpenAll"]),
+    return after_menu(t, last=False) + [entry("allopen", "Hide all parts" if head["allOpen"] else "Show all parts", on=head["canOpenAll"]),
             entry("contents", "Type the start pages from the contents page…", on=t.e is not None and not t.e.whole_file)]
+
+
+def end_entry(plan: Any, i: int) -> dict[str, Any]:
+    """"Chapters end here", or on a row after them the way back."""
+    return entry("endhere", "This is a chapter too" if i in backmatter.group(plan.sections) else "Chapters end here",
+                 on=backmatter.can_end(plan, i))
+
+
+def after_menu(t: "WorkTable", last: bool = True) -> list[dict[str, Any]]:
+    """The head line of "After the chapters": its switch in words, and the way back."""
+    rows = [t.e.plan.sections[i] for i in backmatter.group(t.e.plan.sections)] if t.e is not None and not t.e.whole_file else []
+    if not rows or noun(t.e) == "paper":
+        return []
+    return [entry("aftersave", "Save nothing after the chapters" if all(s.included for s in rows) else "Save all after the chapters")] \
+        + ([entry("allchapters", "These are chapters too")] if last else [dict(LINE)])
 
 
 OPEN = "Open it with the pages around it"
@@ -342,6 +384,7 @@ def _chapter_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
             entry("out", "Leave it out of the export" if kept else "Put it back in the export", "L"),
             entry("whole", "Parts allowed in it again" if s.whole else "Keep whole, no parts",
                   on=parts and (s.whole or bool(s.subsections))),
+            *([dict(LINE), end_entry(plan, i)] if what == "chapter" and not own and not e.whole_file else []),
             dict(LINE), entry("all", "Show in all pages")]
 
 

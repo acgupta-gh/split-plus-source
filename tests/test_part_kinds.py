@@ -1,7 +1,7 @@
 """Two parts of one kind told apart, and one kind left out of every chapter (audit 2.16, 22 and 23,
 his picks of 26 Dec 2026).
 
-(1) "Competency Based Questions" and "Case Study Based Multiple Choice Questions" are both the kind
+(1) "Source Based Questions" and "Case Study Based Multiple Choice Questions" are both the kind
 "Case-Based": the printed heading shows which is which, and the Parts plan has a row for each;
 (2) one tick in the Parts plan, or one entry of the right-click menu, leaves a kind of part out of
 the export in every chapter, as one Undo step. The five screen checks are at the end.
@@ -25,7 +25,7 @@ from tests.test_parts_plan import (_book_state, _dialog, _fresh, _item, _plan, _
                                    demo, window)
 from tests.test_ui_wiring import qapp  # noqa: F401
 
-COMP, STUDY = "COMPETENCY BASED QUESTIONS", "CASE STUDY BASED MULTIPLE CHOICE QUESTIONS"
+COMP, STUDY = "SOURCE BASED QUESTIONS", "CASE STUDY BASED MULTIPLE CHOICE QUESTIONS"
 
 
 def _case(page, y, text, by_hand=False, printed=True):
@@ -61,9 +61,9 @@ def _index(pp, key):
 # ---------------------------------------------------------------- (1) the printed heading
 
 def test_the_wording_is_the_books_heading_whatever_the_ocr_made_of_it():
-    a, b = _case(5, 0, "COMPETENCY BASED QUESTIONS"), _case(9, 0, "Competancy Based Questions")
+    a, b = _case(5, 0, "SOURCE BASED QUESTIONS"), _case(9, 0, "Sourse Based Questions")
     assert partnames.wording_of(a) == partnames.wording_of(b) != ""
-    assert partnames.said(b) == "Competency Based Questions"
+    assert partnames.said(b) == "Source Based Questions"
     assert partnames.said(_case(5, 0, STUDY)) == "Case Study Based Multiple Choice Questions"
     assert match_heading("CASE STUDIES").wording == "CASESTUDIES"
     assert partnames.said(SubSection(5, title="Ledger", by_hand=True)) == ""
@@ -71,7 +71,7 @@ def test_the_wording_is_the_books_heading_whatever_the_ocr_made_of_it():
 
 def test_a_book_kept_open_since_before_reads_it_from_the_reason():
     x = _case(218, 0.7, COMP, printed=False)
-    assert partnames.said(x) == "Competency Based Questions"
+    assert partnames.said(x) == "Source Based Questions"
     x.why, x.answered = "", f"heading read as '{STUDY}' on page 222; check that a new part starts here"
     assert partnames.said(x) == "Case Study Based Multiple Choice Questions"
 
@@ -82,9 +82,9 @@ def test_the_chapter_list_says_the_heading_only_where_two_parts_have_one_name(de
     rows = rows_of(plan.sections[1])
     said = {r["page"]: r["said"] for r in rows if r["said"]}
     s = plan.sections[1]
-    assert said == {s.start_page + 14: "Competency Based Questions",
+    assert said == {s.start_page + 14: "Source Based Questions",
                     s.start_page + 15: "Case Study Based Multiple Choice Questions"}
-    s.subsections[-3].title = s.subsections[-3].short = "Competency"      # named apart: nothing more to say
+    s.subsections[-3].title = s.subsections[-3].short = "Source"      # named apart: nothing more to say
     assert not any(r["said"] for r in rows_of(s))
     assert not any(r["said"] for r in rows_of(plan.sections[2]))
 
@@ -94,12 +94,12 @@ def test_review_and_the_right_panel_say_it_too(demo):
     _two_kinds(plan, (1,))
     ed = b.partsVm
     ed.openFor(1)
-    assert [r["said"] for r in ed.parts.rows if r["said"]] == ["Competency Based Questions",
+    assert [r["said"] for r in ed.parts.rows if r["said"]] == ["Source Based Questions",
                                                                "Case Study Based Multiple Choice Questions"]
     ed.close()
     k = next(k for k, x in enumerate(plan.sections[1].subsections) if x.printed == COMP)
     b.partView.select(1, k)
-    assert b.partView.printed == "Competency Based Questions"
+    assert b.partView.printed == "Source Based Questions"
     b.partView.select(1, 0)
     assert b.partView.printed == ""                       # "Theory" says it already
 
@@ -119,14 +119,14 @@ def test_the_plan_has_a_row_for_each_heading_and_names_them_apart(demo):
     assert [(r["name"], r["printed"], r["found"]) for r in rows] == [
         ("Case-Based", "", "in 1 chapter"),
         ("Case-Based", "in the book: “Case Study Based Multiple Choice Questions”", "in 3 chapters"),
-        ("Case-Based", "in the book: “Competency Based Questions”", "in 3 chapters")]
+        ("Case-Based", "in the book: “Source Based Questions”", "in 3 chapters")]
     assert all(not r["printed"] for r in pp.rows.rows if not r["key"].startswith("Case-Based"))
     assert pp.summary.startswith("6 kinds of part")       # still ONE kind
-    pp.setName(_index(pp, rows[2]["key"]), "Competency Based")
+    pp.setName(_index(pp, rows[2]["key"]), "Source Based")
     pp.done()
     for i in (1, 2, 4):
         got = {x.printed: (partnames.name_of(x), partnames.key_of(x)) for x in plan.sections[i].subsections if x.printed}
-        assert got == {COMP: ("Competency Based", "Case-Based"), STUDY: ("Case-Based", "Case-Based")}
+        assert got == {COMP: ("Source Based", "Case-Based"), STUDY: ("Case-Based", "Case-Based")}
     assert partnames.name_of(next(x for x in only.subsections if x.printed)) == "Case-Based"
     pp.open()                                             # opened again: the same rows
     assert [r["key"] for r in pp.rows.rows if r["key"].startswith("Case-Based")] == [r["key"] for r in rows]
@@ -151,7 +151,7 @@ def test_each_heading_keeps_its_name_when_the_book_is_opened_again(demo, tmp_pat
     _two_kinds(plan)
     pp = b.partsPlanVm
     pp.open()
-    pp.setName(_index(pp, "Case-Based|COMPETENCYBASEDQUESTIONS"), "Competency Based")
+    pp.setName(_index(pp, "Case-Based|SOURCEBASEDQUESTIONS"), "Source Based")
     pp.setCut(_index(pp, "Case-Based|CASESTUDYBASEDMULTIPLECHOICEQUESTIONS"), False)
     pp.done()
     if his:                                               # one of them is a line of his by now
@@ -167,8 +167,8 @@ def test_each_heading_keeps_its_name_when_the_book_is_opened_again(demo, tmp_pat
     _keep_hand_parts(new.sections, found, new.parts_rules)
     for i in (1, 2, 4):
         got = {x.printed: (partnames.name_of(x), x.cut) for x in found[i].subsections if x.printed}
-        assert got == {COMP: ("Competency Based", True), STUDY: ("Case-Based", False)}, i
-    assert set(partnames.alike(found)["Case-Based"]) == {"COMPETENCYBASEDQUESTIONS",
+        assert got == {COMP: ("Source Based", True), STUDY: ("Case-Based", False)}, i
+    assert set(partnames.alike(found)["Case-Based"]) == {"SOURCEBASEDQUESTIONS",
                                                          "CASESTUDYBASEDMULTIPLECHOICEQUESTIONS"}
 
 
@@ -313,7 +313,7 @@ def test_each_heading_can_be_left_out_alone(demo):
     _two_kinds(plan)
     pp = demo.partsPlanVm
     pp.open()
-    pp.setOut(_index(pp, "Case-Based|COMPETENCYBASEDQUESTIONS"), True)
+    pp.setOut(_index(pp, "Case-Based|SOURCEBASEDQUESTIONS"), True)
     pp.done()
     left = [x.printed for s in plan.sections for x in s.subsections if x.left_out]
     assert left == [COMP] * 3
@@ -394,9 +394,9 @@ def test_the_printed_heading_stands_under_the_name(window):
     b.partsPlanVm.open()
     QTest.qWait(300)
     rows = b.partsPlanVm.rows.rows
-    j = next(j for j, r in enumerate(rows) if r["key"] == "Case-Based|COMPETENCYBASEDQUESTIONS")
+    j = next(j for j, r in enumerate(rows) if r["key"] == "Case-Based|SOURCEBASEDQUESTIONS")
     label = _item(win, f"partsPlanPrinted{j}")
-    assert label.property("visible") and "Competency Based Questions" in label.property("text")
+    assert label.property("visible") and "Source Based Questions" in label.property("text")
     assert not _item(win, "partsPlanPrinted0").property("visible")
     b.partsPlanVm.close()
     QTest.qWait(200)

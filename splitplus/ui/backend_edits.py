@@ -12,6 +12,7 @@ import re
 
 from PySide6.QtCore import Slot
 
+from splitplus import backmatter
 from splitplus.engine.ranges import check_plan
 from splitplus.export.exporter import page_edits_refused
 from splitplus.export.options import MidPage
@@ -688,6 +689,38 @@ class PlanEdits:
             s.included = not s.included
             self._refresh_plan()
             self.selectedSectionChanged.emit()
+
+    @Slot(int)
+    def chaptersEndAt(self, i: int) -> None:
+        """"Chapters end here": the rows after this one are the group "After the chapters". On a row of that
+        group: it is a chapter too. One Undo step."""
+        e = self._entry()
+        if not e or not e.has_plan or self._chapter_file_refuses() or not backmatter.can_end(e.plan, i) or self._exporting_now(e):
+            return
+        secs = e.plan.sections
+        name = self._name_of(secs[i])
+        self._remember(f"ending the chapters with “{name}”")
+        backmatter.end_at(secs, i)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        n = len(backmatter.group(secs))
+        self.message.emit(f"“{name}” is the last chapter. " + (f"{_plural(n, 'row')} after it {'is' if n == 1 else 'are'} "
+                          f"under “{backmatter.TITLE}”." if n else "Every row is a chapter now.") + " Ctrl+Z undoes it.")
+
+    @Slot()
+    def toggleAfter(self) -> None:
+        """The one switch of "After the chapters": all of it is saved, or none of it. One Undo step."""
+        e = self._entry()
+        rows = [e.plan.sections[i] for i in backmatter.group(e.plan.sections)] if e and e.has_plan else []
+        if not rows or self._exporting_now(e):
+            return
+        on = not all(s.included for s in rows)
+        self._remember("saving what comes after the chapters" if on else "leaving out what comes after the chapters")
+        for s in rows:
+            s.included = on
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        self.message.emit(f"What comes after the chapters is {'saved' if on else 'not saved'}. Ctrl+Z undoes it.")
 
     @Slot()
     def toggleWhole(self) -> None:

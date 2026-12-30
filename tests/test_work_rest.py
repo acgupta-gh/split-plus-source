@@ -711,7 +711,8 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
     back = {"undo": "Ctrl+Z", "redo": "Ctrl+Y"}
     assert said(w.menu(front["key"], 0, 0.0)) == {
         "open": "", "rename": "F2", "right": "Enter", "earlier": "", "later": "", "endearlier": "Ctrl+Shift+Left",
-        "endlater": "Ctrl+Shift+Right", "before": "Del", "joinnext": "J", "inside": "C", "out": "L", "whole": "", "all": "", "last": ""} | back
+        "endlater": "Ctrl+Shift+Right", "before": "Del", "joinnext": "J", "inside": "C", "out": "L", "whole": "", "endhere": "",
+        "all": "", "last": ""} | back
     assert said(w.menu(front["parts"][1]["key"], 0, 0.0)) == {
         "open": "", "rename": "F2", "right": "Enter", "endearlier": "Ctrl+Shift+Left", "endlater": "Ctrl+Shift+Right", "before": "Del",
         "out": "L", "outall": "", "every": "W", "all": ""} | back
@@ -730,7 +731,7 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
     act(r, "table")
     assert said(b.workTable.menu("")) == {
         "open": "", "rename": "F2", "right": "Enter", "earlier": "", "later": "", "before": "Del", "joinnext": "J", "inside": "C", "out": "L",
-        "whole": "", "all": ""} | back
+        "whole": "", "endhere": "", "all": ""} | back
     act(r, "allParts")
     assert said(b.workKinds.menu("")) == {"rename": "F2", "out": "L", "cut": "", "one": "", "align": "", "other": "", "wholes": ""} | back
     act(r, "work")

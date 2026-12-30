@@ -17,6 +17,7 @@ Item {
     readonly property bool isOpen: !!model.isOpen
     readonly property bool head: kind === "head"
     readonly property bool sub: (model.level || 0) > 0
+    readonly property string saves: model.saves || ""        // "After the chapters": "all" | "none" | "some"
     readonly property bool out: !!model.out
     readonly property string fullName: model.name || ""
     readonly property string stateText: model.state || ""
@@ -91,6 +92,28 @@ Item {
         x: col[0] + 8
         width: col[1] - 8 + (root.marked ? 0 : 28)      // the "..." stands beside it on the marked row only
         height: 29
+        Loader {                             // the one switch of "After the chapters"
+            id: saver
+            active: root.saves !== ""
+            width: active ? 28 : 0
+            height: 16
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: Rectangle {
+                objectName: "workTableSaves"
+                radius: 8
+                color: root.saves === "all" ? Press.accent : "transparent"
+                border.width: root.saves === "all" ? 0 : 1
+                border.color: Press.ink3
+                Rectangle {
+                    x: root.saves === "all" ? parent.width - 14 : root.saves === "some" ? 8 : 2
+                    y: 2
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: root.saves === "all" ? Press.accentInk : Press.ink3
+                }
+            }
+        }
         Loader {
             id: sign
             active: !!root.model.st
@@ -101,7 +124,7 @@ Item {
         }
         Text {
             id: stateWords
-            x: sign.width + 5
+            x: sign.width + saver.width + 5
             width: Math.min(implicitWidth, parent.width - x)
             height: parent.height
             verticalAlignment: Text.AlignVCenter
@@ -110,7 +133,7 @@ Item {
             font.family: Press.font
             font.pixelSize: Press.small
             font.weight: root.out ? Font.Normal : Font.DemiBold
-            color: root.model.st === "check" ? Press.check : root.model.st === "unread" ? Press.unread : Press.ink3
+            color: root.model.st === "check" ? Press.check : root.model.st === "unread" ? Press.unread : root.saves !== "" ? Press.ink : Press.ink3
         }
         Loader {
             active: !!root.model.tail

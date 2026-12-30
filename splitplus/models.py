@@ -135,6 +135,9 @@ class Section:
     # back material by the book's own contents list ("Past Examination Questions P.E.1 - P.E.76", after
     # the last numbered chapter): counted and named as an appendix while it has no number (30 Dec 2026)
     back: bool = False
+    # he said where the chapters end (every section then has it: a join or a cut cannot lose it); what is
+    # after that place has `back` (backmatter.py)
+    end_said: bool = False
 
     @property
     def whole(self) -> bool:

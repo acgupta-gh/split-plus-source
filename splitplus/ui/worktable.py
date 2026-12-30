@@ -114,6 +114,7 @@ class WorkTable(Actions, QObject):
         self.now: At | None = None                        # the marked row
         self.draft: tuple[int, float] | None = None       # a move shown and not kept
         self.bad: Refused | None = None
+        self.look_at = 0                                  # another page he looks at beside the row (0: where it begins)
         self.look_end = False                             # the page shown is where it ends (its Ends box has the keys)
         self.asked: list[At] = []
         self._rows = DictListModel(rows_.ROLES, self)
@@ -144,7 +145,7 @@ class WorkTable(Actions, QObject):
         if not on:
             words = self._drop_words() or self._bad_words()
             self._pick()
-            self.draft, self.bad, self.look_end = None, None, False
+            self.draft, self.bad, self.look_end, self.look_at = None, None, False, 0
             self.lines.close()
         self._shown, self._old = bool(on), True
         self.shownChanged.emit()
@@ -214,6 +215,7 @@ class WorkTable(Actions, QObject):
                 self._stood[left.uid] = self.now
             self.still = None
             self.now, self.draft, self.bad, self.look_end, self._known, self._menu = None, None, None, False, {}, None
+            self.look_at = 0
         self.e = e
         if e is not None:
             self.asked = questions(self)
@@ -230,6 +232,8 @@ class WorkTable(Actions, QObject):
                 self.draft, self.look_end = None, False
                 now = rows_.fallback(self, was.page, was.y)
             self.now = now or next(iter(self.todo()), None) or of_section(e.plan.sections[0])
+            if not same(self.now, was) or self.draft is not None or self.look_at > e.plan.page_count:
+                self.look_at = 0
             if self.draft == (self.now.page, self.now.y):
                 self.draft = None
             if self.bad is not None:
@@ -313,7 +317,7 @@ class WorkTable(Actions, QObject):
         words = self._drop_words() if other else ""
         if other:
             self.draft = None
-        self.now, self.look_end = at.copy(), end
+        self.now, self.look_end, self.look_at = at.copy(), end, 0
         self._again()
         if other:
             self.scrollTo.emit(self._at_now())

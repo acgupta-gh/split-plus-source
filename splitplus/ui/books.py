@@ -112,6 +112,10 @@ class BookEntry:
     went_back: bool = False            # Undo or Redo brought the exported state back: bookstate.check
     differs: int = -1                  # ... and it was not what the files hold: the number it has since
     exported_parts: bool = False       # that export also wrote the parts as files (the bar says so)
+    parts_by: int = 0                  # which part finder answered (finder.FINDER); 0 = none yet
+    parts_new: list = field(default_factory=list)   # places (as in parts_seen) that got a file when it was asked again
+    looking_again: bool = False        # ... it is being asked again now (ui/lookagain.py)
+    old_names: bool = False            # his part lines are from before "Competency-Based" was in the list
     restoring: dict | None = None      # open last time and not read back yet: its row in keepopen's list
     batch: int = 0                     # books added together (one drop / pick / folder): see _analysis_done
     added_at: tuple = ()               # what was in front when it was added (Backend._at_work)

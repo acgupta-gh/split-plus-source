@@ -63,6 +63,7 @@ WorkAsk {
         {name: "In the table", place: "table", rows: [
             ["Up, Down", "Another row"],
             ["Home, End", "The first row, the last row"],
+            ["Left, Right", "Move its start; on the front pages: the next page"],
             ["Tab, Shift+Tab", "In a box: the next box, the one before"],
             ["Enter, Esc", "In a box: keep it, put the old words back"],
             textbook ? ["Space", "Show or hide the parts"] : null,

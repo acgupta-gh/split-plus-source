@@ -877,3 +877,41 @@ def test_harmless_without_its_table(desk):
     view.deleteLater()
     e.deleteLater()
     QTest.qWait(20)
+
+
+# ---------------------------------------------------------------- "After the chapters" and the front pages (30 Dec 2026)
+def after(state="all", said="Saved"):
+    from table_standin import book
+    rows = book(3)
+    rows.insert(3, Row("head", "After the chapters", 0, saves=state, said=said))
+    return rows
+
+
+@pytest.mark.parametrize("state, said", [("all", "Saved"), ("some", "Some saved"), ("none", "Not saved")])
+def test_the_one_switch_of_after_the_chapters(desk, state, said):
+    desk.show(after(state, said))
+    row = desk.get("workTableRow_3")
+    assert desk.find("workTableSaves", row) is not None and desk.find("workTableSaves", desk.get("workTableRow_1")) is None
+    shown = [c for c in desk.every(row) if c.metaObject().indexOfProperty("truncated") >= 0 and c.property("text")]
+    assert {c.property("text") for c in shown} == {"After the chapters", said} and not any(c.property("truncated") for c in shown)
+    desk.t.did.clear()
+    desk.press_row(3, "name")
+    assert desk.t.did == [], "its words are no switch"
+    desk.press_row(3, "state")
+    assert desk.t.did == [("saveAfter",)]
+    desk.press_row(3, "name", Qt.MouseButton.RightButton)
+    assert [x[:2] for x in desk.told() if x[0] == "menu"] == [["menu", row.property("rowKey")]]
+
+
+def test_a_small_page_of_the_front_pages_is_shown_large(desk):
+    desk.show(after())
+    desk.press_row(0, "name")
+    desk.t.did.clear()
+    desk.settle()
+    desk.click(desk.small(1))
+    assert desk.t.did == [("showPage", 2)]
+    desk.press_row(1, "name")
+    desk.settle()
+    desk.t.did.clear()
+    desk.click(desk.small(1))
+    assert desk.t.did == [("draftPage", desk.t.row().start + 1)], "a chapter's start goes there, as before"

@@ -67,8 +67,11 @@ HEADINGS: tuple[Heading, ...] = (
     Heading(SubKind.CASE_STUDY, "Case Based Questions", "Case-Based",
             _c("Case Based Questions", "Case Based Integrated Questions", "Case Study Based Questions",
                "Case Study Questions", "Case Studies", "Case Based", "Source Based Questions",
-               "Passage Based Questions", "Competency Based Questions", "Contextual Questions",
+               "Passage Based Questions", "Contextual Questions",
                "Case Study Based Multiple Choice Questions", "Case Study Based MCQs", "Case Based MCQs")),
+    # a part of its own since 30 Dec 2026 (his word): his books print both in one chapter
+    Heading(SubKind.CASE_STUDY, "Competency Based Questions", "Competency-Based",
+            _c("Competency Based Questions")),
     # --- exercises
     Heading(SubKind.EXERCISES, "Very Short Answer Questions", "Very Short Answer",
             _c("Very Short Answer Questions", "Very Short Answer Type Questions", "Very Short Answer",

@@ -187,6 +187,7 @@ def sections_from(rows: list[Row], old: list[Section], n: int) -> list[Section]:
             new.kind, new.part, new.included = moved.kind, moved.part, moved.included
             new.keep_whole, new.hand_only, new.back = moved.keep_whole, moved.hand_only, moved.back
         new.one_file = list(ones)
+        new.end_said = any(x.end_said for x in old)
         new.title, new.number, new.paired_with = r.title.strip(), r.number.strip(), None
         new.certainty, new.why = (Certainty.CHECK, FILLED_WHY) if r.guess else (Certainty.SURE, "")
         out.append(new)

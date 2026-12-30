@@ -82,3 +82,14 @@ def test_a_heading_printed_white_on_a_bar(bar, x0, x1):
     got = [ln for ln in pgl.read_page(out[0], 1).lines if ln.text and match_heading(ln.text)]
     assert [match_heading(ln.text).heading.short for ln in got] == ["MCQs"]
     assert abs(got[0].y0 - 430 / 842) < 0.02
+
+
+@pytest.mark.parametrize("y, parts", [
+    (0.125, ["Theory", "Competency-Based", "Exercises"]),                # straight under it: its first kind of question
+    (0.40, ["Theory", "Competency-Based", "Case-Based", "Exercises"])])  # questions stand between: a part of its own
+def test_case_based_straight_under_competency_based_is_inside_it(y, parts):
+    s = Section(1, 4, SectionKind.CHAPTER, "Made Up")
+    pages = {1: _page([(0.1, "Something of the text")]),
+             2: _page([(0.1, "COMPETENCY BASED QUESTIONS"), (y, "Case based MCQs")]),
+             4: _page([(0.1, "Exercises")])}
+    assert [x.short for x in finder._parts_of(s, pages)] == parts

@@ -319,8 +319,11 @@ def parts_of(sections: list[Any]) -> dict:
     """The parts plan for the record (18 Dec 2026): rule 2 = the finder's guesses keep
     cutting beside his lines (learned.PARTS_RULE)."""
     from ..subsections import partnames
+    from ..subsections.finder import FINDER
+    from ..backmatter import said_end
     chapters = [s for s in sections if getattr(getattr(s, "kind", None), "value", "") == "chapter"]
-    return {"rule": 2,
+    end = said_end(sections)
+    return {"rule": 2, "finder": FINDER, **({"chapters_end": end} if end else {}),
             "rules": partnames.rules_of(sections),
             "one_file": sorted({str(k) for s in chapters for k in s.one_file or ()}),
             "dropped": [[int(p), round(float(y), 4)] for s in chapters for p, y in (s.dropped_parts or [])],

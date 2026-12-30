@@ -19,11 +19,13 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QTimer
 
+from splitplus import backmatter
 from splitplus.fingerprint import fingerprint
 from splitplus.library.openbooks import Busy, OpenBooks, text_of
 from splitplus.log import get_logger
 from splitplus.models import BookPlan
 from splitplus.subsections import partnames
+from splitplus.subsections.finder import FINDER
 from splitplus.ui import bookstate
 from splitplus.ui.books import BookEntry, BookState
 
@@ -36,7 +38,7 @@ KEPT = ("name", "plan", "page_doubts", "guess_turns", "parts_done", "parts_faile
         "suggestions_taken", "suggestions_dismissed", "learned", "learned_seen", "join", "whole_file", "file_info",
         "detect_whole", "check_duplicates", "repaired", "table_used", "learned_turns", "edits", "exported_edits",
         "exported_parts", "parts_seen", "chapters_seen", "suggestions_said", "page_asked", "recalled",
-        "exported_key", "went_back")
+        "exported_key", "went_back", "parts_by", "parts_new", "old_names")
 BACK = "Opening where you left off"
 
 
@@ -54,6 +56,7 @@ class KeepOpen(QObject):
         self._gone: list[dict] = []             # the same, as the reading thread finds them (before `away` has them)
         self._claimed: set[str] = set()         # ... and those whose PDF was found again under another name
         self.careful = False
+        self._due: list[BookEntry] = []         # their parts were found by an older finder: asked again (lookagain)
         self._lock = threading.Lock()           # one writer at a time
         self._asked = self._wrote = 0           # a save asked for earlier never lands on a later one
         self._heavy: dict[tuple, tuple] = {}    # (uid, part) -> (the object, its text): the page checks' report is big
@@ -289,6 +292,11 @@ class KeepOpen(QObject):
                 setattr(e, k, kept[k])
         if "recalled" not in kept:          # kept by 2.14 or before
             e.recalled = e.learned
+        if "parts_by" not in kept:          # by 2.21.0 or before
+            e.parts_by = 1 if e.parts_done else 0
+            e.old_names = True
+            if e.plan is not None and backmatter.mark_from_list(e.plan) and e.exported_to and not e.unexported:
+                e.new_number()                  # those files would be named as an appendix now
         if "exported_key" not in kept and e.exported_to:       # by 2.15 or before
             e.exported_key = bookstate.UNKNOWN
         e.went_back = e.went_back and not (e.parts_done and e.quality_done)     # only a search still to come can differ
@@ -313,7 +321,11 @@ class KeepOpen(QObject):
         self._back[1] += e.unexported
         gen = e.generation
         if not careful:
-            if not e.parts_done and not e.parts_failed:
+            if 0 < e.parts_by < FINDER and not e.parts_failed:
+                self._due.append(e)
+            elif not e.parts_done and not e.parts_failed:
+                for s in e.plan.sections if e.old_names else ():
+                    s.hand_only = False             # (kept by 2.21.0 or before: the old rule is gone)
                 b._look_for_parts(e)
             if not e.quality_done and not e.whole_file:
                 e.quality_running = True
@@ -327,7 +339,10 @@ class KeepOpen(QObject):
             b.selectedSectionChanged.emit()
 
     def _all_back(self) -> None:
-        if any(e.restoring is not None for e in self.b._entries) or not self._back[0]:
+        if any(e.restoring is not None for e in self.b._entries):
+            return
+        self._look_again()
+        if not self._back[0]:
             return
         n, changed = self._back
         self._back = [0, 0]
@@ -336,6 +351,15 @@ class KeepOpen(QObject):
             text += (" Your changes not exported yet are there too." if n == 1 else
                      f" {_plural(changed, 'book')} {'has' if changed == 1 else 'have'} changes not exported yet.")
         self.b.message.emit(text)
+
+    def _look_again(self) -> None:
+        """Split+ finds more parts now than when these books were read: once more, the one in front first."""
+        due, self._due = self._due, []
+        front = self.b._entry()
+        for e in sorted(due, key=lambda e: e is not front):
+            if e in self.b._entries and e.has_plan and not e.parts_running:
+                e.looking_again = True
+                self.b._look_for_parts(e)
 
     def waiting(self, fp: str) -> dict | None:
         """Worker thread: unfinished work waiting for the PDF with this fingerprint (he moved or renamed it).
@@ -380,5 +404,6 @@ class KeepOpen(QObject):
         self.away = [r for r in self.away if r["file"] != kept["row"]["file"]]
         self._put_back(e, kept, path)
         self._back = [0, 0]
+        self._look_again()
         self.b.message.emit(f"'{e.name}' is the book you had not finished: your changes are back.")
         self.b._refresh_plan()

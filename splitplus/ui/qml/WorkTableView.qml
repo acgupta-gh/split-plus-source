@@ -280,11 +280,19 @@ FocusScope {
                 height: list.height
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: overRow && !overRow.head && root.inRow(overRow, mouseY) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                cursorShape: overRow && root.inRow(overRow, mouseY) && (!overRow.head || root.onSwitch(overRow, mouseX))
+                             ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onWheel: (w) => root.scroll(w.pixelDelta.y !== 0 ? w.pixelDelta.y : w.angleDelta.y * 0.75)
                 onPressed: (ev) => {
                     menuFor = ""
                     const i = list.indexAt(5, ev.y + list.contentY), at = i < 0 ? null : list.itemAtIndex(i)
+                    if (at && at.head && at.saves !== "" && root.inRow(at, ev.y)) {
+                        const pressed = root.onSwitch(at, ev.x), key = at.rowKey
+                        if (!root.free()) return
+                        if (ev.button === Qt.RightButton) menuFor = key
+                        else if (pressed) root.table.saveAfter()
+                        return
+                    }
                     if (!at || at.head || !root.inRow(at, ev.y)) { root.leaveBox(); return }
                     root.pressRow(i, at.rowKey, at.canOpen, root.boxAt(ev.x), ev.button === Qt.RightButton)
                 }
@@ -475,6 +483,7 @@ FocusScope {
 
     // ---- where a press or the pointer is
     function inRow(row, y) { return y + list.contentY - row.y < 30 }
+    function onSwitch(row, x) { return row.saves !== "" && x >= cols.state[0] }
     function boxAt(x) {
         if (x < 26) return "open"
         for (const c of ["number", "name", "start", "end"])
@@ -495,6 +504,7 @@ FocusScope {
     readonly property string tipNow: {
         const row = rowsArea.overRow
         if (!row || rowsArea.pressed || !inRow(row, rowsArea.mouseY)) return ""
+        if (row.head) return onSwitch(row, rowsArea.mouseX) ? "Save what comes after the chapters, or leave it out" : ""
         const box = boxAt(rowsArea.mouseX)
         if (box === "open") return row.canOpen ? (row.isOpen ? "Hide" : "Show") + " its parts (Space)" : ""
         if (box === "name") return row.nameCut ? row.fullName : ""

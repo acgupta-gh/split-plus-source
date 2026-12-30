@@ -301,7 +301,7 @@ def _part(s: Section) -> str:
 
 
 def is_back(s: Section) -> bool:
-    """Back material the book gives no chapter number, and he none either."""
+    """Back material the book gives no chapter number, and he none either (backmatter.is_after, less appendices)."""
     return s.back and s.kind == SectionKind.CHAPTER and naming.parse_number(s.number) is None
 
 

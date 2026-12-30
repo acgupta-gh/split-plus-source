@@ -135,8 +135,8 @@ def test_two_headings_are_the_bookmarks_and_two_names_stay_two_files(demo):
         return [j for j in _all_jobs(plan, o, "Book", Path("C:/nowhere")) if j.chapter is not None
                 and j.chapter.title == s.title and j.part_kind == "Case-Based"]
     (j,) = case()
-    assert [g.label for g in j.segments] == ["Competency Based Questions", "Case Study Based Multiple Choice Questions"]
-    partnames.set_name(next(x for x in s.subsections if x.short == "Case-Based"), "Competency", keep_kind=True)
+    assert [g.label for g in j.segments] == ["Source Based Questions", "Case Study Based Multiple Choice Questions"]
+    partnames.set_name(next(x for x in s.subsections if x.short == "Case-Based"), "Source", keep_kind=True)
     assert len(case()) == 2
 
 
@@ -455,7 +455,8 @@ def test_the_mark_of_an_export_made_before_this_still_fits(demo):
     rows = pack(secs)
     for r in rows:
         r.pop("one_file")                                        # ... and 2.17 did not know it
-        assert r.pop("back") is False                            # (nor this one, 30 Dec 2026)
+        assert r.pop("back") is False                            # (nor these two, 30 Dec 2026)
+        assert r.pop("end_said") is False
     import json
     fixes = sorted([f.page, f.kind.value, f.rotate_degrees] for f in plan.fixes if f.applied)
     text = json.dumps([rows, pack(fixes), pack(plan.page_edits)], separators=(",", ":"))

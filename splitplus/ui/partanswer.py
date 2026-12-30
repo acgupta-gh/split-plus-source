@@ -31,7 +31,8 @@ def plan_shape(plan: BookPlan) -> list[tuple]:
     return shape_of(plan.sections)
 
 
-def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | None = None) -> None:
+def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | None = None,
+                    old_names: bool = False) -> None:
     """Make the parts in `found` (the search's answer) the ones `current` should have. The lines
     HE drew while it ran (by_hand) are carried over, and a guess that is the same part gives way
     to his (partnames.give_way). (found and current have the same shape.)
@@ -39,13 +40,17 @@ def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | 
     stays away, a chapter where only his lines cut keeps that, and the new guesses take the
     names and "cut" of their kind as the book has them now (rules: from his last export,
     under what the parts carry now). A guess he said "looks right" to, found again, is not
-    asked about again."""
+    asked about again. old_names: his lines are from before "Competency-Based" was in the list
+    (partnames.renew_name)."""
     now = {**(rules or {}), **partnames.rules_of(current)}
     for cur, new in zip(current, found):
         new.hand_only, new.dropped_parts = cur.hand_only, list(cur.dropped_parts or [])
         new.keep_whole = cur.keep_whole
         hand = [x for x in cur.subsections if x.by_hand]
         at = {(x.start_page, round(x.start_y, 4)) for x in hand}
+        for x in new.subsections:               # (also one at the very place of his line, which goes at once)
+            if (mine := partnames.twin_of(x, hand)) is not None:
+                partnames.stands_at(mine, x)
         rest = [x for x in new.subsections if (x.start_page, round(x.start_y, 4)) not in at
                 and (partnames.at_top(new, x) or not partnames.is_dropped(new, x))]
         sure = {(x.start_page, round(x.start_y, 4), partnames.key_of(x)): x.answered for x in partnames.guesses(cur)
@@ -62,6 +67,9 @@ def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | 
         new.first_left_out, new.left_out_at = cur.first_left_out, list(cur.left_out_at or [])
         partsout.carry(new, cur.subsections)
         partnames.give_way(new)
+        if old_names:
+            for x in hand:
+                partnames.renew_name(x)
 
 
 def moves_of(searched: list[Section], found: list[Section]) -> list[StartMove]:
@@ -79,12 +87,12 @@ def moves_of(searched: list[Section], found: list[Section]) -> list[StartMove]:
 
 
 def take(current: list[Section], found: list[Section], searched: list[Section],
-         rules: dict | None = None) -> list[StartMove]:
+         rules: dict | None = None, old_names: bool = False) -> list[StartMove]:
     """Put the search's answer into `current`, which still has the shape it was asked about
     (`searched`). Only where sections begin and their parts change; returns the starts moved."""
     moves = moves_of(searched, found)
     apply_moves(current, moves, his_follow=True)
-    keep_hand_parts(current, found, rules)
+    keep_hand_parts(current, found, rules, old_names)
     for cur, new in zip(current, found):
         cur.start_page, cur.start_y, cur.end_page, cur.end_y = new.start_page, new.start_y, new.end_page, new.end_y
         cur.subsections, cur.dropped_parts = new.subsections, new.dropped_parts

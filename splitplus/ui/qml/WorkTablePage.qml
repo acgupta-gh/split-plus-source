@@ -265,7 +265,8 @@ Item {
                 required property int index
                 readonly property var one: root.near[index] || null
                 readonly property alias pic: tilePic
-                readonly property bool can: tilePic.page > 0 && !!one.canPress
+                readonly property bool moves: tilePic.page > 0 && !!one.canPress        // the start goes there
+                readonly property bool can: moves || (tilePic.page > 0 && !!one.canShow)  // ... or the page is only shown large
                 objectName: "workTableNear_" + index
                 x: root.bigW + 12
                 y: 32 + index * (root.nearH + 28)
@@ -299,7 +300,7 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onPressed: downPage = tilePic.page           // the page he saw when the button went down
                     onDoubleClicked: {}
-                    onClicked: { const n = downPage; if (root.view.free()) root.table.draftPage(n) }
+                    onClicked: { const n = downPage, move = tile.moves; if (root.view.free()) { if (move) root.table.draftPage(n); else root.table.showPage(n) } }
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: one && one.page > 0 ? one.label + ", page " + one.page : ""

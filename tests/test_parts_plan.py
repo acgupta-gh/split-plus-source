@@ -338,7 +338,8 @@ def test_guesses_read_again_on_a_turned_page_take_the_plan(demo, monkeypatch):
     assert got[ans.start_page] == ("Answers", False)
 
 
-def test_an_old_record_with_his_lines_reopens_with_only_his_lines_cutting(demo, tmp_path):
+def test_an_old_record_with_his_lines_reopens_and_what_is_found_is_cut_too(demo, tmp_path):
+    """Changed on purpose, 30 Dec 2026 (his "Drop the old rule"): until then only his lines cut here."""
     plan = _plan(demo)
     s = plan.sections[1]
     s.subsections.append(SubSection(s.start_page + 5, 0.4, SubKind.THEORY, "Ledger", Certainty.SURE, "", "Ledger",
@@ -348,11 +349,12 @@ def test_an_old_record_with_his_lines_reopens_with_only_his_lines_cutting(demo, 
     rec["sessions"][-1].pop("parts", None)
     new, found = _fresh(plan)
     learned.apply_same_book(new, rec)
-    assert new.sections[1].hand_only and not new.sections[2].hand_only
+    assert not new.sections[1].hand_only and not new.sections[2].hand_only
     _keep_hand_parts(new.sections, found, new.parts_rules)
     new.sections = found
-    # 2.12 cut that chapter at his lines only: Theory (top) + Ledger
-    assert [p[4].label for p in chapter_parts(new.sections[1])] == ["Theory", "Ledger"]
+    # 2.12 cut that chapter at his lines only (Theory and Ledger); now his line and what is found
+    assert [p[4].label for p in chapter_parts(new.sections[1])] == \
+        ["Theory", "Ledger", *[p[4].label for p in chapter_parts(new.sections[2])][1:]]
     assert len(chapter_parts(new.sections[2])) == 5
 
 

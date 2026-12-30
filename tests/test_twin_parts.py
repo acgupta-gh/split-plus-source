@@ -42,25 +42,26 @@ def _names(s):
     return [x.short if x else "" for *_p, x in chapter_parts(s)]
 
 
-def _reopened(hand_only):
+def _reopened():
     """His lines from the export record, then the part search's answer."""
     cur = _chapter([])
     learned._put_back_parts([cur], [{"page": p, "y": y, "kind": "objective", "title": n, "short": n}
-                                    for p, y, n in HIS], hand_only=hand_only)
+                                    for p, y, n in HIS])
     found = _chapter([_sub(*f) for f in FOUND])
     _keep_hand_parts([cur], [found])
     return found
 
 
 def test_a_reopened_book_has_each_part_once_and_no_strip_files():
-    s = _reopened(hand_only=False)
+    s = _reopened()
     assert _names(s) == ["Theory", "MCQs", "Assertion-Reason", "Missing Value", "Case-Based", "Exercises", "Test"]
     assert [(x.start_page, x.start_y) for x in s.subsections if x.by_hand] == [(p, y) for p, y, _n in HIS]
 
 
 def test_an_old_record_lists_only_the_headings_he_has_no_line_for():
-    s = _reopened(hand_only=True)
-    assert _names(s) == ["Theory", "MCQs", "Assertion-Reason", "Missing Value", "Case-Based"]      # same files
+    """(Until 30 Dec 2026 a record of 2.12 or before went on cutting at his lines only: Exercises and Test
+    got no file. His "Drop the old rule".)"""
+    s = _reopened()
     assert [x.short for x in partnames.guesses(s)] == ["Theory", "Exercises", "Test"]
 
 

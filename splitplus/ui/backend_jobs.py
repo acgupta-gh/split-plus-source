@@ -21,7 +21,8 @@ from splitplus.library.readpages import ReadPages
 from splitplus.library.splitfile import exported_info
 from splitplus.log import get_logger
 from splitplus.models import BookPlan, FixKind, PageFix, Section
-from splitplus.ui import pagesteps, partanswer, partsout, turnedparts
+from splitplus.subsections.finder import FINDER
+from splitplus.ui import lookagain, pagesteps, partanswer, partsout, turnedparts
 from splitplus.ui.backend_common import _parts_unread_text, _unread_text, _Unreadable, whole_file_plan
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.giveway import giving_way
@@ -45,7 +46,8 @@ class BookJobs:
         e.page_doubts = []
         e.report, e.parts_running, e.parts_done = None, False, False
         e.guess_turns, e.turns_checking = {}, False
-        e.parts_seen = []
+        e.parts_seen, e.parts_new, e.parts_by = [], [], 0
+        e.looking_again = e.old_names = False
         e.chapters_seen = []
         e.page_asked, e.suggestions_said = [], []
         e.recalled = e.recalled_aside = None
@@ -237,6 +239,7 @@ class BookJobs:
         if e.learned is not None and not e.learned.count:
             e.learned = None
         e.learned_turns, e.recalled, e.recalled_aside = {}, e.learned, None
+        e.old_names = e.learned is not None and getattr(e.learned, "parts_by", 0) < 2     # (see lookagain)
         if e.learned is not None:
             # his turns from the last export of this book: his own turns again, so the page
             # checks treat them as his (his turn wins, no question about the page comes back)
@@ -401,7 +404,11 @@ class BookJobs:
             return
         if found is None or getattr(found, "cancelled", False):
             e.parts_running = False
-            e.parts_failed = bool(msg)     # it could not run: not "no parts" (audit 2.9 B10)
+            if e.looking_again:            # the parts it has stay; asked again the next time Split+ starts
+                e.looking_again, e.parts_done = False, True
+                self._looked_again(e, [])
+            else:
+                e.parts_failed = bool(msg)     # it could not run: not "no parts" (audit 2.9 B10)
             if msg:
                 self.message.emit(msg)
             self._refresh_plan()
@@ -413,8 +420,15 @@ class BookJobs:
             return
         # the answer goes INTO the plan as it stands now: a name, a number or a "looks right" he
         # gave meanwhile stays (22 Dec 2026)
-        moves = partanswer.take(e.plan.sections, found.sections, searched.sections, e.plan.parts_rules)
-        e.parts_failed = False
+        again, before = e.looking_again, lookagain.files(e.plan)
+        if again:
+            lookagain.hold_starts(found.sections, searched.sections)
+        if 0 < e.parts_by < FINDER:        # the old rule "only his lines cut" is gone (his word, 30 Dec 2026)
+            for s in e.plan.sections:
+                s.hand_only = False
+        moves = partanswer.take(e.plan.sections, found.sections, searched.sections, e.plan.parts_rules, e.old_names)
+        e.parts_failed = e.looking_again = e.old_names = False
+        e.parts_by = FINDER
         # ... and into the copies made since the search began
         todo = [c for c in self._plan_copies(e) if not any(c is a for a in e.answered)]
         for c in todo:
@@ -436,8 +450,23 @@ class BookJobs:
         e.guess_turns = dict(turns or {})
         self._check_turned_parts(e)        # a page turned while the search ran
         self._refresh_plan()
+        if again:
+            self._looked_again(e, [] if e.whole_file else lookagain.news(e, before))
+            self._refresh_plan()
         self.selectedSectionChanged.emit()
         self._keep_read_pages(e)
+
+    def _looked_again(self, e: BookEntry, new: list[int]) -> None:
+        """This open book was asked for its parts again. Said once, when all of them were."""
+        old = bool(new) and bool(e.exported_to)
+        if old and not e.unexported:
+            e.new_number()                 # its files are not what the plan makes any more
+        self._again_told.append((e.name, [e.plan.sections[i].number or f"“{self._name_of(e.plan.sections[i])}”"
+                                          for i in new], old))
+        if any(x.looking_again for x in self._entries):
+            return
+        told, self._again_told = self._again_told, []
+        self.message.emit(text) if (text := lookagain.words(told, self.settings.subsection_files)) else None
 
     def _keep_read_pages(self, e: BookEntry) -> None:
         """The answer is shown: the pages read for it are kept for next time, behind the window. A
