@@ -35,7 +35,7 @@ WorkAsk {
             width: list.width - 14
             spacing: 8
             Repeater {
-                model: app.welcomeSteps
+                model: app.newWelcomeSteps
                 Item {
                     id: step
                     required property int index
@@ -66,7 +66,7 @@ WorkAsk {
                 color: Press.ink
             }
             Repeater {
-                model: app.welcomeTerms
+                model: app.newWelcomeTerms
                 Text {
                     required property int index
                     required property string modelData

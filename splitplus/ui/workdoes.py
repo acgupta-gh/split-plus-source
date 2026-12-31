@@ -46,7 +46,7 @@ class Actions:
         if self.one_chapter():
             return self.walkPart(1) if rows_.part_rows(self, s) else self.say("Press P, or the page, where a part begins.")
         if self.draft is not None:
-            if not self._move_start(at, self.draft[0]):
+            if not self._move_start(at, *self.draft):
                 return self._show(None)
         elif at.kind == "problem":
             self.say("Move the start of a chapter to take those pages in.")
@@ -94,7 +94,7 @@ class Actions:
 
     def _yes_missing(self) -> None:
         at, p, b, e, g = self.at, order(self.at), self.b, self.e, self.at.obj
-        page = self.draft[0] if self.draft is not None else at.page
+        page, py = self.draft or (at.page, at.y)
         if not page:
             return self.say("Go to the page where it begins first, or press Delete when it is not in this book.")
         there = starts_on(e.plan, page) if page != at.page else None
@@ -102,7 +102,14 @@ class Actions:
             return self.say(f"A {rows_.noun(e)} already starts on page {page}. Go to another page, or press Delete.")
         k, old = next(i for i, y in enumerate(e.plan.suggestions) if y is g), g.page
         g.page = page
-        if not self._change(lambda: b.acceptSuggestion(k), at):
+        def do() -> None:
+            n = len(e.plan.sections)
+            b.acceptSuggestion(k)
+            new = next((s for s in e.plan.sections if (s.start_page, s.start_y) == (page, 0.0)), None)
+            if py > 0.0 and new is not None and len(e.plan.sections) > n:      # part of the same Undo step
+                b._put_start(e, e.plan.sections[index_of(e.plan, new) - 1], new, page, py)
+                b._refresh_plan()
+        if not self._change(do, at):
             g.page = old
             return self._show(None)
         if old != page:                                  # Undo asks again about the page Split+ had
@@ -110,7 +117,7 @@ class Actions:
             for y in stack[-1][1] if stack and stack[-1][1] else ():
                 if y.page == page and y.title == g.title:
                     y.page, y.tried = old, page          # (his answer was filed under the page he tried)
-        s = next((s for s in e.plan.sections if s.start_page == page and s.start_y == 0.0), None)
+        s = next((s for s in e.plan.sections if (s.start_page, s.start_y) == (page, py)), None)
         if s is not None:
             self._trail[(e.uid, e.edits, "redo")] = of_section(s)
         self._go_on(p)
@@ -146,8 +153,8 @@ class Actions:
         back = at.before
         stood, moves = back.copy(), e.moves
         with self._held():
-            b.chapterStartVm._start(e, at.page)
-            new = next((s for s in e.plan.sections if (s.start_page, s.start_y) == (at.page, 0.0)), None)
+            b.chapterStartVm._start(e, at.page, at.y)
+            new = next((s for s in e.plan.sections if (s.start_page, s.start_y) == (at.page, at.y)), None)
             if e.moves != moves and new is not None and chapterticks.tick(e, new):
                 b.show_ticks()
         if e.moves == moves or new is None:
@@ -399,6 +406,13 @@ class Actions:
             return self.leavePage()
         if self._item() is not None:
             self._leave_out(self._item())
+
+    @Slot()
+    def saveAfter(self) -> None:
+        """The switch beside "After the chapters" in the left list: the same one as in the table."""
+        if self._ready():
+            self._change(self.b.toggleAfter)
+            self._show(None)
 
     def _leave_out(self, at: At) -> None:
         b, own = self.b, at.sec.kind == SectionKind.FRONT_MATTER

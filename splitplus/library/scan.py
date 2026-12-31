@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 from ..log import get_logger
+from ..export.options import PICKED_FOLDER
 from .coc import DUPLICATES_FOLDER, SPECIAL_FOLDERS, CocInfo, parse_coc_name, sort_key
 from .duplicates import DuplicateInfo, DupKind, compare, history_match
 from .history import Library, default_library
@@ -135,6 +136,9 @@ def _split_of(folder: Path, root: Path, cache: dict[str, str | None]) -> str | N
             found = cache[key]
             break
         chain.append(key)
+        if here.name.startswith(PICKED_FOLDER):            # (parts he picked have no record)
+            found = "a book"
+            break
         record = here / SPLIT_RECORD
         if record.is_file():
             found = "a book"

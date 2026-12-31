@@ -8,6 +8,10 @@ export record and one Undo step. app.partsPlan, which that window shows, is neve
 Every press is written at once. The kind he marked is held by its key and by the places its parts begin at: a kind
 that is gone is marked no more, never "the same row number", or the next key would change another kind.
 
+What comes after the last chapter (31 Dec 2026, his book: 7 chapters and "MCQs 12") has rows of its own, under
+its own head line with the one switch of that group. A row counts, and changes, only the parts it stands for:
+its key begins with AFTER there, and the plan is told which chapters it is about (_Plan.only).
+
 Nothing is read or worked out while the screen is not shown.
 """
 from __future__ import annotations
@@ -19,9 +23,11 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from splitplus import backmatter
 from splitplus.export.exporter import part_left_out
 from splitplus.models import Certainty, Section, SectionKind, SubSection
 from splitplus.subsections import partnames
+from splitplus.subsections.partnames import AFTER
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partsplanvm import PartsPlan, _plural
 
@@ -31,7 +37,7 @@ if TYPE_CHECKING:
     from splitplus.ui.partsplanvm import _Row
 
 ROLES = ["key", "name", "printed", "found", "foundWhy", "other", "saved", "canSave", "saveWhy", "one", "canOne", "oneWhy",
-         "cut", "canCut", "cutWhy", "differs", "marked"]
+         "cut", "canCut", "cutWhy", "differs", "marked", "after", "first"]
 LINE = {"id": "", "text": "", "keys": "", "on": False}
 CURRENT = {"key": "", "name": "", "title": "", "differs": 0, "differText": "", "canAlign": False, "alignText": "",
            "canReview": False, "cut": True, "canCut": False}
@@ -42,11 +48,17 @@ NOTHING = "Nothing was changed."
 # what Done says of a change it has no words of its own for, and nothing else with it
 GENERAL = re.compile(r"(These parts are used in every chapter \(\d+ kinds? of part\)|\d+ chapters? changed to whole or to parts)"
                      r"\. Ctrl\+Z puts it back\.$")
+NOT_AFTER = "Nothing after the chapters is saved. The switch above saves it again."
 CUT, OUT = "A line you drew always cuts", "Its chapter is left out of the export"
 
 
 class _Plan(PartsPlan):
     """The Parts plan without its window."""
+
+    def only(self, e: "BookEntry", after: bool) -> None:
+        """The rows are about the chapters, or about what comes after them."""
+        there = after_of(e)
+        self._only = there if after else set(range(len(e.plan.sections))) - there if there else None
 
     def look(self, e: "BookEntry") -> None:
         """Read the book as open() does, saying nothing: also while its files are being written."""
@@ -76,6 +88,15 @@ class _Plan(PartsPlan):
         return ("" if bool(x.cut) == r.cut else "Cut into a file there" if x.cut else "Only a bookmark there"), False
 
 
+def after_of(e: "BookEntry") -> set[int]:
+    return set() if e.whole_file else partnames.after_of(e.plan.sections)
+
+
+def _twin(key: str) -> str:
+    """The same kind in the other of the two groups."""
+    return key.removeprefix(AFTER) if key.startswith(AFTER) else AFTER + key
+
+
 class WorkKinds(QObject):
     told = Signal()                         # something shown differs
     shownChanged = Signal()
@@ -96,7 +117,7 @@ class WorkKinds(QObject):
         self._uid = 0
         self._mark = ""
         self._refused = dict(REFUSED)
-        self._locked = self._empty = self._menu = ""
+        self._locked = self._empty = self._menu = self._saves = ""
         self._trail: dict[tuple[int, int], tuple[str, set]] = {}  # (book, state) -> the kind that change was made to
         self._shown, self._old, self._holding = False, True, 0
         self._last: Any = None
@@ -123,6 +144,7 @@ class WorkKinds(QObject):
     locked = Property(str, lambda s: s._locked, notify=told)
     refused = Property("QVariantMap", lambda s: s._refused, notify=told)
     empty = Property(str, lambda s: s._empty, notify=told)
+    afterSaves = Property(str, lambda s: s._saves, notify=told)          # "all" | "some" | "none" | "" = no such rows
 
     def _index(self, key: str) -> int:
         return next((i for i, r in enumerate(self._rows) if r["key"] == key), -1)
@@ -136,7 +158,7 @@ class WorkKinds(QObject):
         if r is None:
             return dict(CURRENT)
         n = r["differs"]
-        return {**CURRENT, "key": r["key"], "name": r["name"], "title": "begins on these pages. Press one to open it.",
+        return {**CURRENT, "key": r["key"], "name": r["name"], "title": f"begins on these pages{' after the chapters' if r['after'] else ''}. Press one to open it.",
                 "differs": n, "cut": r["cut"], "canCut": r["canCut"], "canAlign": n > 0 and not self._locked,
                 "canReview": n > 0, **self._differ.get(r["key"], {})}
 
@@ -172,16 +194,26 @@ class WorkKinds(QObject):
             self._mark, held, self._refused = "", set(), dict(REFUSED)
         self._uid = e.uid if e is not None else 0
         self._rows, self._starts, self._differ, self._wholes, self._empty = [], {}, {}, [], ""
+        self._saves = ""
         if b._can_make_parts(e):
-            plan = self._plan
-            plan.look(e)
+            plan, twice = self._plan, {}
             try:
-                for r, shown in zip(plan._rows, plan.rows.rows):
-                    self._rows.append(self._one_row(e, r, shown))
-                self._wholes = [{"index": w[0], "title": shown["title"], "rangeText": shown["rangeText"], "whole": w[1]}
-                                for w, shown in zip(plan._whole, plan.wholeRows.rows)]
+                for after in (False, True) if after_of(e) else (False,):
+                    plan.only(e, after)
+                    plan.look(e)
+                    if after and plan._rows:
+                        self._saves = backmatter.saves(e.plan.sections)
+                    for r, shown in zip(plan._rows, plan.rows.rows):
+                        self._rows.append(self._one_row(e, r, shown, after))
+                        twice[self._rows[-1]["key"]] = r.repeats
+                    if not after:
+                        self._wholes = [{"index": w[0], "title": shown["title"], "rangeText": shown["rangeText"], "whole": w[1]}
+                                        for w, shown in zip(plan._whole, plan.wholeRows.rows)]
             finally:
                 plan.close()
+            for r in self._rows:       # "One file" is the kind's, in the whole book: said where it does something
+                if r["canOne"] and not twice[r["key"]] and twice.get(_twin(r["key"])):
+                    r.update(one="A file each", canOne=False, oneWhy="It comes only once in each, so there is nothing to put together.")
             if not self._rows:
                 self._empty = "The parts are still being looked for. They appear here by themselves." if e.parts_running \
                     else "No parts were found in this book."
@@ -205,14 +237,14 @@ class WorkKinds(QObject):
         for r in self._rows:
             r["marked"] = r["key"] == self._mark
         self._model.set_rows([dict(r) for r in self._rows])
-        now = (self._current(), self._starts.get(self._mark, []), self._wholes, self._locked, self._refused, self._empty,
+        now = (self._current(), self._starts.get(self._mark, []), self._wholes, self._locked, self._refused, self._empty, self._saves,
                [dict(r) for r in self._rows])
         if now != self._last:
             self._last = now
             self.told.emit()
 
-    def _one_row(self, e: "BookEntry", r: "_Row", shown: dict[str, Any]) -> dict[str, Any]:
-        plan, name = self._plan, r.name
+    def _one_row(self, e: "BookEntry", r: "_Row", shown: dict[str, Any], after: bool = False) -> dict[str, Any]:
+        plan, name, key = self._plan, r.name, AFTER * after + r.key
         starts, named, cuts = [], 0, 0
         for s, x in plan.parts(r):
             why, by_name = plan.why(r, s, x)
@@ -221,13 +253,14 @@ class WorkKinds(QObject):
             left = part_left_out(s, x)
             number = f"Ch {s.number}" if s.number else s.title or "Chapter"
             starts.append({"key": f"{x.start_page}|{x.start_y:.4f}", "page": x.start_page, "y": float(x.start_y),
-                           "text": f"{number}, p. {x.start_page}", "out": left or not s.included, "why": why,
+                           "text": f"{number}, p. {x.start_page}",
+                           "label": f"{number}, p. {x.start_page}" if s.number else f"p. {x.start_page}", "out": left or not s.included, "why": why,
                            "note": why or ("Left out of the export" if left else "" if s.included else OUT),
                            "check": x.certainty == Certainty.CHECK and s.included and not left,
                            "top": partnames.at_top(s, x)})
-        self._starts[r.key] = starts
+        self._starts[key] = starts
         n, can = len(starts), bool(shown["canLeave"])
-        self._differ[r.key] = {"differText": shown["differText"].replace("1 chapter differ:", "1 chapter differs:") or (f"{named} named otherwise" if named else ""),
+        self._differ[key] = {"differText": shown["differText"].replace("1 chapter differ:", "1 chapter differs:") or (f"{named} named otherwise" if named else ""),
                                "alignText": "Make them all the same" if cuts else "Same name in every chapter"}
         if not can:
             saved, why = "Not cut", (f"“{name}” is only a bookmark in the chapter's own file, so there is no file to leave out. "
@@ -241,8 +274,10 @@ class WorkKinds(QObject):
             kept = r.files - r.outs
             why = (f"{kept} of {n} are saved as files." if kept < n else "Saved as files.") \
                 + f" Press to leave every “{name}” out of the export."
-        return {"key": r.key, "name": name, "printed": partnames.SAID.get(w, w) if (w := r.key.partition("|")[2]) else "",
-                "found": str(n), "foundWhy": f"In {_plural(len(r.chapters), 'chapter')}",
+        if after and all(x["note"] == OUT for x in starts):
+            saved, why, can = "No", NOT_AFTER, False
+        return {"key": key, "after": after, "first": after and not any(x["after"] for x in self._rows), "name": name, "printed": partnames.SAID.get(w, w) if (w := r.key.partition("|")[2]) else "",
+                "found": str(n), "foundWhy": "After the last chapter" if after else f"In {_plural(len(r.chapters), 'chapter')}",
                 "other": f"{named} named otherwise" if named else f"{cuts} cut otherwise" if cuts else "",
                 "saved": saved, "canSave": can and not self._locked, "saveWhy": self._locked or why,
                 "one": "One file" if r.one else "A file each", "canOne": bool(shown["canOne"]) and not self._locked,
@@ -300,8 +335,9 @@ class WorkKinds(QObject):
         plan, heard = self._plan, []
         moves, places = e.moves, {(x["page"], x["y"]) for x in self._starts.get(key, [])}
         with self._held():
+            plan.only(e, key.startswith(AFTER))
             plan.open()
-            j = plan.find(key) if key else 0
+            j = plan.find(key.removeprefix(AFTER)) if key else 0
             if not plan.isOpen or j < 0:
                 plan.close()
                 return False
@@ -351,12 +387,29 @@ class WorkKinds(QObject):
         def words() -> str:
             now = self._row(self._again(key, set())) or r
             if not now["differs"] or now["name"] != name:
-                return f"Every “{old}” part is now called “{name}”. Ctrl+Z undoes it."
+                return f"Every “{old}” part{self._where(key)} is now called “{name}”. Ctrl+Z undoes it."
             return (f"“{old}” is now called “{name}”, but {_plural(now['differs'], 'part')} you named or drew stayed as "
                     f"{'it was' if now['differs'] == 1 else 'they were'}. “{self._differ[now['key']]['alignText']}” changes "
                     "those too. Ctrl+Z undoes it.")
         self._one(key, change, words)
         return ""
+
+    def _where(self, key: str) -> str:
+        """Said only of a kind that stands in the chapters and after them: which of the two was changed."""
+        return "" if self._index(_twin(key)) < 0 else " after the chapters" if key.startswith(AFTER) else " in the chapters"
+
+    @Slot()
+    def saveAfter(self) -> None:
+        """The switch of "After the chapters": all of it is saved, or none of it. The same one as in the table."""
+        b, e = self.b, self.b._entry()
+        if self._refuses() or e is None:
+            return
+        moves, places = e.moves, {(x["page"], x["y"]) for x in self._starts.get(self._mark, [])}
+        with self._held():
+            b.toggleAfter()
+        if e.moves != moves:
+            self._trail[(e.uid, e.edits)] = (self._mark, places)
+        self._read()
 
     def _forget_refused(self) -> None:
         if self._refused["key"]:
@@ -416,7 +469,7 @@ class WorkKinds(QObject):
                 return (f"“{r['name']}” {what}, but {_plural(now['differs'], 'part')} stayed as "
                         f"{'it was' if now['differs'] == 1 else 'they were'}. “{self._differ[now['key']]['alignText']}” "
                         "changes those too. Ctrl+Z undoes it.")
-            return f"Every “{r['name']}” {what}. Ctrl+Z undoes it."
+            return f"Every “{r['name']}”{self._where(key)} {what}. Ctrl+Z undoes it."
         self._one(key, change, words)
 
     @Slot(str)
@@ -433,7 +486,7 @@ class WorkKinds(QObject):
             if not row.use_here:                     # only guesses of another name: Done sees to those
                 row.use_here = True
         self._one(key, change, lambda: f"Every “{r['name']}” " + ("has that name" if named else "is the same")
-                  + " in every chapter now. Ctrl+Z undoes it.")
+                  + (" after the chapters" if key.startswith(AFTER) else " in every chapter") + " now. Ctrl+Z undoes it.")
 
     @Slot(int, bool)
     def setWhole(self, index: int, on: bool) -> None:
@@ -478,6 +531,7 @@ class WorkKinds(QObject):
             entry("one", "A file each" if r["one"] == "One file" else "Both in one file", on=r["canOne"]), LINE,
             entry("align", self._differ[key]["alignText"], on=r["differs"] and free),
             entry("other", "Open the first that differs", on=r["differs"]), LINE,
+            entry("only", "Export only this kind…", on=r["cut"] and r["saved"] != "Left out"),
             entry("wholes", "Chapters kept whole…", on=self._wholes), LINE,
             entry("undo", "Undo", "Ctrl+Z", self.b._undo.get(uid)), entry("redo", "Redo", "Ctrl+Y", self.b._redo.get(uid))]
 
@@ -491,11 +545,15 @@ class WorkKinds(QObject):
             return self.showWholes.emit()
         if what.startswith("open|"):
             return self.openStart(what[5:])
-        if self._row(key) is None:
+        r = self._row(key)
+        if r is None:
             return None
         self.setMark(key)
         if what == "rename":
             return self.editName.emit()
+        if what == "only":
+            after, name = key.startswith(partnames.AFTER), r["name"]
+            return self.b.exportVm.openOnly("kind", lambda x: x.after == after and x.name.casefold() == name.casefold())
         do = {"out": self.toggleSaved, "cut": self.toggleCut, "one": self.toggleOne, "align": self.align,
               "other": self.openFirstOther}.get(what)
         return do(key) if do is not None else None

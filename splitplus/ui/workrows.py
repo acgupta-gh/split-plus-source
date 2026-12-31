@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from splitplus import backmatter
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, Section, SectionKind, SubSection
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, needs as needwords, turnedparts
+from splitplus.ui import chapterticks, needs as needwords, startplace, turnedparts
 from splitplus.ui.backend_common import SUGGEST_LABEL, _unread_text
 from splitplus.ui.terms import WORDS
 from splitplus.ui.partrows import TOP, _place, rows_of
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from splitplus.ui.books import BookEntry
     from splitplus.ui.workvm import WorkScreen
 
-ROLES = ["key", "head", "group", "st", "num", "title", "tail", "pageText", "on", "quiet", "count"]
+ROLES = ["key", "head", "group", "st", "num", "title", "tail", "pageText", "on", "quiet", "count", "saves"]
 RANK = {"sec": 0, "missing": 1, "part": 2, "page": 3}
 
 
@@ -330,7 +330,7 @@ def list_rows(vm: "WorkScreen") -> tuple[list[dict[str, Any]], dict[str, At]]:
     def under(group: str, s: Section) -> None:     # a book in Part A and Part B: which of them the next rows are of
         part = backmatter.TITLE if id(s) in after else s.part or "Other pages"
         if (has_parts or id(s) in after) and part != last[group]:
-            row(group, title=part, st="part")
+            row(group, title=part, st="part", saves=backmatter.saves(e.plan.sections) if id(s) in after else "")
             last[group] = part
 
     head("need", WORDS["needs"], len(vm.asked), "No questions left.")
@@ -401,6 +401,7 @@ FRONT = {"kind": "", "key": "", "what": "", "sign": "", "left": "", "heading": "
          "marks": [], "leftOut": False, "unreadNote": "", "boxes": BOXES, "names": [], "partsHead": "", "parts": [],
          "canAddPart": False, "partsNote": "", "shown": False}
 LOOK = {"cards": [], "focus": 0, "said": "", "yes": "", "canBack": False}
+PRESS_PLACE = "Not there? Press the right place, or use Left and Right."
 NOT_THERE = "Not there? Press the right place, or drag the line."
 
 
@@ -514,6 +515,7 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     own, name, si = s.kind == SectionKind.FRONT_MATTER, vm.b._name_of(s), index_of(e.plan, s)
     before = e.plan.sections[si - 1] if si > 0 else None
     f["what"], f["line"], f["lineText"] = "chapter", not own, _begins(e, s)
+    f["lineMoves"] = moves = startplace.part_way(e, s) and before is not None
     joins = before is not None and not own and s.paired_with is None and before.paired_with is None
     span = pages_text(s.start_page, s.end_page)
     span = span[0].upper() + span[1:] + "."
@@ -521,7 +523,8 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
         f["heading"], f["hint"] = "Front pages", f"These pages come before the first {noun(e)}. Press a small page to see it large."
         f["why"] = f"{span}{'' if saved(vm, s) else ' Not saved.'}"
     elif vm.draft is not None:
-        f["heading"], f["why"] = f"Start “{name}” on page {f['page']}?", f"Split+ had page {s.start_page}."
+        f["heading"], f["why"] = f"Start “{name}” on page {f['page']}{', part-way down' if f['y'] > 0 else ''}?", \
+            f"Split+ had page {s.start_page}." if f["page"] != s.start_page else "It was at another place on this page."
     elif q is not None:
         unread = _unread(e, s.start_page)
         f["sign"] = "unread" if unread else "check"
@@ -540,9 +543,10 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
         f["no"] = "No, join it to the one before" if q is not None and vm.draft is None else "Not a start, join it to the one before"
         f["noKey"] = "Del"
     if vm.draft is not None:
-        f["extra"] = [{"id": "cancel", "text": f"Leave it on page {s.start_page}", "keys": "Esc"}]
+        f["extra"] = [{"id": "cancel", "text": f"Leave it on page {s.start_page}" if f["page"] != s.start_page else "Leave it where it was",
+                       "keys": "Esc"}]
     if not own:
-        f["hint"] = "Not there? Press the right page, or use Left and Right."
+        f["hint"] = PRESS_PLACE if moves else "Not there? Press the right page, or use Left and Right."
     _boxes(vm, s, f)
 
 
@@ -619,7 +623,7 @@ def _missing(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     f["what"], f["yesKey"], f["noKey"], f["lineText"] = "chapter", "Enter", "Del", f"{g.title or 'It'} begins"
     f["boxes"] = BOXES | {"startLabel": "Starts on page", "start": f["page"], "canStart": True}
     f["why"], f["line"] = needwords.short_why(g.why), bool(at.page or vm.draft)
-    f["hint"] = "Not there? Press the right page, or use Left and Right."
+    f["hint"], f["lineMoves"] = PRESS_PLACE, f["line"]
     if vm.draft is not None:
         f["heading"], f["yes"] = f"Start “{name}” on page {f['page']}?", "Yes, start it here"
         f["why"] = f"Split+ had page {at.page}." if at.page else "Split+ did not find its page."
@@ -720,8 +724,8 @@ def _new(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
         what = noun(vm.e)
         f["heading"], f["lineText"] = f"Where does the new {what} begin?", f"New {what} begins"
         f["why"] = "Go to the page and press the place where it begins."
-        f["yes"], f["yesKey"] = f"It begins on page {f['page']}", "Enter"
-        f["hint"] = "Press a small page, or use Left and Right."
+        f["yes"], f["yesKey"] = f"It begins on page {f['page']}" + (", part-way down" if f["y"] > 0 else ""), "Enter"
+        f["hint"], f["lineMoves"] = "Press the place, a small page, or use Left and Right.", vm.e.plan.mode == BookMode.TEXTBOOK
         f["boxes"] = BOXES | {"startLabel": "Starts on page", "start": f["page"], "canStart": True}
         return
     f["heading"], f["lineText"], f["lineMoves"] = "Where does the new part begin?", "New part begins", True

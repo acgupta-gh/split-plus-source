@@ -41,5 +41,24 @@ WELCOME_STEPS: list[str] = [
     "Export: one PDF per chapter, or the chapters and their parts, in a folder beside the book. Your book itself is never changed.",
 ]
 
+# The same card on the new screens (31 Dec 2026: it sent people to "Home > Add books" and "Output > More",
+# which are not there). tests/test_welcome_new.py looks each quoted name up in the screens' own words.
+NEW_WELCOME_STEPS: list[str] = [
+    "Add a book: drop a PDF on the window, or press Ctrl+O. Split+ finds the chapters itself.",
+    "Answer the Questions at the left: only what Split+ is not sure of. Enter says yes, and brings the next one. "
+    "“Table” shows the whole book at once, “All parts” each kind of part.",
+    "Press Export (Ctrl+E): one PDF per chapter, or the chapters and their parts. You see the file names before anything is written. "
+    "Your book itself is never changed.",
+]
+NEW_WELCOME_TERMS: list[str] = [
+    "Questions: the few things Split+ is not sure about. Answer each once.",
+    "Look at: chapter starts Split+ is sure of and you have not seen yet. A glance is enough; you can also export without it.",
+    "Parts to look at: the theory, MCQs, exercises… found in each chapter, one chapter at a time.",
+    "After the chapters: old exam papers, practical work and appendices behind the last chapter. One switch saves all of it or none.",
+    "Front pages: the cover and the contents, before the first chapter. They are not saved unless you turn on “Front pages too” in the settings.",
+    "Bad pages: pages that look badly scanned (missing, blurred, cut off), worth scanning again.",
+    "Every key and every place is in the list behind “?”.",
+]
+
 # the order the welcome card lists the words in
 WELCOME_TERMS: list[str] = ["needs", "check", "fixed", "rescan", "front", "join", "chapterFile"]

@@ -91,6 +91,7 @@ class PartLayout(str, Enum):
 PAPERS_FOLDER = "Question Papers"
 SCHEMES_FOLDER = "Marking Schemes"
 UNNAMED_FOLDER = "Other parts"       # by part: the parts that have no name
+PICKED_FOLDER = "Picked parts"       # only the parts he picks: a folder of their own inside the book's folder
 
 
 @dataclass
@@ -133,11 +134,17 @@ class ExportOptions:
     # --- "Only the missing files" (19 Dec 2026): with overwrite, write just the files of this export
     # that are not in the book folder any more; every other file there stays exactly as it is.
     only_missing: bool = False
+    # --- "Only the parts I pick" (31 Dec 2026): the parts written, by their keys (export/picked.py), a file
+    # each or one PDF for each kind. () = the whole book. Nothing else is written: no record, no index.
+    picked: tuple[tuple[int, float, int], ...] = ()
+    picked_as: str = "part"           # "part" | "kind"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         if not d["only_missing"]:         # only said when used: every other record is as before
             del d["only_missing"]
+        if not d["picked"]:
+            del d["picked"], d["picked_as"]
         if PartLayout(self.part_layout) == PartLayout.CHAPTER:
             del d["part_layout"]
         return {k: (v.value if isinstance(v, Enum) else v) for k, v in d.items()}
@@ -164,6 +171,10 @@ class ExportOptions:
             PartLayout(self.part_layout)
         except ValueError:
             out.append(f"unknown setting for the part folders '{self.part_layout}' (use chapter, part or both)")
+        if self.picked_as not in ("part", "kind"):
+            out.append(f"unknown way to save the picked parts '{self.picked_as}' (use part or kind)")
+        if self.picked and (self.overwrite or self.only_missing):
+            out.append("picked parts are never written over other files")
         if not isinstance(self.max_mb, (int, float)) or self.max_mb < 0:
             out.append("the size cap must be 0 (no cap) or a positive number of MB")
         if "{num}" not in self.chapter_pattern and "{title}" not in self.chapter_pattern:

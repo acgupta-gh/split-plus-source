@@ -6,6 +6,7 @@ import QtQuick.Controls
 // Everything shown comes from app.work.front; what does not fit scrolls under the answers.
 Rectangle {
     id: root
+    readonly property var taker: app.takeName || ({on: false, reading: false})     // (takename.py)
     objectName: "workSide"
     implicitWidth: 276
     color: Press.panel
@@ -334,7 +335,24 @@ Rectangle {
                 }
             }
 
-            Label { visible: nameBox.visible; text: root.b.title || "Name" }
+            Item {
+                visible: nameBox.visible
+                width: parent.width
+                height: nameWords.implicitHeight           // (no taller for the button: a small window has no room to spare)
+                Label { id: nameWords; text: root.b.title || "Name" }
+                WorkButton {
+                    objectName: "workTakeName"
+                    anchors { right: parent.right; bottom: parent.bottom; bottomMargin: -1 }
+                    height: 24
+                    compact: true
+                    look: "quiet"
+                    on: root.taker.on
+                    text: "From the page"
+                    keys: "T"
+                    tip: "Press this, then the heading on the page: its words go into the box (T)"
+                    onClicked: { root.settle(); app.takeName.set(!root.taker.on) }
+                }
+            }
             Box {
                 id: nameBox
                 objectName: "workName"

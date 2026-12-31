@@ -30,7 +30,7 @@ from ..log import get_logger
 from ..models import BookPlan, FixKind, Section, SectionKind, SubSection, at_top, top_line
 from ..pagecopy import CannotRead, cannot_read, read_failed, system_fault
 from ..pageedits import PageEdits, open_source
-from . import asbook, compress, index, naming, pages, safewrite, textlayer
+from . import asbook, compress, index, naming, pages, picked, safewrite, textlayer
 from .options import (PAPERS_FOLDER, PRESETS, SCHEMES_FOLDER, UNNAMED_FOLDER, Compression, ExportOptions,
                       MidPage, PaperLayout, PartLayout, Preset)
 
@@ -184,6 +184,10 @@ class _Job:
     # "Both" (28 Dec 2026): this file is the same as that one, in the folder of its part. What is planned
     # for that one (his moves, the pages) holds for this one: only names and folder are its own
     twin: "_Job | None" = field(default=None, repr=False, compare=False)
+    # "Only the parts I pick" (export/picked.py): planned like the others, not written; and a file made of
+    # parts that stand in the list themselves
+    unsaved: bool = False
+    gathers: bool = False
 
     @property
     def sections(self) -> list[Section]:
@@ -372,12 +376,19 @@ def _whole_file_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path
 
 def _plan_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
     """The files this export writes."""
-    return [j for j in _all_jobs(plan, o, book, book_dir) if not j.left_out]
+    return [j for j in _all_jobs(plan, o, book, book_dir) if not j.left_out and not j.unsaved]
 
 
 def _all_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
-    """The same with the parts he left out, marked: the names of the parts beside them, and where
-    his moved pages land, are worked out as if they were written."""
+    """The same with the parts he left out, marked, and those he did not pick (export/picked.py)."""
+    if o.picked:
+        return picked.jobs(plan, o, book, book_dir)
+    return _book_jobs(plan, o, book, book_dir)
+
+
+def _book_jobs(plan: BookPlan, o: ExportOptions, book: str, book_dir: Path) -> list[_Job]:
+    """Every file of the book. The parts he left out are marked: the names of the parts beside them, and
+    where his moved pages land, are worked out as if they were written."""
     if o.whole_file:
         return _whole_file_jobs(plan, o, book, book_dir)
     secs = plan.sections
@@ -653,8 +664,8 @@ def _one_file(pieces: list[_Job], subs: list[SubSection]) -> _Job:
 
 def _each_part(jobs: Iterable[_Job]) -> list[_Job]:
     """The files, with those of "One file" taken apart into the parts they are made of. Each part
-    once: its second file ("Both") goes by the first."""
-    return [x for j in jobs if j.twin is None for x in (j.pieces or [j])]
+    once: its second file ("Both") goes by the first, and one PDF for each kind by the parts it is made of."""
+    return [x for j in jobs if j.twin is None and not j.gathers for x in (j.pieces or [j])]
 
 
 def _unique_stems(jobs: list[_Job], reserved: set[str], book_dir: Path) -> None:
@@ -1463,8 +1474,8 @@ def _check_page_edits(plan: BookPlan, jobs: list[_Job], o: ExportOptions) -> dic
 
 
 def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pages.PageFixes],
-                     cleaner: pages.Cleaner | None = None) -> None:
-    """Every part line he drew must sit in a white gap of its page AS IT WILL BE EXPORTED
+                     cleaner: pages.Cleaner | None = None, only: set[int] | None = None) -> None:
+    """(only = the chapters looked at, by id: those of the parts he picked.) Every part line he drew must sit in a white gap of its page AS IT WILL BE EXPORTED
     (the turn in force applied), measured with no reach: the line must already be in a gap.
     A page turned after its line was drawn has its print somewhere else, and a cut there
     would put the top of a printed line in one file and its bottom in the next.
@@ -1472,6 +1483,8 @@ def _check_hand_cuts(src: pymupdf.Document, plan: BookPlan, fixes: dict[int, pag
     lines), as the parts editor measures it; its cut is then settled in that picture."""
     from ..subsections import cutline
     for s in plan.sections:
+        if only is not None and id(s) not in only:
+            continue
         if not s.included or s.kind != SectionKind.CHAPTER or not any(x.by_hand for x in s.subsections):
             continue
         for n, (p0, y0, _p1, _y1, sub) in enumerate(chapter_parts(s, only_hand=True)):
@@ -1695,6 +1708,8 @@ def _record_stopped(run: _Run, status: ExportStatus, fp: str, o: ExportOptions, 
                     was: bytes | None) -> Path | None:
     """The export stopped half-way: the record says which files are new and which are the last
     export's. Never raises: the reason it stopped is what he must read."""
+    if o.picked:                     # (picked parts have no record)
+        return None
     try:
         if run.files:                # a first export too: "Only the missing files" can then go on from it
             run.kept = _still_there(run, old, [])            # nothing was taken away
@@ -1933,10 +1948,10 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                 raise _Refused("Nothing to export: no sections are ticked for export.")
             _set_recipes(plan, jobs)
             sources = _check_page_edits(plan, jobs, o)
-            left_out = sum(1 for j in _each_part(jobs) if j.left_out)
-            jobs = [j for j in jobs if not j.left_out]
-            if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts):
-                _check_hand_cuts(src, plan, fixes, cleaner)
+            left_out = 0 if o.picked else sum(1 for j in _each_part(jobs) if j.left_out)
+            jobs = [j for j in jobs if not j.left_out and not j.unsaved]
+            if MidPage(o.mid_page) == MidPage.CROP and (o.whole_file or o.subsection_files or o.drawn_parts or o.picked):
+                _check_hand_cuts(src, plan, fixes, cleaner, {id(s) for j in jobs if j.kind == "subsection" for s in j.sections} if o.picked else None)
             if o.overwrite and other_book_in(book_dir, fp):
                 raise _Refused(f"{book_dir} holds the files of another PDF. Nothing was written: "
                                "export with Keep both, or choose another folder.")
@@ -2024,12 +2039,13 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     run.warnings.append(f"Searchable text was not added: {run.ocr.failed}")
                 log.info("searchable text", extra={"pages": len(run.ocr.futures),
                                                    "ocr_seconds": round(run.ocr.seconds, 1)})
-            if o.subsection_files and MidPage(o.mid_page) == MidPage.CROP and not o.whole_file:
+            tops = {g.p0 for j in jobs if j.kind == "subsection" for g in j.segments if g.y0 <= 1e-6}
+            if (o.subsection_files or o.picked) and MidPage(o.mid_page) == MidPage.CROP and not o.whole_file:
                 for s in plan.sections:
                     parts = chapter_parts(s, rescans=plan.page_edits.replaced)
                     begins = [x[4] for x in parts if not part_left_out(s, x[4])] if len(parts) > 1 else []
                     for x in rescanned_guesses(s, plan.page_edits.replaced) if s.included else ():
-                        if not any(x is sub for sub in begins):
+                        if not any(x is sub for sub in begins) or (o.picked and x.start_page not in tops):
                             continue         # the page went to the part after it, or its part is left out
                         run.warnings.append(f"“{x.label}” begins at the top of page {x.start_page}: "
                                             "that page is your rescan, which is saved whole.")
@@ -2048,10 +2064,10 @@ def export_book(plan: BookPlan, source_pdf: Path, out_dir: Path, options: Export
                     stale = _going(run, old_files, o.whole_file, parts, changed=True)
                 run.kept = _still_there(run, old_files, gone + stale)
                 run.left = _left_behind(run, old_files, gone)
-            if o.index_file and run.files and not o.whole_file:
+            if o.index_file and run.files and not o.whole_file and not o.picked:
                 _write_index(run, book, o)
             run.current = MANIFEST_NAME
-            manifest = _write_manifest(run, ExportStatus.DONE, fp, o)
+            manifest = None if o.picked else _write_manifest(run, ExportStatus.DONE, fp, o)
             if gone:
                 _prune_old_files(run, gone)
         except _Cancelled:

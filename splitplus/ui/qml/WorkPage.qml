@@ -8,7 +8,9 @@ import QtQuick.Window
 // a refresh while the button is down never takes the thing he is pressing away.
 Item {
     id: root
+    readonly property var taker: app.takeName || ({on: false, reading: false})     // (takename.py)
     objectName: "workPage"
+    signal enlarge(int page, real fx, real fy)
     signal menuAsked(string key, int page, real y, var item, real x, real py)
 
     readonly property var work: app.work
@@ -233,6 +235,9 @@ Item {
                 small: tiny ? tiny.address : ""
                 smallAsk: tiny ? tiny.ask : 0
 
+                WheelHandler {               // the wheel on the page: it is shown over the whole screen, there
+                    onWheel: (ev) => { if (ev.angleDelta.y > 0 && large.shown) root.enlarge(large.page, point.position.x / parent.width, point.position.y / parent.height) }
+                }
                 Rectangle {
                     objectName: "workShade"
                     visible: line.visible && height > 0
@@ -258,7 +263,7 @@ Item {
                     property string downKey: ""
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    cursorShape: places ? Qt.CrossCursor : Qt.ArrowCursor
+                    cursorShape: root.taker.on ? Qt.IBeamCursor : places ? Qt.CrossCursor : Qt.ArrowCursor
                     onPressed: { root.settle(); downPage = large.page; downKey = root.key }
                     onDoubleClicked: {}
                     onClicked: function(ev) {
@@ -267,6 +272,8 @@ Item {
                         const y = Math.max(0, Math.min(1, ev.y / height))
                         if (ev.button === Qt.RightButton)
                             root.menuAsked("page", downPage, y, paperMouse, ev.x, ev.y)
+                        else if (root.taker.on)
+                            app.takeName.take(large.address, y)
                         else if (places)
                             root.work.goPlace(downPage, y < 0.06 ? 0 : y)
                     }
@@ -280,6 +287,7 @@ Item {
                         readonly property var one: (root.front.marks || [])[index] || null
                         property string downOn: ""
                         objectName: "workMark_" + index
+                        enabled: !root.taker.on
                         visible: one !== null && (!line.visible || Math.abs(one.y - line.at) > 0.03)
                         width: parent.width
                         height: 18
@@ -357,6 +365,7 @@ Item {
                     }
                     MouseArea {
                         id: grab
+                        enabled: !root.taker.on
                         objectName: "workGrab"
                         readonly property bool moves: !!root.front.lineMoves && large.shown
                         property real downY: 0
@@ -402,9 +411,23 @@ Item {
             }
             Words {
                 y: 24 + (large.page > 0 ? large.paper.height : root.bigH) + 8      // under a wide page, not far below it
-                width: parent.width
+                width: parent.width - larger.width - 8
                 height: 18
-                text: root.front.hint || ""
+                text: root.taker.reading ? "Reading the words…" : root.taker.on ? "Press the heading on the page: its words go into the name box. Esc: no." : root.front.hint || ""
+            }
+            WorkButton {
+                id: larger
+                objectName: "workEnlarge"
+                anchors.right: parent.right
+                y: 24 + (large.page > 0 ? large.paper.height : root.bigH) + 4
+                visible: large.page > 0
+                compact: true
+                look: "quiet"
+                iconName: "search"
+                text: "Enlarge"
+                keys: "Z"
+                tip: "Show this page over the whole screen (Z, or the wheel on the page)"
+                onClicked: root.enlarge(large.page, -1, -1)
             }
         }
     }

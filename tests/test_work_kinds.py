@@ -367,9 +367,9 @@ def test_open_at_marks_the_kind_of_the_part_there(pair):
 def test_the_menu_does_what_it_says_to_the_kind_it_was_asked_for(pair):
     k = pair.kinds
     items = {m["id"]: m for m in k.menu("Answers") if m["id"]}
-    assert list(items) == ["rename", "out", "cut", "one", "align", "other", "wholes", "undo", "redo"]
+    assert list(items) == ["rename", "out", "cut", "one", "align", "other", "only", "wholes", "undo", "redo"]
     assert items["out"]["text"] == "Leave out every “Answers”" and items["out"]["keys"] == "L"
-    assert [i for i, m in items.items() if m["on"]] == ["rename", "out", "cut", "wholes"]
+    assert [i for i, m in items.items() if m["on"]] == ["rename", "out", "cut", "only", "wholes"]
     k.setMark("Theory")
     k.menuDo("out")
     assert _row(k, "Answers")["saved"] == "Left out" and k.current["key"] == "Answers"

@@ -74,6 +74,7 @@ class PartsPlan(QObject):
         self._b = backend
         self._uid = -1
         self._rows: list[_Row] = []
+        self._only: set[int] | None = None        # the chapters looked at and changed; None = all (always, in this window)
         self._split: dict[str, set[str]] = {}      # kinds with a row for each printed heading
         self._current = -1
         self._model = DictListModel(["key", "name", "printed", "found", "cut", "out", "outText", "canLeave", "one", "canOne", "oneText", "differ", "differText", "changed",
@@ -99,6 +100,9 @@ class PartsPlan(QObject):
     def _sections(self) -> list[Section]:
         e = self._entry()
         return e.plan.sections if e is not None else []
+
+    def _mine(self, i: int) -> bool:
+        return self._only is None or i in self._only
 
     def _summary(self) -> str:
         if not self._rows:
@@ -129,6 +133,8 @@ class PartsPlan(QObject):
         out: dict[int, int] = {}
         rescans = self._b._whole_pages(e) if e is not None else ()
         for i, s in enumerate(e.plan.sections if e is not None else ()):
+            if not self._mine(i):
+                continue
             names = Counter(partnames.name_of(x).casefold() for x in partsout.files_of(s, rescans)
                             if x is not None and partnames.key_of(x) == kind)
             out[i] = max(names.values(), default=0)
@@ -142,7 +148,7 @@ class PartsPlan(QObject):
         votes: dict[str, dict[str, int]] = {}           # names: the guesses decide, his lines break ties
         cuts: dict[str, dict[bool, int]] = {}           # cut: the guesses only (his lines always cut)
         for i, s in enumerate(secs):
-            if s not in partnames.chapters_of([s]) or s.whole:
+            if not self._mine(i) or s not in partnames.chapters_of([s]) or s.whole:
                 continue
             for x in s.subsections:
                 k = partnames.row_key(x, self._split)
@@ -171,7 +177,7 @@ class PartsPlan(QObject):
         for r in rows.values():
             kind = partnames.kind_of_row(r.key)
             r.repeats = any(sum(1 for x in s.subsections if partnames.key_of(x) == kind) > 1
-                            for s in partnames.chapters_of(secs) if not s.whole)
+                            for i, s in enumerate(secs) if self._mine(i) and s.kind == SectionKind.CHAPTER and not s.whole)
             times = self._to_join(self._entry(), kind)
             r.several, r.most = [i for i, n in times.items() if n > 1], max(times.values(), default=0)
             r.one = r.was_one = kind in ones

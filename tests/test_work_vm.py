@@ -285,10 +285,12 @@ def test_a_page_that_cannot_be_the_start_is_refused_at_once_and_he_stays(d):
     assert w.front["draft"] and len(d.b.said) == n
 
 
-def test_a_chapter_begins_at_the_top_wherever_the_page_is_pressed(d):
+def test_a_chapter_begins_where_the_page_is_pressed(d):         # (until 31 Dec 2026: always at the page's top)
     d.chapter("Geometry")
     d.w.goPlace(18, 0.7)
-    assert (d.w.front["page"], d.w.front["y"]) == (18, 0.0)
+    assert d.w.front["page"] == 18 and abs(d.w.front["y"] - 0.7) < 0.05 and d.w.front["draft"]
+    d.w.goPage(18)
+    assert (d.w.front["page"], d.w.front["y"]) == (18, 0.0)      # a small page pressed: its top
 
 
 # ------------------------------------------------------------------- three at a time
@@ -556,7 +558,7 @@ def test_a_chapter_part_way_down_a_page_is_shown_there(desk):  # noqa: F811
     one.end_y = two.start_y = gap(5)
     d = desk(New, "a", plain(one, two), no_checks)
     f = d.chapter("Two")
-    assert (f["page"], f["y"], f["pageNote"], f["lineMoves"]) == (10, gap(5), "begins part-way down", False)
+    assert (f["page"], f["y"], f["pageNote"], f["lineMoves"]) == (10, gap(5), "begins part-way down", True)     # (its line moves, since 31 Dec 2026)
 
 
 # ------------------------------------------------------------------- while he works

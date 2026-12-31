@@ -114,6 +114,11 @@ def tails(chapters: str, parts: int, out: int, *, twice: bool, bookmarks: bool, 
     return said, only
 
 
+PICK_NOTHING = "Tick a part or a chapter first."
+PICK_NONE = "this book has no chapters to pick from"
+PICK_OWN = "single parts or chapters, in a folder of their own"
+
+
 def where_note(cond: str, path: str = "") -> str:
     return {"ask": "Files of this book are already there. You are asked what to do with them.",
             "keep": "Files are already there, so these go to a new folder beside it.",

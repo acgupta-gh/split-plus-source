@@ -457,6 +457,7 @@ def test_the_mark_of_an_export_made_before_this_still_fits(demo):
         r.pop("one_file")                                        # ... and 2.17 did not know it
         assert r.pop("back") is False                            # (nor these two, 30 Dec 2026)
         assert r.pop("end_said") is False
+        assert r.pop("start_said") is False                      # (31 Dec 2026)
     import json
     fixes = sorted([f.page, f.kind.value, f.rotate_degrees] for f in plan.fixes if f.applied)
     text = json.dumps([rows, pack(fixes), pack(plan.page_edits)], separators=(",", ":"))

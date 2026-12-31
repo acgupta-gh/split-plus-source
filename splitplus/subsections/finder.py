@@ -383,7 +383,7 @@ def _title_above(pl: PageLines, s: Section, ln: Line) -> Line | None:
 def _refine_starts(plan: BookPlan, pages: dict[int, PageLines]) -> None:
     order = sorted(plan.sections, key=lambda s: (s.start_page, s.start_y))
     for prev, s in zip(order, order[1:]):
-        if _adjacent(prev, s):
+        if _adjacent(prev, s) and not s.start_said:
             pl = pages.get(s.start_page)
             if pl is not None:
                 refine_start(prev, s, pl)

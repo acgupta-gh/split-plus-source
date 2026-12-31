@@ -61,12 +61,14 @@ from splitplus.ui.workpages import PagesWork
 from splitplus.ui.workvm import WorkScreen
 from splitplus.ui.workkinds import WorkKinds
 from splitplus.ui.worktable import WorkTable
-from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
+from splitplus.ui.terms import NEW_WELCOME_STEPS, NEW_WELCOME_TERMS, TERMS, WELCOME_STEPS, WELCOME_TERMS
 from splitplus.ui.settings import (IF_SPLIT_CHOICES, LAYOUT_CHOICES, MID_PAGE_CHOICES, NAMING_CHOICES, PART_LAYOUT_CHOICES,
                                    SIZE_CAP_CHOICES,
                                    Settings, bookmarks_supported, part_folders_supported)
 from splitplus.ui.exportvm import ExportCheck
 from splitplus.ui.settingsvm import OutputSettings
+from splitplus.engine.pages import text_rows
+from splitplus.ui.takename import TakeName
 from splitplus.ui.workers import Bridge, Lane
 from splitplus.ui import needs as needwords
 from splitplus.ui import bookstate, chapterticks
@@ -156,6 +158,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self._redo: dict[int, list[tuple]] = {}    # per book uid: (step, taken, dismissed) of each edit undone
         self._redo_aside: tuple | None = None      # (uid, steps) the edit being made cleared: back if it is refused
         self._export_parts = False       # ... and whether it writes the parts as files
+        self._export_picked = False      # ... or only the parts he picked
         self._join_note = ""             # what the last join warned of, until another edit
         self._line_moved: object = None  # the part line this edit moves (or the chapter whose lines): line_moved
         self._said = ""                  # the last notice of this turn of the window: _say_left_out adds to it
@@ -266,6 +269,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.workHomeVm = HomeScreen(self)         # no book in front, a folder, a book being read
         self.workPagesVm = PagesWork(self)         # All pages, Bad pages
         self.settingsVm = OutputSettings(self)     # ... what its settings page needs beyond these
+        self.takeNameVm = TakeName(self)           # a name taken from the page
         self.exportVm = ExportCheck(self)          # its export check; after workVm, which it reads
         self.workTableVm = WorkTable(self)         # ... its table of the whole book (Tab)
         self.workKindsVm = WorkKinds(self)         # ... and All parts, each kind once (W)
@@ -304,6 +308,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     partsPlan = Property(QObject, lambda s: s.partsPlanVm, constant=True)
     chapterStart = Property(QObject, lambda s: s.chapterStartVm, constant=True)
     work = Property(QObject, lambda s: s.workVm, constant=True)
+    takeName = Property(QObject, lambda s: s.takeNameVm, constant=True)
     workHome = Property(QObject, lambda s: s.workHomeVm, constant=True)
     workPages = Property(QObject, lambda s: s.workPagesVm, constant=True)
     exportCheck = Property(QObject, lambda s: s.exportVm, constant=True)
@@ -1393,6 +1398,8 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     # ---- first run and getting help (outsider audit #5, #6) -------------------------------
     terms = Property("QVariantMap", lambda s: dict(TERMS), constant=True)
     welcomeSteps = Property("QVariantList", lambda s: list(WELCOME_STEPS), constant=True)
+    newWelcomeSteps = Property("QVariantList", lambda s: list(NEW_WELCOME_STEPS), constant=True)
+    newWelcomeTerms = Property("QVariantList", lambda s: list(NEW_WELCOME_TERMS), constant=True)
     welcomeTerms = Property("QVariantList", lambda s: [TERMS[k] for k in WELCOME_TERMS], constant=True)
     isPreview = Property(bool, lambda s: s.preview, constant=True)
     offersNew = Property(bool, lambda s: s.new_screens or s.preview, constant=True)
@@ -1613,6 +1620,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.workHomeVm.shutdown()
         self.workPagesVm.shutdown()
         self.exportVm.shutdown()
+        self.takeNameVm.shutdown()
         self.settingsVm.shutdown()
         self.workTableVm.shutdown()
         self.workKindsVm.shutdown()
@@ -1653,6 +1661,22 @@ class PageProvider(QQuickImageProvider):
             self._paths.pop(uid, None)
             if doc is not None:
                 doc.close()
+
+    def text_of(self, uid: int, page: int) -> tuple[list, float, bool]:
+        """(the rows of the page's own text layer, what turns their size into a share of its height, whether the
+        page is a scan: one picture nearly as large as itself)."""
+        with self._lock:
+            doc = self._docs.get(uid)
+            if doc is None:
+                path = self.path_for(uid)
+                if not path:
+                    return [], 1.0, True
+                doc = self._docs[uid] = pymupdf.open(path)
+                self._paths[uid] = path
+            pg = doc[min(max(page, 1), doc.page_count) - 1]
+            whole = abs(pg.rect) or 1
+            scan = any(abs(pymupdf.Rect(i["bbox"]) & pg.rect) > 0.6 * whole for i in pg.get_image_info())
+            return text_rows(pg), 1.0 / (pg.rect.height or 1), scan
 
     def requestImage(self, id, size, requestedSize):  # noqa: A002
         """id = '<uid>/<page>' or '<uid>/<page>?rot=90' (the page as it will be, turned);

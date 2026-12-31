@@ -17,6 +17,7 @@ Rectangle {
     signal menuAsked(string key, var item, real x, real y)
     signal back()
     signal ask(string what)
+    signal enlarge(int page, real fx, real fy)
     function settle() {}                     // nothing here is typed
 
     readonly property var front: work.front || ({})
@@ -577,6 +578,9 @@ Rectangle {
             maps: root.asScanned ? ({}) : ({turns: app.pageTurns, cleans: app.pageCleans, sources: app.pageSources, tilts: app.pageTilts})
             // WorkThumb.asBook (PLAN4 3.1.2): a page with a rescan in its place, drawn from the book itself
             Component.onCompleted: if (large["asBook"] !== undefined) large["asBook"] = Qt.binding(() => root.asScanned)
+            WheelHandler {               // the wheel on the page: it is shown over the whole screen, there
+                onWheel: (ev) => { if (ev.angleDelta.y > 0 && large.shown) root.enlarge(large.page, point.position.x / parent.width, point.position.y / parent.height) }
+            }
             MouseArea {
                 anchors.fill: parent
                 acceptedButtons: Qt.RightButton

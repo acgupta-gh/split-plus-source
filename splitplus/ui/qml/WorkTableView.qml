@@ -15,6 +15,7 @@ FocusScope {
     signal menuAsked(string key, var item, real x, real y)
     signal back()
     signal ask(string what)
+    signal enlarge(int page, real fx, real fy)
 
     readonly property var mark: table ? table.mark : ({})
     readonly property var head: table ? table.head : ({})

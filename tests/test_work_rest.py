@@ -715,9 +715,9 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
         "all": "", "last": ""} | back
     assert said(w.menu(front["parts"][1]["key"], 0, 0.0)) == {
         "open": "", "rename": "F2", "right": "Enter", "endearlier": "Ctrl+Shift+Left", "endlater": "Ctrl+Shift+Right", "before": "Del",
-        "out": "L", "outall": "", "every": "W", "all": ""} | back
+        "out": "L", "outall": "", "every": "W", "only": "", "all": ""} | back
     page = {"here": "", "pg:start": "C", "pg:part": "P", "pg:right": "R", "pg:left": "Shift+R", "pg:over": "U", "pg:out": "L", "pg:straight": "",
-            "pg:replace": "", "pg:insert": "", "pg:earlier": "Alt+Left", "pg:later": "Alt+Right", "pg:open": "Enter", "pg:grid": "G"}
+            "pg:replace": "", "pg:insert": "", "pg:earlier": "Alt+Left", "pg:later": "Alt+Right", "pg:zoom": "Z", "pg:open": "Enter", "pg:grid": "G"}
     pages = {k: v for k, v in page.items() if k != "here"}
     back_pg, picks = {"pg:undo": "Ctrl+Z", "pg:redo": "Ctrl+Y"}, {"pg:all": "Ctrl+A", "pg:marked": ""}
     assert said(w.menu("page", s.start_page + 1, 0.3)) == page | {"large": ""} | back_pg
@@ -731,9 +731,9 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
     act(r, "table")
     assert said(b.workTable.menu("")) == {
         "open": "", "rename": "F2", "right": "Enter", "earlier": "", "later": "", "before": "Del", "joinnext": "J", "inside": "C", "out": "L",
-        "whole": "", "endhere": "", "all": ""} | back
+        "whole": "", "endhere": "", "zoom": "Z", "all": ""} | back
     act(r, "allParts")
-    assert said(b.workKinds.menu("")) == {"rename": "F2", "out": "L", "cut": "", "one": "", "align": "", "other": "", "wholes": ""} | back
+    assert said(b.workKinds.menu("")) == {"rename": "F2", "out": "L", "cut": "", "one": "", "align": "", "only": "", "other": "", "wholes": ""} | back
     act(r, "work")
 
     def bar(name):

@@ -50,9 +50,10 @@ def _without_number(text: str, number: str) -> str:
     return text[m.end():] if m and (m[2].strip() or m[1].lstrip("0") == number) else text
 
 
-def heading_on(path: str, page: int, turn: int = 0, paper: bool = False) -> tuple[str, str]:
+def heading_on(path: str, page: int, turn: int = 0, paper: bool = False, below: float = 0.0) -> tuple[str, str]:
     """(name, chapter number) the page prints as its heading; ("", "") when it has no text
-    layer or nothing on it stands out. `turn`: the quarter turns the page is exported with."""
+    layer or nothing on it stands out. `turn`: the quarter turns the page is exported with. `below`: only
+    what stands under this place (a start part-way down)."""
     try:
         doc = pymupdf.open(path)
     except (RuntimeError, ValueError, OSError) as ex:      # (pymupdf's own errors are RuntimeErrors)
@@ -77,8 +78,10 @@ def heading_on(path: str, page: int, turn: int = 0, paper: bool = False) -> tupl
     body = statistics.median(sizes)
     number, found = "", []
     for r in rows:
-        if r.y >= HEAD:
+        if r.y >= below + HEAD:
             break
+        if below > 0.0 and r.y < below - 0.005:
+            continue
         kind, no = classify(r.dense, r.readable, r.size / body) or ("", None)
         if letters(r.text) and _runs_on(r, beside, kind, no):
             continue
@@ -215,7 +218,7 @@ class ChapterStart(QObject):
         if len(e.plan.sections) == n:
             b._sel = was
 
-    def _start(self, e: "BookEntry", page: int) -> None:
+    def _start(self, e: "BookEntry", page: int, y: float = 0.0) -> None:
         b, plan = self._b, e.plan
         at = b._section_of(plan, page)
         why = f"Page {page} is in no {self._noun()}." if at < 0 else why_not_here(plan, page)
@@ -234,11 +237,13 @@ class ChapterStart(QObject):
             b._sel = was
             return
         new = plan.sections[at + 1]
+        if y > 0.0 and (page, y) < (new.end_page, new.end_y):
+            b._put_start(e, plan.sections[at], new, page, y)       # (part of the same Undo step)
         notes = ""
         if not named and page not in plan.page_edits.replaced:
             turn = sum(f.rotate_degrees for f in plan.fixes
                        if f.page == page and f.kind == FixKind.ROTATE and f.applied)
-            title, number = heading_on(plan.pdf_path, page, turn, plan.mode == BookMode.SAMPLE_PAPERS)
+            title, number = heading_on(plan.pdf_path, page, turn, plan.mode == BookMode.SAMPLE_PAPERS, y)
             new.title = title or new.title
             if number and new.kind == SectionKind.CHAPTER \
                     and not any(s.number == number and s.part == new.part for s in plan.sections if s is not new):
@@ -253,5 +258,5 @@ class ChapterStart(QObject):
         b._sel = at + 1
         b._refresh_plan()
         b.selectedSectionChanged.emit()
-        where = f"page {page}" if new.end_page == page else f"pages {page} to {new.end_page}"
+        where = f"page {page}, part-way down" if y > 0.0 else f"page {page}" if new.end_page == page else f"pages {page} to {new.end_page}"
         b.message.emit(f"“{b._name_of(new)}” is now a file of its own, {where}.{notes} Ctrl+Z undoes it.")

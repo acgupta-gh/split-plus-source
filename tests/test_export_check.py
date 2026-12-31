@@ -328,7 +328,7 @@ def test_the_words_of_the_cards_and_the_foot(desk):
     b, x = desk.b, desk.x
     desk.add("Book", left_out(book()))
     x.open("")
-    both, only = x.choices
+    both, only, _picked = x.choices
     assert both == {"id": "both", "text": "Chapters and parts", "tail": "3 chapters, 1 appendix and 5 parts, 2 left out", "count": "9 files",
                     "on": True, "can": True}
     assert only["tail"] == "parts stay as bookmarks inside" and only["count"] == "4 files" and not only["on"]
@@ -352,7 +352,7 @@ def test_a_book_without_parts_and_papers(desk):
     desk.add("Book", [ch(1, 6, "One", "1"), ch(7, 12, "Two", "2")])
     x = desk.x
     x.open("")
-    both, only = x.choices
+    both, only, _picked = x.choices
     assert not both["can"] and not both["on"] and only["on"] and both["tail"] == "no parts were found in this book"
     assert only["tail"] == "2 chapters" and x.layouts == []
     x.pick("both")

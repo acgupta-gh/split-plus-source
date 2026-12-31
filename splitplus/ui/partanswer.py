@@ -43,7 +43,8 @@ def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | 
     asked about again. old_names: his lines are from before "Competency-Based" was in the list
     (partnames.renew_name)."""
     now = {**(rules or {}), **partnames.rules_of(current)}
-    for cur, new in zip(current, found):
+    after = partnames.after_of(current)
+    for i, (cur, new) in enumerate(zip(current, found)):
         new.hand_only, new.dropped_parts = cur.hand_only, list(cur.dropped_parts or [])
         new.keep_whole = cur.keep_whole
         hand = [x for x in cur.subsections if x.by_hand]
@@ -59,7 +60,7 @@ def keep_hand_parts(current: list[Section], found: list[Section], rules: dict | 
             at_x = (x.start_page, round(x.start_y, 4), partnames.key_of(x))
             if at_x in sure:
                 x.certainty, x.answered = Certainty.SURE, sure[at_x]     # (what he answered is recorded at the export)
-        partnames.apply_rules(rest, {**now, **partnames.chapter_rules(cur)})
+        partnames.apply_rules(rest, {**partnames.rules_for(now, i in after), **partnames.chapter_rules(cur)})
         for x in rest:
             x.left_out = False
         new.subsections = sorted(hand + rest, key=lambda x: (x.start_page, x.start_y))

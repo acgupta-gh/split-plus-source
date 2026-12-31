@@ -15,9 +15,9 @@ from pathlib import Path
 
 from PySide6.QtCore import Slot
 
-from splitplus.export import export_book, ExportStatus, naming, Preset
-from splitplus.export.exporter import other_book_in, RECORD_BUSY
-from splitplus.export.options import ExportOptions, MidPage, PartLayout
+from splitplus.export import export_book, ExportStatus, naming, picked, Preset
+from splitplus.export.exporter import _plan_jobs, _Refused, other_book_in, RECORD_BUSY
+from splitplus.export.options import ExportOptions, MidPage, PartLayout, PICKED_FOLDER
 from splitplus.library import coc_export_target, corrections, held, parse_coc_name
 from splitplus.log import get_logger
 from splitplus.models import BookMode, BookPlan, Certainty, FixKind, SectionKind
@@ -80,6 +80,60 @@ class Exporting:
                 n += 1
             return book_dir.with_name(f"{book_dir.name} ({n})"), dataclasses.replace(opts, book_subfolder=False)
         return out_dir, opts
+
+    # ---- only the parts he picks (31 Dec 2026, export/picked.py) ----------------
+    def _parts_to_pick(self, e: BookEntry) -> list:
+        """Every part of this book that has a file of its own in a full export; [] = none, or it cannot be told."""
+        if not self._can_make_parts(e):
+            return []
+        book_dir = self._book_dir_for(e.plan.pdf_path, self._options(e, True))
+        try:
+            return picked.parts(e.plan, self._out_dir_for(e.plan.pdf_path, self._options(e, True))[1],
+                                self._book_name(e), book_dir / PICKED_FOLDER)
+        except (_Refused, naming.PathTooLong):
+            return []
+
+    @staticmethod
+    def _book_name(e: BookEntry) -> str:
+        return naming.safe_name(Path(e.plan.pdf_path).stem, "Book")
+
+    def _picked_jobs(self, e: BookEntry, keys, as_kind: bool):
+        """(folder, jobs, options) of an export of only these parts: "Picked parts" in the book's folder; where one of
+        the names is there already, "Picked parts (2)": nothing is ever written over, and the book's own export stays."""
+        _out, o = self._out_dir_for(e.plan.pdf_path, self._options(e, True))
+        o = dataclasses.replace(o, book_name=o.book_name or self._book_name(e), book_subfolder=False, index_file=False,
+                                picked=tuple(keys), picked_as="kind" if as_kind else "part")
+        there = self._book_dir_for(e.plan.pdf_path, self._options(e, True))
+        base, name = there, PICKED_FOLDER
+        try:
+            if other_book_in(there, e.plan.fingerprint):     # another PDF's export: beside it, never inside
+                base, name = there.parent, f"{PICKED_FOLDER} - {there.name}"
+        except held.Busy:
+            pass                             # (nothing in that folder is read or changed by this)
+        n = 1
+        while True:
+            folder = base / (name if n == 1 else f"{name} ({n})")
+            jobs = _plan_jobs(copy.deepcopy(e.plan), o, naming.safe_name(o.book_name, "Book"), folder)
+            if not any((Path(j.folder) / f"{j.stem}.pdf").exists() for j in jobs):
+                return folder, jobs, o
+            n += 1
+
+    def exportPicked(self, keys, as_kind: bool) -> None:
+        """Write only these parts. Everything the export check says stands there already: nothing is asked."""
+        why = self._export_blocker()
+        if why:
+            self.message.emit(why)
+            return
+        if self._demo:
+            self.message.emit("Demo mode: nothing is written. Start Split+ without --demo to export.")
+            return
+        e = self._entry()
+        try:
+            folder, _jobs, o = self._picked_jobs(e, keys, as_kind)
+        except (_Refused, naming.PathTooLong) as ex:
+            self.message.emit(str(ex))
+            return
+        self._start_export(e, "", (folder, o))
 
     def _export_target_text(self) -> str:
         e = self._entry()
@@ -380,9 +434,11 @@ class Exporting:
                 e.suggestions_said, plan.suggestions, before=e.recalled.answers if e.recalled is not None else None),
             "chapter_file": e.whole_file}
 
-    def _start_export(self, e: BookEntry, choice: str) -> None:
-        """Write one book on the export lane (the checks were done by the caller)."""
+    def _start_export(self, e: BookEntry, choice: str, only: tuple | None = None) -> None:
+        """Write one book on the export lane (the checks were done by the caller). only = (folder, options) of
+        the parts he picked: the book is then not exported (no history, no record, still "not exported")."""
         plan = copy.deepcopy(e.plan)       # he may keep editing while it writes
+        self._export_picked = only is not None
         there = self._book_dir_for(plan.pdf_path, self._options(e))
         self._export_note = ""
         try:
@@ -393,8 +449,8 @@ class Exporting:
             choice = "keep"                # another PDF's files: a new folder, theirs untouched (F3)
             self._export_note = (f"{os.path.normpath(str(there))} holds the files of another PDF with "
                                  "the same name, so these went to a new folder.")
-        out_dir, options = self._resolve_existing(plan.pdf_path, self._options(e), choice)
-        lib = None if e.whole_file else self.library()    # a chapter file is not a book of the history
+        out_dir, options = only or self._resolve_existing(plan.pdf_path, self._options(e), choice)
+        lib = None if e.whole_file or only else self.library()    # a chapter file is not a book of the history
         self._export_uid = e.uid
         self._export_edits = e.edits     # what this export covers (later edits stay unexported)
         try:
@@ -425,7 +481,7 @@ class Exporting:
             tell(f, text)
 
         try:
-            record = self._record_of(e, plan)
+            record = None if only else self._record_of(e, plan)
         except Exception:  # noqa: BLE001  the files come first: they are written without it
             log.exception("what he decided could not be put in a record", extra={"book": e.name})
             record = None
@@ -651,7 +707,7 @@ class Exporting:
                 text += " " + self._export_note
             text = batchwords.with_warnings(text, result.warnings)
             e = self.entry_by_uid(uid)
-            if e:
+            if e and not self._export_picked:
                 e.exported_to = folder
                 e.exported_edits, e.exported_key, e.went_back = self._export_edits, self._export_key, False
                 e.exported_parts = self._export_parts

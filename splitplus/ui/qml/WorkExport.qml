@@ -21,6 +21,9 @@ Rectangle {
     readonly property var main: check.main || ({})
     readonly property var progress: check.progress || ({})
     readonly property bool writing: check.stage === "writing"
+    readonly property bool picking: check.picking === true && !writing     // only the parts he picks
+    property bool showsPick: true            // ... with the ticks at the right, or what is open in the book
+    readonly property var pickAs: check.pickAs || []
     readonly property bool narrow: width < 1180
     readonly property int side: narrow ? 24 : 32
     readonly property int fourRows: 104      // the names never get less room than this: the left side scrolls first
@@ -32,6 +35,7 @@ Rectangle {
     Component.onCompleted: arrive()
     onKeysOnChanged: if (keysOn) arrive()
     onVisibleChanged: if (visible) { arrive(); left.contentY = 0; names.scroll("home") }
+    onPickingChanged: { showsPick = true; ticks.reset() }
     onWritingChanged: { if (writing) writingAt = Date.now(); else arrive() }
 
     // ---- what the buttons and keys do
@@ -74,12 +78,18 @@ Rectangle {
             return true
         }
         if (k === Qt.Key_Home || k === Qt.Key_End) { names.scroll(k === Qt.Key_Home ? "home" : "end"); return true }
+        if (picking && showsPick && (k === Qt.Key_Up || k === Qt.Key_Down)) { ticks.step(k === Qt.Key_Up ? -1 : 1, 0); return true }
+        if (picking && showsPick && (k === Qt.Key_Left || k === Qt.Key_Right)) { ticks.step(0, k === Qt.Key_Left ? -1 : 1); return true }
+        if (picking && showsPick && k === Qt.Key_Space) { if (!held) ticks.toggle(); return true }
+        if (picking && k === Qt.Key_K) { if (!held) root.check.pickSaveAs(root.pickAs[0].on ? "kind" : "part"); return true }
+        if (picking && k === Qt.Key_Tab) { if (!held) showsPick = !showsPick; return true }
         if (k === Qt.Key_Up || k === Qt.Key_Down) { if (!held && !writing) cards.step(k === Qt.Key_Up ? -1 : 1); return true }
         if (k === Qt.Key_Left || k === Qt.Key_Right) {
-            if (!held && !writing && folders.visible) folders.step(k === Qt.Key_Left ? -1 : 1)
+            if (!held && picking) saveAs.step(k === Qt.Key_Left ? -1 : 1)
+            else if (!held && !writing && folders.visible) folders.step(k === Qt.Key_Left ? -1 : 1)
             return true
         }
-        if (ev.text === "1" || ev.text === "2") { if (!held && !writing) cards.pick(parseInt(ev.text) - 1); return true }
+        if (ev.text === "1" || ev.text === "2" || ev.text === "3") { if (!held && !writing) cards.pick(parseInt(ev.text) - 1); return true }
         return false
     }
 
@@ -174,6 +184,17 @@ Rectangle {
                     options: root.layouts
                     enabled: !root.writing
                     onPicked: (id) => root.check.layout(id)
+                }
+
+                Label { text: "Save them as"; visible: saveAs.visible }
+                WorkSegments {
+                    id: saveAs
+                    objectName: "workPickAs"
+                    visible: count > 0
+                    width: parent.width
+                    options: root.pickAs
+                    enabled: !root.writing
+                    onPicked: (id) => root.check.pickSaveAs(id)
                 }
 
                 Label { text: "Where" }
@@ -281,13 +302,31 @@ Rectangle {
         id: right
         objectName: "workExportRight"
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-        width: root.narrow ? 400 : 480
+        width: root.picking && root.showsPick ? (root.narrow ? 520 : 600) : root.narrow ? 400 : 480
         color: Press.panel
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.RightButton; onClicked: (e) => root.menuAsked("", -1, right, e.x, e.y) }
         Rectangle { width: 1; height: parent.height; color: Press.line }
 
+        WorkSegments {                       // the ticks, or what is open in the book
+            id: sides
+            objectName: "workPickSides"
+            visible: root.picking
+            x: 24
+            y: 20
+            width: parent.width - 48
+            options: [{id: "ticks", text: "Pick parts and chapters", on: root.showsPick}, {id: "lines", text: "Before you export", on: !root.showsPick}]
+            onPicked: (id) => root.showsPick = id === "ticks"
+        }
+        WorkPickParts {
+            id: ticks
+            visible: root.picking && root.showsPick
+            check: root.check
+            anchors { left: parent.left; right: parent.right; top: h2.bottom; bottom: buttons.top; leftMargin: 20; rightMargin: 12; topMargin: 8; bottomMargin: 12 }
+            onMenuAsked: (row, item, x, y) => root.menuAsked("pick", row, item, x, y)
+        }
         Text {
             id: h2
+            opacity: root.picking ? 0 : 1
             x: 24
             y: 24
             text: "Before you export"
@@ -298,6 +337,7 @@ Rectangle {
         }
         WorkLines {
             id: lines
+            visible: !(root.picking && root.showsPick)
             objectName: "workExportLines"
             anchors { left: parent.left; right: parent.right; top: h2.bottom; bottom: buttons.top; leftMargin: 24; rightMargin: 24; topMargin: 8; bottomMargin: 12 }
             lines: root.check.lines
@@ -347,15 +387,15 @@ Rectangle {
                         id: doing
                         objectName: "workExportDoing"
                         anchors { left: parent.left; right: stopButton.left; rightMargin: 10; verticalCenter: stopButton.verticalCenter }
-                        text: root.progress.stopping === true ? "Stopping…" : root.progress.text || ""
+                        text: root.progress.stopping === true ? "Stopping…" : (root.progress.text || "") + (root.progress.left ? ", " + root.progress.left : "")
                         elide: Text.ElideRight
                         font.family: Press.font
                         font.pixelSize: Press.body
                         color: Press.ink
                         HoverHandler { id: overDoing }
-                        ToolTip.visible: overDoing.hovered && (root.progress.tip || "") !== ""
+                        ToolTip.visible: overDoing.hovered && ToolTip.text !== ""
                         ToolTip.delay: 600
-                        ToolTip.text: root.progress.tip || ""
+                        ToolTip.text: doing.truncated ? doing.text : root.progress.tip || ""
                     }
                     WorkButton {
                         id: stopButton

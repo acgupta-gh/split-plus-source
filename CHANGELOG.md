@@ -4,6 +4,24 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.23.0] - 2026-12-31
+
+All of this is on the new screens.
+
+- **Export only what you pick.** Export > "Only what I pick" opens a table of ticks: chapters down the side, kinds of part
+  across the top, and whole chapters too. Each picked part becomes a file of its own that carries its chapter's name, or one
+  PDF for each kind. They go into a folder of their own; your full export is not touched.
+- **A chapter can start part-way down a page.** Press the place on the large page, or use Shift+Up and Shift+Down. The line
+  goes to the nearest white space, never through print. The chapter before then ends there. It works for a new chapter and in
+  the table too, is one step for Ctrl+Z, and is remembered for the book. Only one chapter can begin on a page.
+- **Enlarge a page:** Z, the mouse wheel, or the button under it. The line can be placed there too.
+- **Take a name from the page:** press T, then the heading. Its words go into the name box; Enter keeps them.
+- **The export says about how long it still needs.**
+- **All parts counts the chapters only.** What comes after the last chapter has rows and a switch of its own.
+- **The Welcome guide describes the new screens.**
+- "Show it large" in All pages is now called "Show it with its chapter".
+- Checks: full (tools.checks)
+
 ## [2.22.0] - 2026-12-31
 
 - **Open books are looked at again for parts.** When an update of Split+ finds more parts, books that are still open get

@@ -22,7 +22,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 from PySide6.QtTest import QTest
 
 from splitplus.ui.app import create_app
-from splitplus.ui.terms import TERMS, WELCOME_STEPS, WELCOME_TERMS
+from splitplus.ui.terms import NEW_WELCOME_STEPS, NEW_WELCOME_TERMS
 
 QML = Path(__file__).parent.parent / "splitplus" / "ui" / "qml"
 KEYS_FILE = Path(os.environ.get("SPLITPLUS_KEYS_FILE") or QML / "WorkKeys.qml")
@@ -51,8 +51,8 @@ class App(QObject):
     legalText = Property(str, lambda s: "© 2026 AC GUPTA. Split+ is free software under the GNU Affero General Public License "
                          "version 3 (AGPL-3.0), with NO WARRANTY. " + "The licences are in the program folder. " * 3, constant=True)
     sourceUrl = Property(str, lambda s: "https://example.invalid/split-plus-source", constant=True)
-    welcomeSteps = Property("QVariantList", lambda s: list(WELCOME_STEPS), constant=True)
-    welcomeTerms = Property("QVariantList", lambda s: [TERMS[k] for k in WELCOME_TERMS], constant=True)
+    newWelcomeSteps = Property("QVariantList", lambda s: list(NEW_WELCOME_STEPS), constant=True)
+    newWelcomeTerms = Property("QVariantList", lambda s: list(NEW_WELCOME_TERMS), constant=True)
 
     @Slot()
     def checkForUpdates(self): self.calls.append("checkForUpdates")
@@ -309,8 +309,8 @@ def test_closed_any_way_the_welcome_counts_as_seen(s, way):
 @pytest.mark.parametrize("size", SIZES)
 def test_the_whole_welcome_can_be_read(s, size):
     s.open("workWelcomeBox", size)
-    assert [s.item(f"workWelcomeStep_{i}").property("text") for i in range(3)] == WELCOME_STEPS
-    assert s.item(f"workWelcomeTerm_{len(WELCOME_TERMS) - 1}").property("text") == TERMS[WELCOME_TERMS[-1]]
+    assert [s.item(f"workWelcomeStep_{i}").property("text") for i in range(3)] == NEW_WELCOME_STEPS
+    assert s.item(f"workWelcomeTerm_{len(NEW_WELCOME_TERMS) - 1}").property("text") == NEW_WELCOME_TERMS[-1]
     area = s.item("workWelcomeScroll")
     end = area.property("contentHeight") - area.height()
     for _ in range(20):
@@ -382,7 +382,7 @@ def test_with_the_real_backend(qapp, browser, tmp_path):
 
 # ---------------------------------------------------------------- the list of keys: every key the screens take
 NAME = {"Return": "Enter", "Enter": "Enter", "Escape": "Esc", "Backtab": "Shift+Tab", "PageUp": "PgUp", "PageDown": "PgDn",
-        "F10": "Shift+F10", "Question": "?"}
+        "F10": "Shift+F10", "Question": "?", "Plus": "+", "Minus": "-", "Equal": "+"}
 TYPING = {"Backspace", "F35"}                # takes back a digit typed; the end of a run of keys
 
 

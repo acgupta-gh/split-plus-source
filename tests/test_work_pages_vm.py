@@ -582,7 +582,7 @@ def test_the_menu_of_one_page_and_of_three(desk):
     assert d.texts(one) == [
         "A new chapter begins here", "A part begins here", "", "Turn right", "Turn left", "Turn upside down", "Leave the page out", "",
         "Straighten by hand", "Use a rescan instead", "Put a rescanned page in after it", "Move earlier", "Move later", "",
-        "Show it large", "Open its chapter", "", "Pick all pages", "Pick the ones that look sideways", "Pick only this one", "", "Undo", "Redo"]
+        "Show it with its chapter", "Enlarge", "Open its chapter", "", "Pick all pages", "Pick the ones that look sideways", "Pick only this one", "", "Undo", "Redo"]
     off = [m["text"] for m in one if m["text"] and not m["on"]]
     assert off == ["Pick the ones that look sideways", "Pick only this one", "Undo", "Redo"]
     vm.pick(8, True, False)
@@ -590,7 +590,7 @@ def test_the_menu_of_one_page_and_of_three(desk):
     assert d.picked() == [6, 7, 8] and vm.front["page"] == 7
     assert "Turn right (3 pages)" in d.texts(many) and "Leave out (3 pages)" in d.texts(many)
     grey = [m for m in many if m["keys"] == ONE_ONLY]
-    assert len(grey) == 9 and not any(m["on"] for m in grey)
+    assert len(grey) == 10 and not any(m["on"] for m in grey)
     vm.menuDo("pg:over")
     assert d.b.pageTurns == {"2": 180, "6": 180, "7": 180, "8": 180} and d.steps() == 1
     beside = vm.menu(0, "pages")

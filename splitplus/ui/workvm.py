@@ -19,7 +19,7 @@ from splitplus.library import learned
 from splitplus.log import get_logger
 from splitplus.models import Certainty, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, workparts, workrows as rows_
+from splitplus.ui import chapterticks, startplace, workparts, workrows as rows_
 from splitplus.ui.backend_common import CHAPTER_FILE_STAYS, PAGES_WOULD_BE_LOST, _touch
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partrows import hold
@@ -427,8 +427,8 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
         """The book is being exported: the app says so, and nothing is changed."""
         return self.b._answers_wait()
 
-    def _start_ok(self, s: Section, page: int) -> bool:
-        """May this chapter begin at the top of `page`? Said at once, in the words the move itself uses."""
+    def _start_ok(self, s: Section, page: int, y: float = 0.0) -> bool:
+        """May this chapter begin on `page`, at its top or part-way down? Said at once, in the words the move itself uses."""
         plan, name = self.e.plan, self.b._name_of(s)
         i = index_of(plan, s)
         before = plan.sections[i - 1] if i > 0 else None
@@ -440,22 +440,24 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
         elif before is not None and page <= before.start_page:
             self.say(f"Page {page} is where “{self.b._name_of(before)}” starts (page {before.start_page}) or before. "
                      "To make the two one file, use Join with the one before.")
-        elif page > s.start_page and not (before is not None and _touch(before, s)):
+        elif (page > s.start_page or y > 0.0) and not (before is not None and _touch(before, s)):
             self.say(PAGES_WOULD_BE_LOST)                # as the move itself says; so Enter is never offered for it
         elif before is not None and page <= before.end_page and not _touch(before, s):
             self.say(f"“{self.b._name_of(before)}” has page {page}. The first page in no file is {before.end_page + 1}.")
+        elif (page, y) >= (s.end_page, s.end_y):
+            self.say(startplace.NOTHING_BELOW)
         else:
             return True
         return False
 
-    def _move_start(self, at: At, page: int) -> bool:
-        """The chapter begins at `page`: the move, "yes, it starts here" and the tick, all in one Undo step."""
+    def _move_start(self, at: At, page: int, y: float = 0.0) -> bool:
+        """The chapter begins at this place: the move, "yes, it starts here" and the tick, all in one Undo step."""
         b, e, s = self.b, self.e, at.sec
 
         def do() -> None:
             self._select(s)
-            b.moveStartTo(page)
-            if s.start_page == page and s.start_y == 0.0:
+            b.placeStart(page, y)
+            if (s.start_page, s.start_y) == (page, y):
                 learned.answer(s)
                 s.why = ""
                 chapterticks.tick(e, s)
@@ -665,15 +667,12 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
 
     @Slot(int, float)
     def goPlace(self, page: int, y: float) -> None:
-        """A press, or the line let go, on the large page. A chapter begins at a page's top only."""
+        """A press, or the line let go, on the large page: the white gap there (startplace.py, for a chapter)."""
         if not self._ready() or self.at.kind in ("page", "look", "parts"):
             return
         if self.one_chapter():
             return self._new_here(True, page, y)
-        part = self.at.kind == "part" or self.at.kind == "new" and self.at.what == "part"
-        unplaced = self.at.kind == "missing" and not self.at.page and self.draft is None
-        if part or unplaced or page != self.place()[0]:
-            self._try(page, y if part else 0.0)
+        self._try(page, y, exact=True)
 
     @Slot(int)
     def step(self, by: int) -> None:
@@ -689,14 +688,28 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
 
     @Slot(int)
     def lineStep(self, by: int) -> None:
-        if not self._ready() or not by or self.at.kind != "part" and not (self.at.kind == "new" and self.at.what == "part"):
+        if not self._ready() or not by or self.at.kind in ("page", "look", "parts"):
             return
+        if self.at.kind != "part" and self.at.what != "part":
+            return self._start_step(by)
         if self.at.kind == "part" and self._is_top(self.at):
             return self.say(FIRST_HERE)
         to = self.lines.on(self.e, self.at.sec, self.at.obj).next_gap(*self.place(), by)
         if to is None:
             return self.say(FIRST_HERE)
         self._try(*to)
+
+    def _start_step(self, by: int) -> None:
+        """Shift+Up / Shift+Down on a chapter: its line goes to the next white gap."""
+        page, y = self.place()
+        if not page or not self._front["lineMoves"]:
+            return
+        try:
+            to = startplace.next_gap(self.lines.on(self.e, self.at.sec), page, y, by, self.e.plan.page_count)
+        except Exception as ex:  # noqa: BLE001
+            return self.say(f"Page {page} could not be read to find the white space between lines ({ex}).")
+        if to is not None:
+            self._try(*to, exact=True)
 
     @Slot(str, result=bool)
     def typePage(self, text: str) -> bool:
@@ -715,13 +728,14 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
     def _is_top(self, at: At) -> bool:
         return at.obj is None or partnames.at_top(at.sec, at.obj)
 
-    def _try(self, page: int, y: float) -> None:
-        """Show the start, the part or the new one at this place. Nothing is changed in the book."""
+    def _try(self, page: int, y: float, exact: bool = False) -> None:
+        """Show the start, the part or the new one at this place. Nothing is changed in the book. `exact`: a place on
+        the page he pointed at (else the page only: a chapter's own page is then where it stands on it)."""
         at, plan = self.at, self.e.plan
         if at.kind == "end":
             at = of_section(at.sec)
         to = self._part_place(at, page, y) if at.kind == "part" or at.kind == "new" and at.what == "part" \
-            else self._start_place(at, page)
+            else self._start_place(at, page, y, exact)
         if to is None:
             return self.told.emit()                      # refused, and said why: the line and the box go back
         if at.kind == "new":
@@ -732,17 +746,26 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
         assert 1 <= to[0] <= plan.page_count
         self._show(at)
 
-    def _start_place(self, at: At, page: int) -> tuple[int, float] | None:
+    def _start_place(self, at: At, page: int, y: float = 0.0, exact: bool = False) -> tuple[int, float] | None:
+        own = None if at.kind in ("missing", "new") else at.sec
+        if own is not None and exact and not startplace.part_way(self.e, own) and page == at.page:
+            return at.page, at.y                         # (a paper begins with its page)
+        if 1 <= page <= self.e.plan.page_count and exact and (page, y) != (at.page, at.y):
+            to, why = startplace.spot(self.lines.on(self.e, at.sec), self.e, own, page, y)
+            if to is None:
+                self.say(why)
+                return None
+            page, y = to
         if at.kind in ("missing", "new"):
             if 1 <= page <= self.e.plan.page_count:
-                return page, 0.0
+                return page, y
             self.say(f"The book has pages 1 to {self.e.plan.page_count}.")
         elif at.sec is not None and at.sec.kind == SectionKind.FRONT_MATTER:
             self.say("The front pages end where the first one after them starts. Move that one.")
-        elif at.sec is not None and page == at.page:     # back to where it is, part-way down or not
+        elif at.sec is not None and page == at.page and not exact:     # back to where it is, part-way down or not
             return at.page, at.y
-        elif at.sec is not None and self._start_ok(at.sec, page):
-            return page, 0.0
+        elif at.sec is not None and self._start_ok(at.sec, page, y):
+            return page, y
         return None
 
     def _part_place(self, at: At, page: int, y: float) -> tuple[int, float] | None:

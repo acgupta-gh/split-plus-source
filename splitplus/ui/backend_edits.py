@@ -20,7 +20,7 @@ from splitplus.library import learned
 from splitplus.log import get_logger
 from splitplus.models import BookMode, Certainty, FixKind, PageFix, Section, SectionKind
 from splitplus.subsections import partnames
-from splitplus.ui import bookstate, chapterticks, pagesteps, partsout
+from splitplus.ui import bookstate, chapterticks, pagesteps, partsout, turnedparts
 from splitplus.ui.backend_common import (_plural, _rehome_parts, _touch, CHAPTER_FILE_STAYS, EditsStep,
                                          PAGES_WOULD_BE_LOST, TABLE_STEP)
 from splitplus.ui.books import BookEntry
@@ -404,6 +404,45 @@ class PlanEdits:
             text += f"; “{self._name_of(prev)}” ends on page {prev.end_page}"
         self.message.emit(text + ". Ctrl+Z undoes it.")
 
+    @staticmethod
+    def _put_start(e: "BookEntry", prev: Section, s: Section, page: int, y: float) -> None:
+        """The boundary itself, with the parts and ticks beside it."""
+        was, old = [(x, chapterticks.place(x)) for x in (s, prev)], s.start_page
+        s.start_page, s.start_y, s.start_said, s.source = page, y, True, "manual"
+        prev.end_page, prev.end_y = (page, y) if y > 0.0 else (page - 1, 1.0)
+        s.why = turnedparts._without_part_way(s.why, old)
+        _rehome_parts(prev, s)
+        for x, at in was:
+            chapterticks.moved(e, x, at)
+
+    @Slot(int, float)
+    def placeStart(self, page: int, y: float) -> None:
+        """The selected section starts at this place of the page, 0 = its top; the one before ends there. The new
+        screens' (startplace.py found the white gap). Its place is his then: no search measures it again."""
+        e, s = self._entry(), self._section()
+        if not e or not s or (page, y) == (s.start_page, s.start_y):
+            return
+        if y <= 0.0 and page != s.start_page:
+            return self.moveStartTo(page)
+        if self._exporting_now(e) or self._chapter_file_refuses():
+            return
+        prev, name = e.plan.sections[self._sel - 1] if self._sel > 0 else None, self._name_of(s)
+        if prev is None or not _touch(prev, s):
+            return self.message.emit(PAGES_WOULD_BE_LOST)
+        first = (prev.start_page + 1, 0.0) if y <= 0.0 else (prev.start_page, prev.start_y)
+        if (page, y) < first or y > 0.0 and (page, y) <= first:
+            return self.message.emit(f"“{self._name_of(prev)}” would have nothing left. "
+                                     "To make the two one file, use Join with the one before.")
+        if (page, y) >= (s.end_page, s.end_y):
+            return self.message.emit(f"“{name}” would have nothing left: it ends on page {s.end_page}.")
+        self._remember(f"moving the start of “{name}”")
+        self._put_start(e, prev, s, page, y)
+        self._refresh_plan()
+        self.selectedSectionChanged.emit()
+        where = "part-way down" if y > 0.0 else "at the top of"
+        self.message.emit(f"“{name}” now begins {where} page {page}; “{self._name_of(prev)}” ends "
+                          + (f"there, on page {page}" if y > 0.0 else f"on page {prev.end_page}") + ". Ctrl+Z undoes it.")
+
     @Slot(int)
     def moveEndTo(self, page: int) -> None:
         """The selected section ends on `page`; the one after starts on the page after."""
@@ -520,7 +559,7 @@ class PlanEdits:
                 return False
             elif neighbour is not None and new <= neighbour.end_page:
                 return False
-            s.start_page, s.start_y = new, 0.0
+            s.start_page, s.start_y, s.start_said = new, 0.0, False
             if neighbour is not None:
                 _rehome_parts(neighbour, s)
         else:
@@ -530,7 +569,7 @@ class PlanEdits:
             if neighbour is not None and _touch(s, neighbour):
                 if new + 1 > neighbour.end_page:
                     return False
-                neighbour.start_page, neighbour.start_y = new + 1, 0.0
+                neighbour.start_page, neighbour.start_y, neighbour.start_said = new + 1, 0.0, False
             elif delta < 0:          # nothing after would take the pages it lets go of
                 self.message.emit(PAGES_WOULD_BE_LOST)
                 return False

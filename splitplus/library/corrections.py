@@ -46,14 +46,16 @@ class Start:
     certainty: str = "sure"
     source: str = ""
     number: str | None = None          # its printed number; None = recorded before 2.14.3, not known
+    said: bool = False                 # he put it at this very place on its page (31 Dec 2026)
 
     @classmethod
     def of(cls, section: Any) -> "Start":
         kind = getattr(section.kind, "value", section.kind)
         cert = getattr(section.certainty, "value", section.certainty)
         return cls(int(section.start_page), str(kind), str(section.title or ""),
-                   round(float(getattr(section, "start_y", 0.0) or 0.0), 3), str(cert),
-                   str(getattr(section, "source", "") or ""), str(getattr(section, "number", "") or "").strip())
+                   round(float(getattr(section, "start_y", 0.0) or 0.0), 5 if getattr(section, "start_said", False) else 3),
+                   str(cert), str(getattr(section, "source", "") or ""), str(getattr(section, "number", "") or "").strip(),
+                   bool(getattr(section, "start_said", False)))
 
 
 def starts_of(sections: Iterable[Any], included_only: bool = False) -> list[Start]:

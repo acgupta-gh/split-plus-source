@@ -33,6 +33,12 @@ def group(sections: list[Section]) -> list[int]:
     return list(range(i, len(sections))) if any(s.kind == SectionKind.CHAPTER for s in sections[:i]) else []
 
 
+def saves(sections: list[Section]) -> str:
+    """The switch of the group: "all" | "some" | "none" of it is saved; "" = there is no such group."""
+    on = [sections[i].included for i in group(sections)]
+    return "" if not on else "all" if all(on) else "some" if any(on) else "none"
+
+
 def can_end(plan: BookPlan, i: int) -> bool:
     """May the chapters be said to end with row i? Not where they do already, nor in a book of papers."""
     secs = plan.sections
@@ -81,4 +87,4 @@ def mark_from_list(plan: BookPlan) -> bool:
     return True
 
 
-__all__ = ["TITLE", "is_after", "group", "can_end", "end_at", "said_end", "mark_from_list"]
+__all__ = ["TITLE", "is_after", "group", "saves", "can_end", "end_at", "said_end", "mark_from_list"]

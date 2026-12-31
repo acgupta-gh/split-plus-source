@@ -164,7 +164,7 @@ def test_the_marked_row_says_what_its_boxes_and_buttons_are(desk):
     assert (m["number"], m["name"], m["start"], m["end"]) == ("3", "Functions", "11", "14")
     assert m["canNumber"] and m["canName"] and m["canStart"] and m["canEnd"]
     assert m["main"] == {"text": "Yes, it starts here", "keys": "Enter", "id": "yes"} and m["no"] == "No, join it to the one before"
-    assert (p["page"], p["lineText"], p["line"], p["lineMoves"], p["note"]) == (11, "Chapter 3 begins", True, False, "begins at the top")
+    assert (p["page"], p["lineText"], p["line"], p["lineMoves"], p["note"]) == (11, "Chapter 3 begins", True, True, "begins at the top")      # (its line moves since 31 Dec 2026)
     assert [(x["page"], x["label"], x["canPress"]) for x in p["near"]] == [(10, "Before", True), (12, "Next", True), (13, "Then", True)]
     d.go("Front pages")
     m = d.t.mark
@@ -488,8 +488,12 @@ def test_a_line_step_leaves_the_page_at_its_ends(desk):
     assert d.said[-1] == "Nothing of this chapter is below that line." and d.t.page["page"] == 26
     d.go("Vectors")
     d.t.escape()
-    d.t.lineStep(1), d.t.draftPlace(0.5)
-    assert not d.t.mark["draft"], "a chapter begins at the top of a page"
+    d.t.draftPlace(0.5)                                   # (until 31 Dec 2026 a chapter began at the top of a page only)
+    assert d.t.mark["draft"] and 0.4 < d.t.page["y"] < 0.6
+    d.t.escape()
+    d.t.lineStep(1)
+    assert d.t.mark["draft"] and 0 < d.t.page["y"] < 0.4
+    d.t.escape()
 
 
 # ---------------------------------------------------------------- yes and no
@@ -967,7 +971,8 @@ def test_whatever_is_typed_nothing_is_lost_and_everything_goes_back(desk, seed):
         assert rows[d.t.at]["key"] == d.t.mark["key"]
         secs = d.e.plan.sections                          # every page in one chapter, none in two
         assert secs[0].start_page == 1 and secs[-1].end_page == PAGES
-        assert all(b.start_page == a.end_page + 1 for a, b in zip(secs, secs[1:]))
+        assert all((b.start_page, b.start_y) == (a.end_page, a.end_y) if b.start_y else         # (part-way down: 31 Dec 2026)
+                   (b.start_page, a.end_y) == (a.end_page + 1, 1.0) for a, b in zip(secs, secs[1:]))
         for s in secs:
             assert all((s.start_page, s.start_y) <= (x.start_page, x.start_y) < (s.end_page, s.end_y) for x in s.subsections)
     last, n = d.book(), d.steps()
@@ -988,11 +993,11 @@ def test_menus(desk):
     d.go("Vectors")
     ids = [x["id"] for x in d.t.menu("")]
     assert ids == ["open", "rename", "right", "", "earlier", "later", "before", "joinnext", "inside", "out", "whole", "", "endhere",
-                   "", "all", "", "undo", "redo"]
+                   "", "zoom", "all", "", "undo", "redo"]
     on = {x["id"]: x["on"] for x in d.t.menu(d.row("Front")["key"])}
     assert not on["rename"] and not on["before"] and not on["undo"] and on["joinnext"]
     d.go("Exercises", "Vectors")
-    assert [x["id"] for x in d.t.menu("")] == ["open", "rename", "right", "", "before", "out", "outall", "every", "", "all", "",
+    assert [x["id"] for x in d.t.menu("")] == ["open", "rename", "right", "", "before", "out", "outall", "every", "", "zoom", "all", "",
                                                "undo", "redo"]
     assert all(set(x) == {"id", "text", "keys", "on"} for x in d.t.menu(""))
     d.t.menuDo("outall")

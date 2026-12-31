@@ -62,6 +62,8 @@ def _joined_at(prev: Section, s: Section) -> bool:
     p = s.start_page
     if prev.start_page >= p:
         return False
+    if s.start_said and s.start_y <= 0.0:
+        return False                    # he put it at the page's top
     if s.start_y > 0.0:
         return prev.end_page == p and abs(prev.end_y - s.start_y) < SAME
     return finder._adjacent(prev, s)
@@ -116,10 +118,11 @@ def merge(plan: BookPlan, pages: dict[int, PageLines], failed: set[int] | frozen
     changed: set[int] = set()
     # the new guesses take the names and "cut" of their kind as the book has them (18 Dec 2026)
     rules = {**(getattr(plan, "parts_rules", None) or {}), **partnames.rules_of(plan.sections)}
+    after = {id(plan.sections[i]) for i in partnames.after_of(plan.sections)}
     for s in _chapters(plan):
         turned = {p for p in set(pages) | set(failed) if s.start_page <= p <= s.end_page}
         if turned:
-            changed |= _merge_chapter(s, {p: pages[p] for p in turned if p in pages}, turned, rules)
+            changed |= _merge_chapter(s, {p: pages[p] for p in turned if p in pages}, turned, partnames.rules_for(rules, id(s) in after))
     return sorted(changed)
 
 
@@ -271,6 +274,7 @@ def _move_start(prev: Section, s: Section, m: StartMove) -> None:
         if x.start_page == p and abs(x.start_y - m.old) < SAME:
             x.start_y = y               # the chapter's opening part begins with it
     s.start_y = y
+    s.start_said = s.start_said and y > 0.0     # (not found on the turned page: his place is gone, it is measured again)
     s.why = _without_part_way(s.why, p)
     finder.mark_start(s, m.text, m.ask)
     if y > 0.0:

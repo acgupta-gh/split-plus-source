@@ -566,7 +566,7 @@ class PagesWork(QObject):
         if not many and (page in ed.replaced or page in ed.inserted or page in ed.before):
             out.append(_entry("pg:off", "Take the rescan off"))
         out += [one("pg:earlier", "Move earlier", "Alt+Left"), one("pg:later", "Move later", "Alt+Right"), LINE,
-                *([one("pg:large", "Show it large")] if grid else []), one("pg:open", f"Open its {noun(e)}", "Enter")]
+                *([one("pg:large", "Show it with its chapter")] if grid else []), one("pg:zoom", "Enlarge", "Z"), one("pg:open", f"Open its {noun(e)}", "Enter")]
         return out if grid else out + [_entry("pg:grid", "Show in all pages", "G")]
 
     @Slot(str, result=list)

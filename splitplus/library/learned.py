@@ -243,10 +243,12 @@ def apply_same_book(plan: BookPlan, rec: dict, chapter_file: bool = False) -> li
             continue
         made[p] = _cut(secs, j, p, y, kind, str(d.get("title") or ""))
         _mark(made[p], WHY_BOOK)
+        made[p].start_said = d.get("said") is True
         if made[p].back and RE_NEXT_PART.match(made[p].title):
             made[p].certainty = Certainty.CHECK
             made[p].why = PART_OF_BACK.format(t=secs[j].title)
         cut.add(p)
+    changes += _put_back_places(secs, target)
     for m in diff.moved:
         if m["from"] in joined and m["to"] in cut:
             changes.append(f"p. {m['from']} -> p. {m['to']}: '{m['title']}' moved")
@@ -301,6 +303,30 @@ def apply_same_book(plan: BookPlan, rec: dict, chapter_file: bool = False) -> li
         backmatter.end_at(secs, end)
         changes.append(f"p. {secs[end].start_page}: '{secs[end].title}' is the last chapter")
     return changes
+
+
+def _put_back_places(secs: list[Section], target: dict[int, dict]) -> list[str]:
+    """Starts he put at a place on their page (part-way down, or at its top against what Split+ measures)."""
+    out = []
+    for prev, s in zip(secs, secs[1:]):
+        d = target.get(s.start_page) or {}
+        if d.get("said") is not True or s.start_said:
+            continue
+        p, y = s.start_page, float(d.get("y") or 0.0)
+        joined = prev.end_page == p - 1 and prev.end_y >= 1.0 and s.start_y <= 0.0
+        if not 0.0 <= y < 1.0 or not joined or prev.start_page >= p or y > 0.0 and any(
+                x is not s and x.start_page == p for x in secs) or (p, y) >= (s.end_page, s.end_y):
+            continue
+        s.start_said = True
+        if y > 0.0:
+            s.start_y = y
+            prev.end_page, prev.end_y = p, y
+            parts = sorted(prev.subsections + s.subsections, key=lambda x: (x.start_page, x.start_y))
+            prev.subsections = [x for x in parts if (x.start_page, x.start_y) < (p, y)]
+            s.subsections = [x for x in parts if (x.start_page, x.start_y) >= (p, y)]
+            out.append(f"p. {p}: '{s.title}' begins part-way down")
+        _mark_changed(s)
+    return out
 
 
 # 2: the finder's guesses keep cutting beside his lines, Section.hand_only, dropped lines and
@@ -362,8 +388,8 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
     rules = parts.get("rules")
     if isinstance(rules, dict) and rules:
         plan.parts_rules = {str(k): dict(v) for k, v in rules.items() if isinstance(v, dict)}
-        renamed = {k.partition("|")[0] for k, v in plan.parts_rules.items()
-                   if v.get("short") and v.get("short") != k.partition("|")[0] or v.get("cut") is False}
+        renamed = {kind for k, v in plan.parts_rules.items() if (kind := k.removeprefix(partnames.AFTER).partition("|")[0])
+                   and (v.get("short") and v.get("short") != kind or v.get("cut") is False)}
         if renamed:
             out.append(f"your parts plan put back ({len(renamed)} kind{'s' if len(renamed) != 1 else ''} of part)")
     return out

@@ -21,7 +21,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from splitplus.export import ExportStatus, naming
 from splitplus.export.exporter import _Refused, is_back, NOTHING_WRITTEN, other_book_in, page_edits_refused, RECORD_BUSY
-from splitplus.export.options import Compression, PartLayout, Preset
+from splitplus.export.options import Compression, PartLayout, PICKED_FOLDER, Preset
 from splitplus.library.held import Busy
 from splitplus.log import get_logger
 from splitplus.models import Certainty, FixKind, SectionKind
@@ -30,6 +30,8 @@ from splitplus.ui.backend_common import _has_files
 from splitplus.ui.libraryvm import book_short
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.pagesteps import LEFT_OUT_BY_YOU
+from splitplus.ui.pickparts import Picks, Table
+from splitplus.ui.timeleft import TimeLeft
 from splitplus.ui.workmenus import _entry, LINE
 
 if TYPE_CHECKING:
@@ -41,9 +43,10 @@ FILE_ROLES = ["name", "folder", "inset", "now", "path"]
 BOOK_ROLES = ["uid", "name", "count", "where", "why", "ok", "notes"]
 LAYOUTS = (("chapter", "A folder for each chapter", PartLayout.CHAPTER), ("part", "A folder for each part", PartLayout.PART),
            ("both", "Both", PartLayout.BOTH))
+PICK_AS = (("part", "A file for each part"), ("kind", "One PDF for each kind"))
 NOT_ASKED: dict[str, Any] = {"on": False, "folder": "", "keepName": "", "over": 0, "overNames": [], "changed": 0,
                              "changedNames": [], "gone": 0, "goneNames": [], "missing": 0, "missingNames": [], "why": ""}
-NO_PROGRESS = {"f": 0.0, "text": "", "tip": "", "stopping": False, "row": -1}
+NO_PROGRESS = {"f": 0.0, "text": "", "left": "", "tip": "", "stopping": False, "row": -1}
 ONE_BOOK = ("check", "writing", "done")
 
 
@@ -107,9 +110,13 @@ class _Run:
     data: dict[str, Any] = field(default_factory=dict)       # what the check showed when it began
     not_saved: list[str] = field(default_factory=list)
     only_missing: bool = False
+    picked: bool = False                 # only the parts he picked ...
+    as_kind: bool = False                # ... one PDF for each kind
     n: int = 0                           # the file being written, from 0
     stopping: bool = False
+    clock: TimeLeft = field(default_factory=TimeLeft)
     # every ready book
+    pages: dict[int, int] = field(default_factory=dict)      # how many pages each has: a long book takes longer
     todo: list[int] = field(default_factory=list)
     names: dict[int, str] = field(default_factory=dict)
     skipped: list[dict[str, Any]] = field(default_factory=list)
@@ -126,11 +133,14 @@ class ExportCheck(QObject):
         super().__init__(backend)
         self.b = backend
         self._files_model, self._books_model = DictListModel(FILE_ROLES, self), DictListModel(BOOK_ROLES, self)
+        self._picks: dict[int, Picks] = {}                   # book: the parts he picks ("Only what I pick")
+        self._table = Table([])
+        self._to_pick: list[Any] = []                        # the parts the book in front has (export/picked.Part)
         self._d: dict[str, Any] = {
             "stage": "", "takes": bool(backend.workVm.shown), "head": {"title": "", "sub": "", "notes": []}, "choices": [],
             "layouts": [], "where": {"path": "", "note": "", "chosen": False, "reachable": True, "other": False}, "foot": "",
             "fileCount": 0, "lines": [], "main": {"text": "", "keys": "", "on": False, "why": ""}, "next": {"uid": 0, "name": ""},
-            "again": dict(NOT_ASKED), "lastText": "", "lastUnseen": False}
+            "picking": False, "pickAs": [], "pickCols": [], "pickRows": [], "pickCount": 0, "again": dict(NOT_ASKED), "lastText": "", "lastUnseen": False}
         self._progress = dict(NO_PROGRESS)
         self._uid = 0                                        # the book in front when the screen opened
         self._picked: dict[int, tuple[bool, bool]] = {}      # book: (with its parts, the setting when that was picked)
@@ -159,6 +169,11 @@ class ExportCheck(QObject):
     layouts = Property("QVariantList", lambda s: s._d["layouts"], notify=told)
     where = Property("QVariantMap", lambda s: s._d["where"], notify=told)
     files = Property(QObject, lambda s: s._files_model, constant=True)
+    picking = Property(bool, lambda s: s._d["picking"], notify=told)
+    pickAs = Property("QVariantList", lambda s: s._d["pickAs"], notify=told)
+    pickCols = Property("QVariantList", lambda s: s._d["pickCols"], notify=told)
+    pickRows = Property("QVariantList", lambda s: s._d["pickRows"], notify=told)
+    pickCount = Property(int, lambda s: s._d["pickCount"], notify=told)
     foot = Property(str, lambda s: s._d["foot"], notify=told)
     fileCount = Property(int, lambda s: s._d["fileCount"], notify=told)
     lines = Property("QVariantList", lambda s: s._d["lines"], notify=told)
@@ -218,6 +233,7 @@ class ExportCheck(QObject):
                 return self._show_writing()
         if pick in ("parts", "chapters") and self.b._can_make_parts(e):
             self._picked[e.uid] = (pick == "parts", bool(self.b.settings.subsection_files))
+            self._pick_off(e.uid)
         self._key = None
         self._show_check(e)
 
@@ -279,6 +295,107 @@ class ExportCheck(QObject):
             f.parts_only = not self._plan_files(e, False, choice).block[0]
         return f
 
+    # ---- only the parts he picks ----------------------------------------------------------------
+    def _pick(self, e: "BookEntry") -> Picks | None:
+        """His ticks, while "Only what I pick" is the card that is picked."""
+        p = self._picks.get(e.uid)
+        return p if p is not None and p.on and self.b._can_make_parts(e) else None
+
+    def _pick_off(self, uid: int) -> None:
+        if uid in self._picks:
+            self._picks[uid].on = False                      # (his ticks stay, for when he comes back to it)
+
+    def _picked_files(self, e: "BookEntry", p: Picks) -> _Files:
+        """As _plan_files, for the parts he picked."""
+        b, f = self.b, _Files()
+        there = b._book_dir_for(e.plan.pdf_path, b._options(e, True))
+        f.where = os.path.normpath(str(there / PICKED_FOLDER))
+        f.reachable = not there.anchor or os.path.isdir(there.anchor)
+        if not f.reachable:
+            f.cond, f.block = "unreachable", (W.FOLDER, f.where)
+            return f
+        p.settle(self._to_pick)
+        chosen = p.chosen(self._to_pick)
+        if not chosen:
+            return f
+        try:
+            folder, jobs, o = b._picked_jobs(e, [x.key for x in chosen], p.one_pdf)
+            refused = page_edits_refused(e.plan, o, folder)
+        except (_Refused, naming.PathTooLong) as ex:
+            f.block = (W.PATH_LONG, "") if isinstance(ex, naming.PathTooLong) else (W.REFUSED, str(ex).removesuffix(NOTHING_WRITTEN))
+            return f
+        f.where, f.preset = os.path.normpath(str(folder)), Preset(o.preset).value
+        if refused:
+            f.block = (W.MOVES, refused)
+        for j in jobs:
+            at = Path(j.folder) / f"{j.stem}.pdf"
+            f.stems.append((j.stem, j.title))
+            f.paths.append(str(at))
+            f.names.append(at.relative_to(folder).as_posix())
+        return f
+
+    def _pick_rows(self, e: "BookEntry", p: Picks | None) -> dict[str, Any]:
+        """The ticks, for the screen."""
+        if p is None:
+            return {"picking": False, "pickAs": [], "pickCols": [], "pickRows": [], "pickCount": 0}
+
+        self._table = Table(self._to_pick)
+        cols, rows = self._table.show(p, self._called)
+        return {"picking": True, "pickAs": [{"id": i, "text": t, "on": (i == "kind") == p.one_pdf} for i, t in PICK_AS],
+                "pickCols": cols, "pickRows": rows, "pickCount": len(p.chosen(self._to_pick))}
+
+    def _called(self, x: Any) -> str:
+        s = x.section
+        return f"{s.number} {s.title}" if s.number and s.title and not x.after else self.b._name_of(s)
+
+    def _tick(self, change: Any) -> None:
+        e = self.b._entry()
+        p = self._pick(e) if e is not None else None
+        if self._d["stage"] == "check" and p is not None:
+            change(p)
+            self._setting()
+
+    @Slot(int, int)
+    def pickPress(self, r: int, c: int) -> None:
+        """A square of the table; row -1 = that kind in every chapter, column -1 = every part of that chapter."""
+        some = self._table.at(r, c)
+        if some:
+            self._tick(lambda p: p.press(some))
+
+    @Slot()
+    def pickAll(self) -> None:
+        """Every part of the book, or nothing when something is ticked."""
+        self._tick(lambda p: p.only([] if p.chosen(self._to_pick) else [x for x in self._to_pick if not x.whole] or self._to_pick))
+
+    @Slot(int, int, result=str)
+    def pickSaid(self, r: int, c: int) -> str:
+        """What a square holds, in a line under the table."""
+        some = self._table.at(r, c)
+        if not some:
+            return ""
+        chapter, kind = self._called(some[0]), self._table.name(c) if c >= 0 else "every part"
+        if r < 0:
+            return f"{kind}: {W.files(len(some)).replace('file', 'chapter') if c == 0 else 'in every chapter'}"
+        return f"{chapter}: {kind}" + (f", {' and '.join(W.span(x.first, x.last) for x in some[:3])}" if c >= 0 else "")
+
+    @Slot(str)
+    def pickSaveAs(self, what: str) -> None:
+        self._tick(lambda p: setattr(p, "one_pdf", what == "kind"))
+
+    def openOnly(self, what: str, find: Any) -> None:
+        """The check with only one kind ("kind") or one part ("part") ticked: the right-click menus. find(part) = that one."""
+        e = self.b._entry()
+        if e is None or not e.has_plan:
+            return self.open("")
+        got = next((x for x in self.b._parts_to_pick(e) if find(x)), None)
+        if got is None:
+            self.b.message.emit("This part has no file of its own: it is left out, or its chapter is.")
+            return
+        self._to_pick = self.b._parts_to_pick(e)
+        self._picks.setdefault(e.uid, Picks()).only(
+            [x for x in self._to_pick if x.kind == got.kind] if what == "kind" else [got])
+        self.open("")
+
     def _condition(self, e: "BookEntry") -> tuple[str, str]:
         """What stands in the way of this book, whatever is picked: the conditions of
         Backend._export_blocker, in its order, never by its words."""
@@ -307,9 +424,11 @@ class ExportCheck(QObject):
         s = b.settings
         # (the plan as it is, at the speed of a copy: bookstate.files_key takes 0.1 s on a book of 300 parts)
         key = (e.uid, want, b._export_uid, e.parts_running, pickle.dumps(e.plan))
+        p = self._pick(e)
         if key != self._key:                                 # what the files are made of differs: ask the exporter again
             self._key = key
-            self._f = self._plan_files(e, want) if e.has_plan else _Files()
+            self._to_pick = b._parts_to_pick(e) if e.has_plan else []
+            self._f = _Files() if not e.has_plan else self._picked_files(e, p) if p is not None else self._plan_files(e, want)
             self._files_model.set_rows(file_rows(zip(self._f.names, self._f.paths), self._f.last)[0])
         f = self._f
         self._cond = self._condition(e)
@@ -317,18 +436,20 @@ class ExportCheck(QObject):
             self._cond = f.block
         choices = self._choices(e, want)
         n = len(f.names)
-        if not n:                                            # the names cannot be told: the number still can
+        if not n and p is None:                                            # the names cannot be told: the number still can
             n = b._hand_parts(e) if e.whole_file else b._files_to_write(e)[0] + (b._part_files_to_write(e, True) if want else 0)
         lines, checked = self._lines(e)
         why = W.blocker(*self._cond)[0] if self._cond[0] else W.blocker(*f.block)[0] if f.parts_only else ""
+        if p is not None and not n and not why:
+            why = W.PICK_NOTHING
         shows_parts = any(c["id"] == "both" and c["on"] for c in choices)
         self._put(
-            stage="check", next={"uid": 0, "name": ""}, choices=choices, fileCount=n, lines=lines,
+            stage="check", **self._pick_rows(e, p), next={"uid": 0, "name": ""}, choices=choices, fileCount=n, lines=lines,
             head={"title": W.head(checked and not why), "sub": book_short(e.name), "notes": []},
             layouts=[{"id": i, "text": t, "on": v.value == s.part_layout} for i, t, v in LAYOUTS] if shows_parts else [],
             where={"path": f.where, "note": W.where_note(f.cond, f.where), "chosen": bool(s.output_dir) and not e.whole_file,
                    "reachable": f.reachable, "other": False},
-            foot=W.foot(f.preset, bool(s.bookmarks), bool(s.index_file) and not e.whole_file, float(s.max_mb or 0),
+            foot=W.foot(f.preset, bool(s.bookmarks), bool(s.index_file) and not e.whole_file and p is None, float(s.max_mb or 0),
                         s.compression == Compression.LOOKS_IDENTICAL.value),
             main={"text": W.export_words(n), "keys": "Enter", "on": not why, "why": why})
 
@@ -361,9 +482,12 @@ class ExportCheck(QObject):
         both, only = W.tails(self._kinds(e), n // 2 if twice else n, out, twice=twice, bookmarks=bool(s.bookmarks), looking=looking)
         if not n and not out and not looking and any(x.subsections for x in e.plan.sections):
             both = W.NO_PART_FILE                            # (found, but bookmarks only, or in chapters left out)
+        p, own_parts = self._pick(e), self._to_pick
         return [{"id": "both", "text": "Chapters and parts", "tail": both, "count": W.files(own + n) if n else "",
-                 "on": bool(want and can), "can": can},
-                {"id": "chapters", "text": "Chapters only", "tail": only, "count": W.files(own), "on": not (want and can), "can": True}]
+                 "on": bool(want and can) and p is None, "can": can},
+                {"id": "chapters", "text": "Chapters only", "tail": only, "count": W.files(own), "on": not (want and can) and p is None, "can": True},
+                {"id": "picked", "text": "Only what I pick", "tail": W.PICK_OWN if own_parts or p is not None else W.PICK_NONE,
+                 "count": W.files(len(self._f.names)) if p is not None else "", "on": p is not None, "can": bool(own_parts)}]
 
     # ---- the lines ---------------------------------------------------------------------------------
     @staticmethod
@@ -442,7 +566,7 @@ class ExportCheck(QObject):
             out.append(line("unread", "unread", strong, text, "Show it" if len(pages) == 1 else "Show the first", pages[0]) if pages
                        else line("unread", "seen", text=text))
         out += self._rescan_line(e)
-        text, tip = W.not_saved(self._not_saved(e, bool(self._want(e))))
+        text, tip = W.not_saved(self._not_saved(e, bool(self._want(e))) if self._pick(e) is None else [])
         if text:
             out.append(line("notsaved", "page", text=text, button="" if e.whole_file else "All pages", tip=tip))
         return out, not (n or left or busy or lost)
@@ -457,10 +581,14 @@ class ExportCheck(QObject):
     @Slot(str)
     def pick(self, what: str) -> None:
         e = self.b._entry()
-        if self._d["stage"] != "check" or e is None or what not in ("both", "chapters"):
+        if self._d["stage"] != "check" or e is None or what not in ("both", "chapters", "picked"):
             return
         if not any(c["id"] == what and c["can"] and not c["on"] for c in self._d["choices"]):
             return
+        if what == "picked":
+            self._picks.setdefault(e.uid, Picks()).on = True
+            return self._setting()
+        self._pick_off(e.uid)
         parts = what == "both"
         self._picked[e.uid] = (parts, parts)                 # (lines he drew mean parts whatever the setting says)
         self._busy = True
@@ -506,6 +634,9 @@ class ExportCheck(QObject):
         b, e = self.b, self.b._entry()
         if e is None or e.uid != self._uid:
             return self.close()
+        p = self._pick(e)
+        if p is not None and not answer:
+            return self._begin_picked(e, p)
         want = self._want(e)
         f = self._plan_files(e, want, answer) if answer else self._f
         facts = b._existing if answer else None
@@ -535,6 +666,20 @@ class ExportCheck(QObject):
             self.asked.emit()
         else:                                                # refused, and why was said: the check shows how it is now
             self._setting()
+
+    def _begin_picked(self, e: "BookEntry", p: Picks) -> None:
+        f = self._f
+        self._busy = True
+        try:
+            self.b.exportPicked([x.key for x in p.chosen(self._to_pick)], p.one_pdf)
+        finally:
+            self._busy = False
+        if self.b._export_uid != e.uid:                      # refused, and why was said
+            return self._setting()
+        rows, at = file_rows(zip(f.names, f.paths), f.last)
+        self._run = _Run(e.uid, book_short(e.name), f, rows, at, dict(self._d), picked=True, as_kind=p.one_pdf)
+        self._on_progress()
+        self._show_writing()
 
     def _again(self, e: "BookEntry", facts: dict[str, Any], want: bool | None) -> dict[str, Any]:
         keep, _o = self.b._resolve_existing(e.plan.pdf_path, self.b._options(e, want), "keep")
@@ -586,7 +731,10 @@ class ExportCheck(QObject):
             k = r.todo.index(b._export_uid) if b._export_uid in r.todo else 0
             new = {"f": (k + f) / len(r.todo), "text": W.writing_book(k + 1, len(r.todo), r.names.get(b._export_uid, "")), "tip": text,
                    "row": -1}
+            sizes = [max(1, r.pages.get(uid, 1)) for uid in r.todo]
+            share = (sum(sizes[:k]) + sizes[k] * f) / sum(sizes)
         else:
+            share = f
             stems, was = r.files.stems, r.n
             # the words of the export begin with the file's name, or the chapter's title: look onward from the last one found
             # (one stem can be in two folders); none = still that one
@@ -596,6 +744,7 @@ class ExportCheck(QObject):
             new = {"f": f, "text": W.writing(r.n + 1, len(stems)), "tip": stems[r.n][0] + ".pdf" if stems else "",
                    "row": r.at_row[r.n] if r.n < len(r.at_row) else -1}
         new["stopping"] = r.stopping
+        new["left"] = "" if r.stopping else r.clock.tell(share)
         if r.stopping:
             new["text"] = W.STOPPING
         if new != self._progress:
@@ -626,7 +775,7 @@ class ExportCheck(QObject):
         made = [(f.name, str(f.path)) for f in result.files]
         parts = sum(1 for f in result.files if f.kind == "subsection" and not f.same_as)
         chapters = self._kinds(e) if e is not None and len(made) > parts and not (r and r.only_missing) else ""
-        title, sub = W.result(status, len(made), chapters, parts, name)
+        title, sub = W.result(status, len(made), chapters, 0 if r and r.as_kind else parts, name)
         notes = W.result_notes(removed=len(result.removed), kept=int(result.kept or 0), only_missing=bool(r and r.only_missing),
                                note=note) if status == "done" else W.stopped_notes(status, result.message, len(made))
         folder = os.path.normpath(str(result.out_dir)) if result.out_dir else r.files.where if r else ""
@@ -766,7 +915,8 @@ class ExportCheck(QObject):
         if not b._batch_running or not b._export_uid:        # (why was said)
             return self._show_all()
         todo = [b._export_uid, *b._batch]
-        self._run = _Run(0, "", _Files(), todo=todo, names={r["uid"]: r["name"] for r in rows}, skipped=[r for r in rows if r["uid"] not in todo])
+        self._run = _Run(0, "", _Files(), todo=todo, names={r["uid"]: r["name"] for r in rows}, skipped=[r for r in rows if r["uid"] not in todo],
+                         pages={e.uid: e.plan.page_count for e in b._entries if e.uid in todo and e.has_plan})
         self._on_progress()
         self._show_writing_all()
 
@@ -863,6 +1013,8 @@ class ExportCheck(QObject):
             path = self._files_model.rows[row]["path"]
             self._menu_path = path if self._files_model.rows[row]["folder"] else os.path.dirname(path)
             return [self._folder_entry()]
+        if where == "pick":
+            return self._pick_menu(row)
         if where == "book" and 0 <= row < self._books_model.count:
             r = self._books_model.rows[row]
             self._menu_path = r["where"]
@@ -879,6 +1031,34 @@ class ExportCheck(QObject):
         out += [_entry("close", "Back to checking", "Esc"), dict(LINE), _entry("settings", "Output settings")]
         return out if stage.startswith("all") else [*out, self._folder_entry()]
 
+    def _pick_menu(self, at: int) -> list:
+        """On a square: `at` = (row + 1) * 1000 + column + 1. Where a chapter has the kind twice, each one by itself too."""
+        r, c = at // 1000 - 1, at % 1000 - 1
+        some, p = self._table.at(r, c), self._pick(self.b._entry())
+        if not some or p is None:
+            return []
+        on = all(p.has(x) for x in some)
+        text = "this kind, in every chapter" if r < 0 else "this chapter's parts" if c < 0 else "this"
+        if r < 0 and c == 0:
+            text = "the whole chapters"
+        out = [_entry(f"pick:{at}", "Untick it" if on else "Tick it", "Space"), _entry(f"pickOnly:{at}", f"Only {text}")]
+        if r >= 0 and c > 0 and len(some) > 1:
+            out += [dict(LINE), *(_entry(f"pickOne:{self._to_pick.index(x)}", f"{'Untick' if p.has(x) else 'Tick'} {x.name}, {W.span(x.first, x.last)}")
+                                  for x in some)]
+        return [*out, dict(LINE), _entry("pickAll", "Untick all" if p.chosen(self._to_pick) else "Tick every part")]
+
+    def _pick_do(self, what: str, n: int) -> None:
+        if what == "pickOne":
+            if 0 <= n < len(self._to_pick):
+                self._tick(lambda p: p.press([self._to_pick[n]]))
+            return
+        r, c = n // 1000 - 1, n % 1000 - 1
+        some = self._table.at(r, c)
+        if what == "pick":
+            self.pickPress(r, c)
+        elif some:
+            self._tick(lambda p: p.only(some))
+
     def _folder_entry(self) -> dict[str, Any]:
         return _entry("folder", "Open the folder", "O" if self._d["stage"] == "done" else "", os.path.isdir(self._menu_path))
 
@@ -886,6 +1066,10 @@ class ExportCheck(QObject):
     def menuDo(self, what: str) -> None:
         if what.startswith("line:"):
             self.line(what[5:])
+        elif what == "pickAll":
+            self.pickAll()
+        elif what.partition(":")[0] in ("pick", "pickOnly", "pickOne"):
+            self._pick_do(what.partition(":")[0], int(what.partition(":")[2]))
         elif what.startswith("book:"):
             i = next((i for i, e in enumerate(self.b._entries) if str(e.uid) == what[5:]), -1)
             if i >= 0:

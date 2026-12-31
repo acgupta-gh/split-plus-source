@@ -91,6 +91,9 @@ Item {
             small: tiny ? tiny.address : ""
             smallAsk: tiny ? tiny.ask : 0
 
+            WheelHandler {               // the wheel on the page: it is shown over the whole screen, there
+                onWheel: (ev) => { if (ev.angleDelta.y > 0 && large.shown) root.view.enlarge(large.page, point.position.x / parent.width, point.position.y / parent.height) }
+            }
             Rectangle {
                 objectName: "workTableShade"
                 visible: line.visible && height > 0

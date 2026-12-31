@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from splitplus.export.options import PICKED_FOLDER
 from splitplus.models import BookPlan, Certainty, FixKind, Section, SectionKind
 from splitplus.pageedits import PageEdits
 from splitplus.subsections import partnames
@@ -16,9 +17,10 @@ def _range(a: int, b: int) -> str:
 
 
 def _has_files(folder: Path) -> bool:
-    """True when the folder exists and holds anything (an earlier split of this book)."""
+    """True when the folder exists and holds anything (an earlier split of this book). The parts he picked
+    ("Picked parts") are no split of it."""
     try:
-        return folder.is_dir() and any(folder.iterdir())
+        return folder.is_dir() and any(not x.name.startswith(PICKED_FOLDER) for x in folder.iterdir())
     except OSError:
         return False
 

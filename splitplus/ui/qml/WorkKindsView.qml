@@ -58,7 +58,7 @@ FocusScope {
     function show(i) {
         const it = rowAt(i)
         if (it === null) return
-        const top = table.y + it.y, end = top + it.height
+        const top = table.y + it.y, end = top + it.height       // (the head line above it too)
         if (top < flick.contentY + 4) flick.contentY = Math.max(0, i === 0 ? 0 : top - 4)
         else if (end > flick.contentY + flick.height - 8) flick.contentY = Math.max(0, end + 8 - flick.height)
     }
@@ -205,7 +205,7 @@ FocusScope {
             Repeater {
                 id: lines
                 model: root.kinds ? root.kinds.rows : null
-                delegate: Rectangle {
+                delegate: Item {
                     id: row
                     required property int index
                     required property string key
@@ -221,99 +221,132 @@ FocusScope {
                     required property bool canOne
                     required property string oneWhy
                     required property bool marked
+                    required property bool after
+                    required property bool first      // the first row after the chapters: the group's head line is above it
+                    readonly property int lead: first ? 44 : 0
                     readonly property string more: (printed !== "" ? "in the book: “" + printed + "”" : "")
                                                    + (printed !== "" && other !== "" ? ", " : "") + other
                     readonly property string refused: root.kinds.refused.key === key ? root.kinds.refused.why : ""
                     objectName: "workKindRow_" + index
                     width: table.width
-                    height: 38 + (more !== "" ? 20 : 0) + (refused !== "" ? 22 : 0)
-                    radius: Press.radius
-                    color: marked ? Press.accentSoft : over.hovered ? Press.hover : "transparent"
-                    HoverHandler { id: over }
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        onPressed: (ev) => {
-                            const k = row.key, x = ev.x, y = ev.y
-                            root.pressed(k, "")
-                            if (ev.button === Qt.RightButton) root.menuAsked(k, row, x, y)
+                    height: lead + 38 + (more !== "" ? 20 : 0) + (refused !== "" ? 22 : 0)
+                    Loader {
+                        active: row.first
+                        width: parent.width
+                        height: row.lead
+                        sourceComponent: Item {
+                            objectName: "workKindAfter"
+                            Words {
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.verticalCenterOffset: 4
+                                text: "After the chapters"
+                                font.weight: Font.DemiBold
+                            }
+                            WorkSaves {
+                                objectName: "workKindAfterSaves"
+                                x: row.width - 8 - root.oneW - 84
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.verticalCenterOffset: 4
+                                saves: root.kinds ? root.kinds.afterSaves : ""
+                                can: root.locked === ""
+                                onPressed: { root.settle(); root.kinds.saveAfter() }
+                            }
                         }
                     }
-                    Rectangle {              // looks like the box that is laid over it while he types
-                        objectName: "workKindName_" + row.index
-                        x: 8
-                        y: 4
-                        width: root.nameW
-                        height: 30
+                    Rectangle {
+                        id: body
+                        y: row.lead
+                        width: row.width
+                        height: row.height - row.lead
                         radius: Press.radius
-                        color: Press.raised
-                        border.color: Press.line
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: "Name of every " + row.name + " part"
-                        Words {
-                            x: 7
-                            width: parent.width - 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: row.name
-                            font.pixelSize: Press.body
-                            color: Press.ink
-                            Tip { text: parent.truncated ? row.name : "" }
-                        }
+                        color: row.marked ? Press.accentSoft : over.hovered ? Press.hover : "transparent"
+                        HoverHandler { id: over }
                         MouseArea {
                             anchors.fill: parent
-                            cursorShape: Qt.IBeamCursor
-                            onClicked: root.pressed(row.key, "name")
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onPressed: (ev) => {
+                                const k = row.key, x = ev.x, y = ev.y
+                                root.pressed(k, "")
+                                if (ev.button === Qt.RightButton) root.menuAsked(k, body, x, y)
+                            }
                         }
-                    }
-                    Words {
-                        x: 8 + root.nameW + 12
-                        y: 4
-                        height: 30
-                        verticalAlignment: Text.AlignVCenter
-                        text: row.found
-                        font.pixelSize: Press.body
-                        color: Press.ink
-                        Tip { text: row.foundWhy }
-                    }
-                    WorkButton {
-                        objectName: "workKindSaved_" + row.index
-                        x: row.width - 8 - root.oneW - 84
-                        y: 5
-                        width: 72
-                        compact: true
-                        enabled: row.canSave
-                        text: row.saved
-                        onClicked: root.pressed(row.key, "saved")
-                    }
-                    Item { x: row.width - 8 - root.oneW - 84; y: 5; width: 72; height: 28; Tip { text: row.saveWhy } }
-                    WorkButton {
-                        objectName: "workKindOne_" + row.index
-                        x: row.width - 8 - root.oneW
-                        y: 5
-                        width: root.oneW
-                        compact: true
-                        enabled: row.canOne
-                        text: row.one
-                        onClicked: root.pressed(row.key, "one")
-                    }
-                    Item { x: row.width - 8 - root.oneW; y: 5; width: root.oneW; height: 28; Tip { text: row.oneWhy } }
-                    Words {
-                        objectName: "workKindMore_" + row.index
-                        visible: text !== ""
-                        x: 15
-                        y: 35
-                        width: parent.width - 30
-                        text: row.more
-                        Tip { text: parent.truncated ? row.more : "" }
-                    }
-                    Words {
-                        objectName: "workKindRefused"
-                        visible: text !== ""
-                        x: 15
-                        y: row.height - 22
-                        width: parent.width - 30
-                        text: row.refused
-                        color: Press.unread
+                        Rectangle {              // looks like the box that is laid over it while he types
+                            objectName: "workKindName_" + row.index
+                            x: 8
+                            y: 4
+                            width: root.nameW
+                            height: 30
+                            radius: Press.radius
+                            color: Press.raised
+                            border.color: Press.line
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: "Name of every " + row.name + " part"
+                            Words {
+                                x: 7
+                                width: parent.width - 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: row.name
+                                font.pixelSize: Press.body
+                                color: Press.ink
+                                Tip { text: parent.truncated ? row.name : "" }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.IBeamCursor
+                                onClicked: root.pressed(row.key, "name")
+                            }
+                        }
+                        Words {
+                            x: 8 + root.nameW + 12
+                            y: 4
+                            height: 30
+                            verticalAlignment: Text.AlignVCenter
+                            text: row.found
+                            font.pixelSize: Press.body
+                            color: Press.ink
+                            Tip { text: row.foundWhy }
+                        }
+                        WorkButton {
+                            objectName: "workKindSaved_" + row.index
+                            x: row.width - 8 - root.oneW - 84
+                            y: 5
+                            width: 72
+                            compact: true
+                            enabled: row.canSave
+                            text: row.saved
+                            onClicked: root.pressed(row.key, "saved")
+                        }
+                        Item { x: row.width - 8 - root.oneW - 84; y: 5; width: 72; height: 28; Tip { text: row.saveWhy } }
+                        WorkButton {
+                            objectName: "workKindOne_" + row.index
+                            x: row.width - 8 - root.oneW
+                            y: 5
+                            width: root.oneW
+                            compact: true
+                            enabled: row.canOne
+                            text: row.one
+                            onClicked: root.pressed(row.key, "one")
+                        }
+                        Item { x: row.width - 8 - root.oneW; y: 5; width: root.oneW; height: 28; Tip { text: row.oneWhy } }
+                        Words {
+                            objectName: "workKindMore_" + row.index
+                            visible: text !== ""
+                            x: 15
+                            y: 35
+                            width: parent.width - 30
+                            text: row.more
+                            Tip { text: parent.truncated ? row.more : "" }
+                        }
+                        Words {
+                            objectName: "workKindRefused"
+                            visible: text !== ""
+                            x: 15
+                            y: body.height - 22
+                            width: parent.width - 30
+                            text: row.refused
+                            color: Press.unread
+                        }
                     }
                 }
             }
@@ -363,7 +396,7 @@ FocusScope {
             readonly property bool wrong: root.kinds ? root.kinds.refused.key === about && about !== "" : false
             visible: false
             x: table.x + 8
-            y: row ? table.y + row.y + 4 : 0
+            y: row ? table.y + row.y + row.lead + 4 : 0
             width: root.nameW
             height: 30
             z: 2
@@ -636,7 +669,7 @@ FocusScope {
                         Words {
                             width: Math.min(implicitWidth, cell.width - (sign.visible ? 18 : 0))
                             anchors.verticalCenter: parent.verticalCenter
-                            text: cell.one ? cell.one.text : ""
+                            text: cell.one ? cell.one.label : ""      // (a long title hid its page number)
                             font.weight: cell.one && cell.one.why ? Font.DemiBold : Font.Normal
                             color: cell.one && cell.one.why ? Press.ink : Press.ink2
                         }

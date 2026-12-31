@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from splitplus import backmatter
 from splitplus.models import Certainty, SectionKind
 from splitplus.subsections import partnames
-from splitplus.ui import chapterticks, needs as needwords
+from splitplus.ui import chapterticks, needs as needwords, startplace
 from splitplus.ui.backend_common import SUGGEST_LABEL
 from splitplus.ui.partrows import _place, rows_of
 from splitplus.ui.workrows import (At, Turned, _left_out, _on_turned_page, _went_by_turning, holder, index_of, k_of, noun, number_of, of_part,
@@ -121,7 +121,7 @@ def table_rows(t: "WorkTable") -> tuple[list[dict[str, Any]], list[tuple[str, At
     for i, s in enumerate(plan.sections):
         if after and i == after[0]:
             on = [plan.sections[j].included for j in after]
-            row("head", None, AFTER, name=backmatter.TITLE, saves="all" if all(on) else "some" if any(on) else "none",
+            row("head", None, AFTER, name=backmatter.TITLE, saves=backmatter.saves(plan.sections),
                 state="Saved" if all(on) else "Some saved" if any(on) else "Not saved")
         elif i not in after and has_parts and ((s.part or "") != last or i == 0):
             row("head", None, f"h|{s.part or 'Other pages'}", name=s.part or "Other pages")
@@ -293,12 +293,12 @@ def page(t: "WorkTable") -> dict[str, Any]:
             out |= {"turn": q.row["turn"], "note": "after turning", "hint": "This is how it will look."}
     else:
         out["note"] = "begins part-way down" if y > 0 else "begins at the top"
-        out["line"], out["lineMoves"] = not front and at.kind != "problem", at.kind == "part" and moves
+        out["line"], out["lineMoves"] = not front and at.kind != "problem", line_moves(t, at)
         out["lineText"] = begins(t, at) if out["line"] else ""
         if front:
             out["note"] = looked_at(t, at, p)
         out["hint"] = LOOKING if front else "" if not moves else \
-            "Not there? Press the right place, or drag the line." if at.kind == "part" else "Not there? Press the page where it begins."
+            "Not there? Press the right place, or drag the line." if out["lineMoves"] else "Not there? Press the page where it begins."
         out["marks"] = _marks(t, p)
     low, high = (at.sec.start_page, at.sec.end_page) if at.kind == "part" else (1, last)
     out["near"] = [{"page": x if 1 <= x <= last else 0, "label": word, "canPress": moves and low <= x <= high,
@@ -319,6 +319,11 @@ def looked_at(t: "WorkTable", at: At, p: int) -> str:
 def movable(t: "WorkTable", at: At) -> bool:
     """Has it a start he can move here? (A page question, a possible start and a problem have none.)"""
     return at.kind in ("sec", "part") and not boxes(t, at)["start"][1]
+
+
+def line_moves(t: "WorkTable", at: At) -> bool:
+    """Can its line stand part-way down a page?"""
+    return movable(t, at) and (at.kind == "part" or startplace.part_way(t.e, at.sec) and index_of(t.e.plan, at.sec) > 0)
 
 
 def _marks(t: "WorkTable", p: int) -> list[dict[str, Any]]:
@@ -370,6 +375,10 @@ def after_menu(t: "WorkTable", last: bool = True) -> list[dict[str, Any]]:
 OPEN = "Open it with the pages around it"
 
 
+def _zoom() -> dict[str, Any]:
+    return entry("zoom", "Enlarge its page", "Z")
+
+
 def _chapter_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
     e, s, plan = t.e, at.sec, t.e.plan
     i, own, kept, what = index_of(plan, s), s.kind == SectionKind.FRONT_MATTER, saved(t, s), noun(e)
@@ -385,7 +394,7 @@ def _chapter_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
             entry("whole", "Parts allowed in it again" if s.whole else "Keep whole, no parts",
                   on=parts and (s.whole or bool(s.subsections))),
             *([dict(LINE), end_entry(plan, i)] if what == "chapter" and not own and not e.whole_file else []),
-            dict(LINE), entry("all", "Show in all pages")]
+            dict(LINE), _zoom(), entry("all", "Show in all pages")]
 
 
 def _part_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
@@ -397,7 +406,7 @@ def _part_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
             entry("before", "Not a part, join it to the one before", "Del", not is_top(at)),
             entry("out", "Put it back" if r["leftOut"] else "Leave this part out", "L", cuts),
             entry("outall", f"{'Put back' if r['leftOut'] else 'Leave out'} every “{name}”", on=named and cuts),
-            entry("every", f"Rename “{name}” in every chapter", "W", named), dict(LINE), entry("all", "Show in all pages")]
+            entry("every", f"Rename “{name}” in every chapter", "W", named), dict(LINE), _zoom(), entry("all", "Show in all pages")]
 
 
 def _page_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
@@ -408,7 +417,7 @@ def _page_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:
             entry("tu", "Turn upside down", "U"),
             entry("pageout", "Keep the page" if _left_out(t.e, at.page) else "Leave the page out", "L"),
             entry("straight", "Straighten by hand…"), entry("rescan", "Use a rescan…"), entry("move", "Move earlier or later…"),
-            dict(LINE), entry("all", "Show in all pages", "G")]
+            dict(LINE), _zoom(), entry("all", "Show in all pages", "G")]
 
 
 def _other_menu(t: "WorkTable", at: At) -> list[dict[str, Any]]:

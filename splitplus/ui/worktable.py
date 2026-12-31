@@ -542,16 +542,16 @@ class WorkTable(Actions, QObject):
             self.draft, self.look_end = None, box == "end"
         return why
 
-    def _start(self, at: At, page: int) -> str:
-        """The chapter begins at `page`: the move, "yes, it starts here" and the tick, all in one Undo step."""
+    def _start(self, at: At, page: int, y: float = 0.0) -> str:
+        """The chapter begins at this place: the move, "yes, it starts here" and the tick, all in one Undo step."""
         b, e, s = self.b, self.e, at.sec
 
         def do() -> None:
             moves = e.moves
             if not self._select(s):
                 return
-            b.moveStartTo(page)
-            if e.moves != moves and (s.start_page, s.start_y) == (page, 0.0):
+            b.placeStart(page, y)
+            if e.moves != moves and (s.start_page, s.start_y) == (page, y):
                 learned.answer(s)                             # (before the reason goes: which doubt he answered is kept)
                 s.why = ""
                 chapterticks.tick(e, s)

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from splitplus.export.options import PICKED_FOLDER
 from splitplus.library import joinparts
 from splitplus.log import get_logger
 
@@ -101,7 +102,7 @@ def find_sets(folder, subfolders: bool = False,
     for f in folders:
         if cancel is not None and cancel():
             return []
-        if os.path.isfile(os.path.join(f, MANIFEST)):
+        if os.path.isfile(os.path.join(f, MANIFEST)) or os.path.basename(f).startswith(PICKED_FOLDER):
             continue
         pdfs.extend(_pdfs_in(f))
     sets = []

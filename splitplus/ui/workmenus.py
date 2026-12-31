@@ -115,7 +115,8 @@ class Menus:
                 _entry("before", "Not a part, join it to the one before", "Del", not top),
                 _entry("out", "Put it back in the export" if r["leftOut"] else "Leave this part out", "L", r["cuts"]),
                 _entry("outall", f"Put back every “{name}”" if r["leftOut"] else f"Leave out every “{name}”", on=named and r["cuts"]),
-                *([] if self.e.whole_file else [_entry("every", f"Rename “{name}” in every chapter", "W")]), LINE, _entry("all", "Show in all pages")]
+                *([] if self.e.whole_file else [_entry("every", f"Rename “{name}” in every chapter", "W"),
+                                                _entry("only", "Export only this part…", on=r["cuts"] and not r["leftOut"])]), LINE, _entry("all", "Show in all pages")]
 
     def _page_menu(self, page: int, y: float) -> list:
         at, e, out = self.at, self.e, []
@@ -127,6 +128,8 @@ class Menus:
             out.append(_entry("here", f"Chapter {n} begins here" if n else f"“{at.sec.title}” begins here"))
         if at.kind != "new" and page != self._shown_page():
             out.append(_entry("large", "Show this page large"))
+        if y > 0 and self.front["boxes"]["show"] and at.kind != "new" and page == self._shown_page():
+            out.append(_entry("takename", "Use this line as the name", "T"))
         return out + self.b.workPagesVm.menu(page, "page", y)      # (one page menu for all the new screens)
 
     # ---- one entry chosen -----------------------------------------------------------------------------
@@ -179,6 +182,9 @@ class Menus:
             if r is not None and self._pick_part(at):
                 self._change(lambda: b.partRowsVm.leaveOutNamed(r["title"], not r["leftOut"]))
                 self._show(None)
+        elif what == "only":
+            b.exportVm.openOnly("part", lambda x: x.section is at.sec and at.obj is not None and any(
+                g.p0 == at.page and abs(g.y0 - at.y) < 0.03 for g in x.job.segments))
         elif what == "every":
             b.partsPlanVm.open()
         elif what == "endhere":
@@ -231,7 +237,8 @@ class Menus:
         b = self.b
         if what == "here":
             part = self.at.kind == "part"
-            self._try(page, y if part else 0.0)
+            large = page == self._shown_page()           # (on a small page only the page is meant)
+            self._try(page, y if part or large else 0.0, exact=large)
         elif what == "large":
             self.showPage(page)
         elif what in ("newhere", "parthere"):

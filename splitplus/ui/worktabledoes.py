@@ -6,7 +6,8 @@ from __future__ import annotations
 from PySide6.QtCore import Slot
 
 from splitplus.models import Certainty, Section, SectionKind
-from splitplus.ui import worktablerows as rows_
+from splitplus.ui import startplace, worktablerows as rows_
+from splitplus.ui.backend_common import PAGES_WOULD_BE_LOST, _touch
 from splitplus.ui.chapterstart import starts_on
 from splitplus.ui.partrows import _place
 from splitplus.ui.workrows import (At, _left_out, index_of, k_of, noun, of_part, of_section, order, pages_text, questions,
@@ -39,7 +40,8 @@ class Actions:
             to, why = self.lines.spot(page, y)
         return to, why
 
-    def _try(self, page: int, y: float) -> None:
+    def _try(self, page: int, y: float, exact: bool = False) -> None:
+        """`exact`: a place on the page he pointed at (else, for a chapter, the page only)."""
         at = self.now
         if at.kind == "part":
             self.lines.show(index_of(self.e.plan, at.sec), k_of(at.sec, at.obj))
@@ -51,16 +53,22 @@ class Actions:
             else:
                 to, why = self.lines.spot(page, y) if y > 0 else self._on_page_of(page)
         else:
-            why = self._start_why(at.sec, page)
-            to = None if why else (at.page, at.y) if page == at.page else (page, 0.0)
+            to, why = (page, 0.0), ""
+            if exact and 1 <= page <= self.e.plan.page_count and (page, y) != (at.page, at.y):
+                self.lines.show(index_of(self.e.plan, at.sec), -1)
+                to, why = startplace.spot(self.lines, self.e, at.sec, page, y)
+            elif page == at.page:
+                to = at.page, at.y
+            why = why or self._start_why(at.sec, *to)
+            to = None if why else to
         if to is None:
             self.say(why)
             return self.told.emit()                           # the line dragged goes back where it was
         self.draft, self.look_end, self.look_at = None if to == (at.page, at.y) else to, False, 0
         self._again()
 
-    def _start_why(self, s: Section, page: int) -> str:
-        """Why this chapter cannot begin at the top of `page` ("" = it can), in the words the move itself uses."""
+    def _start_why(self, s: Section, page: int, y: float = 0.0) -> str:
+        """Why this chapter cannot begin on `page`, at its top or part-way down ("" = it can), in the words the move itself uses."""
         plan, i = self.e.plan, index_of(self.e.plan, s)
         before = plan.sections[i - 1] if i > 0 else None
         if not 1 <= page <= plan.page_count:
@@ -71,7 +79,9 @@ class Actions:
         if before is not None and page <= before.start_page:
             return (f"Page {page} is where “{self.b._name_of(before)}” starts (page {before.start_page}) or before. "
                     "To make the two one file, use Join with the one before.")
-        return ""
+        if y > 0.0 and not (before is not None and _touch(before, s)):
+            return PAGES_WOULD_BE_LOST
+        return startplace.NOTHING_BELOW if (page, y) >= (s.end_page, s.end_y) else ""
 
     def elsewhere(self) -> bool:
         """He looks at another page of a row that asks or says something about ITS page: no answer is given
@@ -111,24 +121,40 @@ class Actions:
 
     @Slot(float)
     def draftPlace(self, y: float) -> None:
-        """A press, or the line let go, on the large page. (A chapter begins at a page's top only.)"""
-        if self._ready() and self.now.kind == "part" and not self.look_end and self._movable():
-            self._try((self.draft or (self.now.page, 0.0))[0], y)
+        """A press, or the line let go, on the large page: the white gap there."""
+        if self._ready() and self.now.kind in ("sec", "part") and not self.look_end and self._movable():
+            if self.now.kind == "sec" and not rows_.line_moves(self, self.now):
+                return
+            self._try((self.draft or (self.now.page, 0.0))[0], y, exact=True)
 
     @Slot(int)
     def lineStep(self, by: int) -> None:
-        if not by or not self._ready() or self.now.kind != "part" or not self._movable():
+        if not by or not self._ready() or self.now.kind not in ("sec", "part") or not self._movable():
             return
+        if self.now.kind == "sec":
+            return self._start_step(by)
         self.lines.show(index_of(self.e.plan, self.now.sec), k_of(self.now.sec, self.now.obj))
         to, why = self.lines.gap(*(self.draft or (self.now.page, self.now.y)), by)
         if to is None:
             return self.say(why)
         self._try(*to)
 
+    def _start_step(self, by: int) -> None:
+        if not rows_.line_moves(self, self.now):
+            return
+        page, y = self.draft or (self.now.page, self.now.y)
+        self.lines.show(index_of(self.e.plan, self.now.sec), -1)
+        try:
+            to = startplace.next_gap(self.lines, page, y, by, self.e.plan.page_count)
+        except Exception as ex:  # noqa: BLE001
+            return self.say(f"Page {page} could not be read to find the white space between lines ({ex}).")
+        if to is not None:
+            self._try(*to, exact=True)
+
     def _keep_draft(self) -> str:
         at, to = self.now, self.draft
         if at.kind == "sec":
-            return self._start(at, to[0])
+            return self._start(at, *to)
         s, x, e = at.sec, at.obj, self.e
 
         def do() -> None:

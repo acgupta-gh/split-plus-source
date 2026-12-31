@@ -138,6 +138,9 @@ class Section:
     # he said where the chapters end (every section then has it: a join or a cut cannot lose it); what is
     # after that place has `back` (backmatter.py)
     end_said: bool = False
+    # he put the start at this very place on its page (its top too): Split+ does not measure it again
+    # by itself, except part-way down a page he turns, whose print has moved (31 Dec 2026)
+    start_said: bool = False
 
     @property
     def whole(self) -> bool:

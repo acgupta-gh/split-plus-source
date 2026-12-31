@@ -72,7 +72,7 @@ ListView {
             anchors { left: sign.right; leftMargin: 9; right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
             text: line.name
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            elide: Text.ElideMiddle
             font.family: Press.font
             font.pixelSize: Press.body
             font.weight: line.now ? Font.Bold : Font.Normal

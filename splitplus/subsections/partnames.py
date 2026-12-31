@@ -308,12 +308,31 @@ def guesses(s: Section) -> list[SubSection]:
     return [x for x in s.subsections if not x.by_hand]
 
 
+AFTER = "after:"       # a rule's key, when it is only for what comes after the last chapter
+
+
+def after_of(sections: Sequence[Section]) -> set[int]:
+    """The places of what comes after the last chapter: All parts (W) has rows of their own for it."""
+    from splitplus import backmatter                   # (it is built on export.naming, and the export on this file)
+    return set(backmatter.group(list(sections)))
+
+
+def rules_for(rules: dict, after: bool) -> dict:
+    """The rules as they count for a chapter, or for what comes after the chapters."""
+    out = {k: v for k, v in rules.items() if not k.startswith(AFTER)}
+    if after:
+        out.update({k[len(AFTER):]: v for k, v in rules.items() if k.startswith(AFTER)})
+    return out
+
+
 def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
     """What each kind of guess carries now: {key: {"title", "short", "cut"}}, the way most of
     that kind are (chapters where only his lines cut are not counted). Given to guesses found
-    later, and kept in the export record so the book reopens the same."""
+    later, and kept in the export record so the book reopens the same. A kind that stands in the chapters
+    and after them has a rule for each (AFTER): five "MCQs" in the old exam papers never name the chapters'."""
     seen: dict[str, Counter] = {}
     sections = list(sections)
+    after = {id(sections[i]) for i in after_of(sections)}
     split = alike(sections)                # a kind under two headings: a rule for each, beside the kind's own
     for s in chapters_of(sections):
         if s.hand_only or s.whole:
@@ -322,8 +341,10 @@ def rules_of(sections: Iterable[Section]) -> dict[str, dict]:
             k = key_of(x)
             if k:
                 for key in {k, row_key(x, split)}:
-                    seen.setdefault(key, Counter())[(x.title, x.short, bool(x.cut))] += 1
+                    seen.setdefault(AFTER + key if id(s) in after else key, Counter())[(x.title, x.short, bool(x.cut))] += 1
     out = {}
+    for k in [k for k in seen if k.startswith(AFTER) and k[len(AFTER):] not in seen]:
+        seen[k[len(AFTER):]] = seen.pop(k)             # only there: the kind's one rule, as before
     for k, c in seen.items():
         (title, short, cut), _n = c.most_common(1)[0]
         out[k] = {"title": title, "short": short, "cut": cut}
@@ -564,7 +585,7 @@ def kind_word(kind: SubKind) -> str:
 
 __all__ = ["FIRST", "STANDARD", "OLD_DEFAULT", "heading_of", "standard", "closest", "names_offered", "matching",
            "name_of", "key_of", "set_name", "chapters_of", "at_top", "top_line", "TOP_SAME", "guesses",
-           "rules_of", "apply_rules",
+           "rules_of", "rules_for", "after_of", "AFTER", "apply_rules",
            "file_groups", "one_file_everywhere",
            "is_dropped", "drop", "DROP_NEAR", "SAME_PART", "twin_of", "taken_by", "parts_stay", "settle_left_out",
            "left_out_places", "give_way", "moved_away", "let_go", "chapter_rules", "snapshot",

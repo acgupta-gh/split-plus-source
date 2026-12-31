@@ -22,7 +22,7 @@ from splitplus.ui.app import create_app
 from splitplus.ui.listmodel import DictListModel
 
 QML = Path(__file__).parent.parent / "splitplus" / "ui" / "qml"
-KEYS = ["key", "head", "group", "st", "num", "title", "tail", "pageText", "on", "quiet", "count"]
+KEYS = ["key", "head", "group", "st", "num", "title", "tail", "pageText", "on", "quiet", "count", "saves"]
 NAMES = ["Theory", "MCQs", "Assertion-Reason", "Case-Based", "Very Short Answer", "Short Answer", "Long Answer",
          "Exercises", "Answers"]
 
@@ -30,12 +30,12 @@ NAMES = ["Theory", "MCQs", "Assertion-Reason", "Case-Based", "Very Short Answer"
 # ---------------------------------------------------------------- the stand-in
 def row(group, key, title, page="", num="", st="new", tail="", on=False, quiet=False):
     return dict(key=key, head=False, group=group, st=st, num=num, title=title, tail=tail, pageText=str(page),
-                on=on, quiet=quiet, count=0)
+                on=on, quiet=quiet, count=0, saves="")
 
 
 def head(group, title, count):
     return dict(key="", head=True, group=group, st="", num="", title=title, tail="", pageText="", on=False,
-                quiet=False, count=count)
+                quiet=False, count=count, saves="")
 
 
 def part(key, name, page, st="new", on=False, out=False):

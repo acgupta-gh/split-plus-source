@@ -27,7 +27,7 @@ Rectangle {
     readonly property bool textbook: bar.textbook
     readonly property bool busy: menu.visible || bar.menuOpen || throwBox.visible || noticeBox.visible
                                  || keysBox.visible || moveBox.visible || again.visible || bookMenu.visible || books.busy
-                                 || orderBox.visible || straightBox.visible || helpBox.visible || aboutBox.visible || welcomeBox.visible
+                                 || orderBox.visible || straightBox.visible || zoomBox.visible || helpBox.visible || aboutBox.visible || welcomeBox.visible
                                  || boxUp(joinLoader) || boxUp(joinSetsLoader) || (bychapterPlace.item !== null && bychapterPlace.item.busy)
                                  || (home && homeLoader.item !== null && homeLoader.item.popupOpen)
                                  || (panelItem !== null && (panelItem.popupOpen === true || panelItem.busy === true))
@@ -309,6 +309,7 @@ Rectangle {
             visible: root.panel === "" && !root.cards && !root.home
             anchors { left: list.right; right: side.left; top: parent.top; bottom: parent.bottom }
             onMenuAsked: (key, page, at, item, x, y) => root.menuFor(key, page, at, item, x, y)
+            onEnlarge: (page, fx, fy) => root.enlarge(page, fx, fy)
         }
         WorkSide {
             id: side
@@ -384,6 +385,7 @@ Rectangle {
             Connections {
                 target: tablePlace.item
                 function onMenuAsked(key, item, x, y) { root.showMenu(app.workTable.menu(key), app.workTable, item, x, y) }
+                function onEnlarge(page, fx, fy) { root.enlarge(page, fx, fy) }
             }
         }
         Place {
@@ -406,7 +408,7 @@ Rectangle {
             Binding { target: pagesPlace.item; property: "jumpOn"; value: true; when: pagesPlace.item !== null }     // (he asked for it, 28 Dec)
             Connections {
                 target: pagesPlace.item
-                function onMenuAsked(key, item, x, y) { root.showMenu(app.workPages.menu(key === "grid" ? 0 : parseInt(key.slice(5)), "pages"), app.workPages, item, x, y) }
+                function onMenuAsked(key, item, x, y) { root.showMenu(app.workPages.menu(key === "grid" ? 0 : parseInt(key.slice(5)), "pages"), app.workPages, item, x, y, key === "grid" ? 0 : parseInt(key.slice(5))) }
             }
         }
         Place {
@@ -417,9 +419,10 @@ Rectangle {
             source: "WorkBad.qml"
             Connections {
                 target: badPlace.item
+                function onEnlarge(page, fx, fy) { root.enlarge(page, fx, fy) }
                 function onMenuAsked(key, item, x, y) {
                     root.showMenu(key.startsWith("row:") ? app.workPages.rowMenu(key.slice(4)) : app.workPages.menu(parseInt(key.slice(5)), "bad"),
-                                  app.workPages, item, x, y)
+                                  app.workPages, item, x, y, key.startsWith("row:") ? 0 : parseInt(key.slice(5)))
                 }
             }
         }
@@ -470,15 +473,20 @@ Rectangle {
         id: menu
         objectName: "workMenu"
         property var owner: null             // whose menu it is: its answer goes there
+        property real onY: 0                 // ... and how far down it
+        property int onPage: 0               // the page it was asked for on (0 = the one in front)
         onPicked: (id) => {
+            if (id === "takename") { const large = root.find("workLarge"); if (large) app.takeName.take(large.address, onY); return }
+            if (id === "zoom" || id === "pg:zoom") { root.enlarge(onPage); return }
             if (owner === app.work) root.dropPanel()       // (the list beside a place: what it does is seen on this screen)
             owner.menuDo(id)
         }
     }
-    function showMenu(entries, owner, item, x, y) { menu.owner = owner; menu.show(entries, item, x, y) }
+    function showMenu(entries, owner, item, x, y, page) { menu.owner = owner; menu.onPage = page || 0; menu.show(entries, item, x, y) }
     function menuFor(key, page, at, item, x, y) {
         settle()
-        showMenu(app.work.menu(key, page, at), app.work, item, x, y)
+        menu.onY = at
+        showMenu(app.work.menu(key, page, at), app.work, item, x, y, page)
     }
     function find(name, item) {
         for (const c of (item || root).children) {
@@ -518,6 +526,51 @@ Rectangle {
     function askAgain(uid, text) { books.askAgain(uid, text) }
     WorkOrder { id: orderBox }
     WorkStraighten { id: straightBox }
+    // ---- a name taken from the page: T, then a press on the heading; Esc lets it go
+    readonly property bool taking: app.takeName.on
+    function takeName() {
+        if (panel !== "" || cards || home || !(front.boxes || {}).show) return
+        app.takeName.set(!taking)
+    }
+    readonly property string inFront: front.key || ""
+    onInFrontChanged: app.takeName.set(false)
+    onPanelChanged: app.takeName.set(false)
+    onCardsChanged: app.takeName.set(false)
+    Connections {
+        target: app.takeName
+        function onGot(key, text) {
+            zoomBox.close()
+            if (root.visible && root.panel === "" && root.front.key === key) side.edit("name", text)
+        }
+    }
+    WorkZoom { id: zoomBox; onUndoAsked: (again) => root.act(again ? "redo" : "undo") }
+    // the page in front, whatever the place, over the whole screen. fx, fy = the place on it he pointed at
+    function enlarge(n, fx, fy) {
+        const o = {}, bad = panel === "bad" ? badPlace.item : null
+        let p = n || 0
+        settle()
+        if (panel === "" && !cards) {
+            p = p || front.page || 0
+            o.line = () => app.work.front
+            o.place = (pg, y) => app.work.goPlace(pg, y)
+            o.names = !!(front.boxes || {}).show
+        } else if (panel === "") p = p || ((cardsLook.cards || [])[cardsLook.focus || 0] || {}).page || 0
+        else if (panel === "table") {
+            p = p || app.workTable.page.page || 0
+            o.line = () => app.workTable.page
+            o.place = (pg, y) => app.workTable.draftPlace(y)
+        } else if (panel === "pages") p = p || app.currentPage
+        else if (bad) { p = p || bad.page; o.asBook = bad.asScanned }
+        const there = find({"": "workLarge", "table": "workTableLarge", "bad": "workBadPage"}[panel] || "-")
+        if (there && there.page === p) { o.small = there.address; o.smallAsk = there.ask }
+        if (p > 0) zoomBox.show(p, o, fx === undefined ? -1 : fx, fy === undefined ? -1 : fy)
+    }
+    // Z (a box he types in takes its own keys first), only where a page is in front
+    function enlarges(ev, ctrl, shift, alt) {
+        if (ev.key !== Qt.Key_Z || ctrl || shift || alt || home || !["", "table", "pages", "bad"].includes(panel)) return false
+        if (!ev.isAutoRepeat) enlarge()
+        return true
+    }
     function straighten(page, start, note) { straightBox.openFor(page, start, app.work.words(note)) }
 
     // ---- the boxes
@@ -607,7 +660,8 @@ Rectangle {
             return
         }
         // the place in front has the first word, also while he types in it; the screen under it none
-        const did = panel !== "" ? (panelItem !== null && panelItem.handle !== undefined && panelItem.handle(ev, ctrl, shift, alt))
+        const did = enlarges(ev, ctrl, shift, alt) ? true
+                  : panel !== "" ? (panelItem !== null && panelItem.handle !== undefined && panelItem.handle(ev, ctrl, shift, alt))
                                     || wholeBook(ev, ctrl, shift, alt)
                   : boxOf() !== null ? wholeBook(ev, ctrl, shift, alt)
                                      : wholeBook(ev, ctrl, shift, alt) || here(ev, ctrl, shift, alt)
@@ -671,7 +725,7 @@ Rectangle {
         if (k === Qt.Key_PageUp) return walk(-1, ev)
         if (k === Qt.Key_PageDown) return walk(1, ev)
         if (k === Qt.Key_Return || k === Qt.Key_Enter) return answer(ev)
-        if (k === Qt.Key_Escape) { if (!held) w.escape(); return true }
+        if (k === Qt.Key_Escape) { if (held) return true; if (taking) app.takeName.set(false); else w.escape(); return true }
         if (k === Qt.Key_Delete || k === Qt.Key_N) { once(ev, () => w.no()); return true }
         if (k === Qt.Key_Left || k === Qt.Key_Right) {
             const by = k === Qt.Key_Left ? -1 : 1
@@ -695,6 +749,7 @@ Rectangle {
         if (k === Qt.Key_G) { act("allPages"); return true }
         if (k === Qt.Key_W) { act("allParts"); return true }
         if (k === Qt.Key_B) { act("badPages"); return true }
+        if (k === Qt.Key_T) { takeName(); return true }
         if (placing) return true             // one thing at a time: Enter makes it, Esc gets out
         if (k === Qt.Key_R) turn(shift ? 270 : 90)
         else if (k === Qt.Key_U) turn(180)

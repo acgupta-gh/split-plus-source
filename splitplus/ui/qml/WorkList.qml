@@ -64,6 +64,7 @@ Rectangle {
             required property bool on
             required property bool quiet
             required property var count
+            required property string saves
         }
         onObjectAdded: Qt.callLater(root.take)
         onObjectRemoved: Qt.callLater(root.take)
@@ -93,7 +94,7 @@ Rectangle {
             const num = o.num === undefined || o.num === null ? "" : String(o.num)
             now.push({key: o.key, head: o.head, group: o.group, st: o.st, num: num, title: o.title, tail: o.tail,
                       pageText: o.pageText === undefined || o.pageText === null ? "" : String(o.pageText),
-                      on: o.on, quiet: o.quiet, count: o.count || 0})
+                      on: o.on, quiet: o.quiet, count: o.count || 0, saves: o.saves || ""})
             widest = Math.max(widest, num.length)
             if (o.on && on === "")
                 on = idOf(o)
@@ -233,13 +234,24 @@ Rectangle {
                         visible: row.r !== null && !row.r.head && !row.isRow
                         x: 12
                         y: 2
-                        width: parent.width - 24
+                        width: parent.width - 24 - (afterSaves.active ? afterSaves.width + 8 : 0)
                         text: visible ? row.r.title : ""
                         wrapMode: Text.WordWrap
                         font.family: Press.font
                         font.pixelSize: Press.small
                         font.weight: row.isPart ? Font.DemiBold : Font.Normal
                         color: row.isPart ? Press.ink2 : Press.ink3
+                    }
+                    Loader {                 // "After the chapters": saved or not, all of it at once
+                        id: afterSaves
+                        active: row.isPart && row.r.saves !== ""
+                        anchors { right: parent.right; rightMargin: 14; verticalCenter: none.verticalCenter }
+                        sourceComponent: WorkSaves {
+                            objectName: "workListAfterSaves"
+                            saves: row.r ? row.r.saves : ""
+                            worded: false
+                            onPressed: { root.settle(); app.work.saveAfter() }
+                        }
                     }
 
                     Rectangle {
