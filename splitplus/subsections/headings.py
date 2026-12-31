@@ -242,7 +242,7 @@ _NUMBERED = re.compile(r"^\W*[0-9]{1,2}\s?[.·]\s?[0-9]{1,2}\s+|\s*[-–—]*\s*
 
 
 _ASIDE = re.compile(r"\s*[(\[][^()\[\]]{3,45}[)\]]?[\s.:;,]*$")     # "TEXTUAL QUESTIONS (Solved)", "... (3-4 marks, 60-100 words)"
-_ANSWERS_OF = re.compile(r"\W*(answers?|answer key|solutions?|hints (?:and|&) solutions|hints)\s+(?:of|to|for)\s+(?:the\s+)?(.+)$", re.I)
+_ANSWERS_OF = re.compile(r"\W*(answers?|answer key|solutions?|hints (?:and|&) solutions|hints)\s+(?:of|to|for)\s+(?:the\s+)?[^\w\s]?(.+)$", re.I)
 _ASKED = re.compile(r"questions?|problems?|exercises?|MCQs?|tests?|papers?", re.I)
 
 
@@ -329,6 +329,12 @@ def _match(line: str, text: str) -> Match | None:
             if best_key is None or key > best_key:
                 best, best_key = Match(h, score, extra, text, len(form), form), key
     return best
+
+
+def over_questions(text: str | None) -> bool:
+    """The banner "QUESTIONS" that a book prints over the first of its question parts: no part of
+    its own, but it goes with the heading under it."""
+    return bool(text) and text.strip(" .:-–—").isupper() and compact(text) == "QUESTIONS"
 
 
 NEARLY = 0.5         # of a long heading's letters, in order, in a line about as long

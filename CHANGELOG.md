@@ -4,6 +4,18 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.24.0] - 2026-12-31
+
+- **Parts that begin half-way down a page are found.** Split+ now reads the whole of every scanned page. Before, it read
+  only a few lines from the top, and on tinted paper it stopped there: in one book it found 28 of 49 parts, now all 49.
+- **The cut goes in the white above a heading and the picture beside it.** In books with an icon beside the heading the last
+  answer of the part before could land in the wrong file.
+- **Books that are open are looked at again.** What is new is marked "new"; your lines, names and chapter starts stay.
+- **The banner "QUESTIONS" goes with the first part of questions** and is no longer the last line of the theory.
+- A PC without Windows text recognition no longer loses scanned pages that carry their own text.
+- The first look through a scanned book takes a little longer (about 40 seconds more for 640 pages); it is kept afterwards.
+- Checks: full (tools.checks)
+
 ## [2.23.0] - 2026-12-31
 
 All of this is on the new screens.

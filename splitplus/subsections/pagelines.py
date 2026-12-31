@@ -6,8 +6,9 @@ Two ways to read a page:
 - OCR: the page is rendered once in grey at 150 dpi; the text lines are found
   from the ink alone (no OCR), and only the lines that LOOK like headings
   (bigger letters, centred, in a shaded or framed box, or standing alone) are
-  read with Windows OCR, stacked into one small picture. A whole-page OCR is
-  0.25-2.4 s; this is a fraction of that.
+  read with Windows OCR, stacked into one small picture.
+- Every page that is a picture is then read WHOLE as well (_read_whole): choosing
+  lines misses headings, and a whole page costs about 0.2 s.
 
 All positions are fractions (0-1) of the page as read upright: the page's own
 rotation and any applied rotate fix are taken into account.
@@ -17,7 +18,7 @@ from __future__ import annotations
 import re
 import statistics
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -44,6 +45,7 @@ class Line:
     centred: bool = False
     big: bool = False
     alone: bool = False
+    only: str = ""               # "parts" / "starts": there for finding parts, or chapter starts, only
 
     @property
     def featured(self) -> bool:
@@ -59,6 +61,14 @@ class PageLines:
     method: str                       # "text" | "ocr" | "empty"
     lines: list[Line] = field(default_factory=list)
     ocr_seconds: float = 0.0
+    gaps: list[list[float]] = field(default_factory=list)   # its white gaps, where a part begins on a picture
+
+    def seen_by(self, who: str) -> PageLines:
+        """The page for finding "parts", or where a chapter "starts". What reading the whole page
+        changed is for parts only, so that chapter starts stay what they were."""
+        if not any(ln.only for ln in self.lines):
+            return self
+        return replace(self, lines=[ln for ln in self.lines if ln.only in ("", who)])
 
     def above(self, y: float, min_y: float = HEADER_ZONE) -> list[Line]:
         """Body lines ending above y (running heads at the very top left out)."""
@@ -152,11 +162,135 @@ def read_text_layer(page: pymupdf.Page, page_no: int, extra_rot: int = 0) -> Pag
     _mark_layout(lines)
     pl = PageLines(page_no, "text", lines)
     if page_has_picture(page):
-        _reread_garbled(page, pl, extra_rot)
+        t0 = time.perf_counter()
+        img = render_gray(page, OCR_DPI, extra_rot)
+        pl.ocr_seconds += time.perf_counter() - t0
+        try:
+            _reread_garbled(page, pl, extra_rot, img)
+            t0 = time.perf_counter()
+            _read_whole(img, pl)
+            _white_gaps(img, pl)
+            pl.ocr_seconds += time.perf_counter() - t0
+        except ocr.OcrUnavailable:      # no text recognition on this PC: the page's own words are what there is
+            pass
     return pl
 
 
-def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
+WHOLE_SCALE = 1.5    # the page drawn at OCR_DPI is read this much larger
+
+
+def _read_whole(img: np.ndarray, pl: PageLines) -> None:
+    """The whole page read by Windows, and every part heading on it that is not known yet added.
+
+    Until 31 Dec 2026 only the lines that looked most like headings were read, six to a page
+    from the top. On paper with a tint every line looked like one, so six ordinary lines at the
+    top took all the places and the headings further down were never read: 28 of the 49 parts of
+    one book were found; read whole, all 49.
+
+    Only adds: a line that stands out as a heading does (as in a text layer) and clearly reads as
+    one. What was read before stays, but a doubtful reading of the same line gives way to a clear one."""
+    from .headings import answers_of, match_heading, over_questions
+    H, W = img.shape
+    big = cv2.resize(img, (int(W * WHOLE_SCALE), int(H * WHOLE_SCALE)), interpolation=cv2.INTER_CUBIC)
+    h, w = big.shape
+    lines = [Line(o.y / h, (o.y + o.h) / h, o.x / w, (o.x + o.w) / w, o.text, o.height / h)
+             for o in ocr.ocr_image(big).lines]
+    if not lines:
+        return
+    lines.sort(key=lambda ln: ln.y0)
+    body = statistics.median(ln.size for ln in lines)
+    for ln in lines:
+        ln.big = ln.size >= 1.25 * body
+        ln.size = ln.size * img.shape[0] * 72.0 / OCR_DPI
+    _mark_layout(lines)
+    added = _swollen(pl, lines)
+    for ln in lines:
+        if not ln.featured:
+            continue
+        if over_questions(ln.text):
+            if not any(over_questions(t.text) and abs(t.y0 - ln.y0) < 0.01 for t in pl.lines):
+                ln.only = "parts"
+                pl.lines.append(ln)
+                added = True
+            continue
+        if not _sure(match_heading(ln.text or "")) or not _said_as_heading(ln):
+            continue
+        same = [t for t in pl.lines if t.only != "starts"
+                and min(t.y1, ln.y1) - max(t.y0, ln.y0) > 0.5 * min(t.y1 - t.y0, ln.y1 - ln.y0)]
+        known = [t for t in same if t.text and match_heading(t.text) is not None]
+        answers = answers_of(ln.text) is not None      # "Answers to 'SELF ASSESSMENT' Questions", of which only the end was read
+        if any(_sure(match_heading(t.text)) and not (answers and answers_of(t.text) is None) for t in known):
+            continue
+        for t in known:
+            t.only = "starts"   # the same heading, read badly
+        ln.only = "parts"
+        pl.lines.append(ln)
+        added = True
+    if added:
+        pl.lines.sort(key=lambda x: x.y0)
+
+
+SWOLLEN = 2.2        # a box this many times as tall as the page's lines holds several of them
+
+
+def _swollen(pl: PageLines, read: list[Line]) -> bool:
+    """Boxes of the hidden text that hold several printed lines give way to those lines.
+
+    A picture beside a heading is taken for one tall letter, and the box round it then holds the
+    last answer of the part before, the picture and the heading: the cut above it left that answer
+    in the wrong file. A box that reads as a heading itself stays, unless the lines read there
+    hold that heading in its true place."""
+    from .headings import match_heading
+    if pl.method != "text" or len(pl.lines) < 4:
+        return False
+    tall = SWOLLEN * statistics.median(t.y1 - t.y0 for t in pl.lines)
+    changed = False
+    for t in [t for t in pl.lines if t.y1 - t.y0 > tall]:
+        others = [o for o in pl.lines if o is not t]
+        held = [ln for ln in read if t.y0 <= (ln.y0 + ln.y1) / 2 <= t.y1 and ln.y1 - ln.y0 < 0.6 * (t.y1 - t.y0)]
+        if len(held) < 2 or held[-1].y0 < held[0].y1:
+            continue
+        m = match_heading(t.text or "")
+        if m is not None and not any(
+                ln.featured and _said_as_heading(ln) and _sure(k := match_heading(ln.text or ""))
+                and k.heading.short == m.heading.short for ln in held):
+            continue
+        t.only = "starts"
+        changed = True
+        for ln in held:
+            if any(min(o.y1, ln.y1) - max(o.y0, ln.y0) > 0.5 * (ln.y1 - ln.y0) for o in others):
+                continue                    # there already, in a box of its own
+            if match_heading(ln.text or "") is None:        # headings are added by the caller, by its own rules
+                pl.lines.append(replace(ln, big=False, shaded=False, framed=False, centred=False, alone=False,
+                                        only="parts"))
+    return changed
+
+
+def _white_gaps(img: np.ndarray, pl: PageLines) -> None:
+    """Where the page is white from side to side, for a page with a part heading on it: the finder
+    cuts there, not through a picture beside the heading."""
+    from .cutline import SETTLE_WIDTH, gaps_of
+    from .headings import match_heading
+    if not any(ln.text and ln.y0 >= HEADER_ZONE and match_heading(ln.text) for ln in pl.lines):
+        return
+    h, w = img.shape
+    if w > SETTLE_WIDTH:
+        img = cv2.resize(img, (SETTLE_WIDTH, int(round(h * SETTLE_WIDTH / w))), interpolation=cv2.INTER_AREA)
+    pl.gaps = [[round(a, 4), round(b, 4)] for a, b in gaps_of(img).gaps]
+
+
+def _said_as_heading(ln: Line) -> bool:
+    """Not "[Textbook Question]" at the end of a question, not the last word of a sentence
+    ("theory."), not the label "Solution:": seen when whole pages of 27 books were read."""
+    from .headings import compact
+    t = (ln.text or "").strip()
+    if t[:1] in "[(" or not any(c.isupper() for c in t):
+        return False
+    one_word = len(_RUN.findall(t)) == 1 and len(compact(t)) >= 5
+    return not one_word or t.isupper() or ln.centred or ln.alone
+
+
+def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int, img: np.ndarray | None = None) -> None:
     """A scan's hidden OCR layer can garble a heading ("[IVIUtTl,PlE',CHOI.CE")
     or keep only its icon ("WL_"). When a big line matches no heading and
     looks garbled, the page's heading-like ink lines are read with Windows OCR
@@ -187,7 +321,8 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
     if not redo and not badly and not gaps:
         return
     t0 = time.perf_counter()
-    img = render_gray(page, OCR_DPI, extra_rot)
+    if img is None:
+        img = render_gray(page, OCR_DPI, extra_rot)
     if badly:
         _reread_in_place(img, badly, match_heading)
     if redo:
@@ -209,7 +344,7 @@ def _reread_garbled(page: pymupdf.Page, pl: PageLines, extra_rot: int) -> None:
         return
     pl.ocr_seconds += time.perf_counter() - t0
     # 2) still unread: find the heading-like ink lines and read those
-    pic = read_picture(page, pl.page, extra_rot, img=img)
+    pic = read_picture(page, pl.page, extra_rot, img=img, whole=False)
     pl.ocr_seconds += pic.ocr_seconds
     added = False
     for ln in pic.lines:
@@ -474,8 +609,9 @@ def _mark_layout(lines: list[Line], rules_y: list[float] | None = None) -> None:
 
 
 def read_picture(page: pymupdf.Page, page_no: int, extra_rot: int = 0,
-                 dpi: int = OCR_DPI, img: np.ndarray | None = None) -> PageLines:
-    """img: the page as render_gray draws it at dpi, when the caller has it already."""
+                 dpi: int = OCR_DPI, img: np.ndarray | None = None, whole: bool = True) -> PageLines:
+    """img: the page as render_gray draws it at dpi, when the caller has it already. whole: read
+    the whole page too (False: the caller does that itself)."""
     if img is None:
         img = render_gray(page, dpi, extra_rot)
     H, W = img.shape
@@ -494,8 +630,12 @@ def read_picture(page: pymupdf.Page, page_no: int, extra_rot: int = 0,
     t0 = time.perf_counter()
     if cands:
         _ocr_stacked(img, cands)
-    lines = _read_bars(img, lines, cands)
-    return PageLines(page_no, "ocr", lines, time.perf_counter() - t0)
+    pl = PageLines(page_no, "ocr", _read_bars(img, lines, cands))
+    if whole:
+        _read_whole(img, pl)
+        _white_gaps(img, pl)
+    pl.ocr_seconds = time.perf_counter() - t0
+    return pl
 
 
 PAPER = 200          # lighter than this is paper, or a letter printed white

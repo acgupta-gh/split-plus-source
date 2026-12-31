@@ -32,7 +32,8 @@ log = get_logger("splitplus.subsections")
 # Which finder this is. An open book keeps the answer it got; one from an older finder is asked again (ui/lookagain).
 # Raise it whenever headings.py, pagelines.py or this file can find something they could not (a test says so).
 # 1: up to 2.21.0. 2: "Competency Based Questions" is a kind of its own; what 2.21.0 learnt reaches open books.
-FINDER = 2
+# 3: a scanned page is read whole, so what begins half-way down is found too.
+FINDER = 3
 THREADS = 8
 CHUNK = 12            # pages a helper process takes at a time
 CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
@@ -303,6 +304,27 @@ def _cut_above(pl: PageLines, ln: Line) -> float:
     return round((prev + top) / 2, 4)
 
 
+def _in_white(pl: PageLines, ln: Line, y: float) -> float:
+    """The cut `y` above the heading `ln`, moved to the nearest white gap between that heading and
+    the middle of the line before it when `y` itself is on print or on a picture beside the
+    heading (31 Dec 2026). No gap known there: `y`. Chapter starts do not use this."""
+    if any(a <= y <= b for a, b in pl.gaps):
+        return y
+    ends = ln.y0 + 0.3 * (ln.y1 - ln.y0)        # a line reaching further down stands beside the heading
+    floor = max((m for a in pl.lines if a is not ln and a.y0 < ln.y0 - 1e-6 and a.y1 <= ends
+                 and a.y1 - a.y0 > 0.004 and (m := (a.y0 + a.y1) / 2) < y), default=0.0)
+    ends = ln.y0 + 0.35 * (ln.y1 - ln.y0)       # its box may begin in the white above it, or on the line before
+    mids = [(a + b) / 2 for a, b in pl.gaps if a >= floor and (a + b) / 2 <= ends]
+    return round(min(mids, key=lambda m: abs(m - y)), 4) if mids else y
+
+
+def _under_questions(pl: PageLines, ln: Line) -> Line:
+    """The banner "QUESTIONS" straight above the heading, else the heading: the banner was left as
+    the last line of the part before (31 Dec 2026)."""
+    return next((a for a in pl.lines if hd.over_questions(a.text) and a.featured
+                 and a.y0 < ln.y0 and -0.01 < ln.y0 - a.y1 < UNDER_BANNER), ln)
+
+
 SAME_LINE = 0.6      # a box over more than this share of the heading's height is the heading, or beside it
 
 
@@ -428,6 +450,7 @@ def measure_start(s: Section, pl: PageLines) -> tuple[float, bool] | None:
     page. Also used when that page is turned later (ui.turnedparts.remeasure_starts)."""
     if pl.method == "empty":
         return None
+    pl = pl.seen_by("starts")
     best: tuple[float, Line] | None = None
     for ln in pl.lines:
         if ln.y0 < HEADER_ZONE or not (ln.featured or ln.big):
@@ -563,6 +586,7 @@ def _answer_key_below(pl: PageLines, ln: Line) -> bool:
 
 
 def _parts_of(s: Section, pages: dict[int, PageLines]) -> list[SubSection]:
+    pages = {p: pl.seen_by("parts") for p, pl in pages.items() if pl is not None and s.start_page <= p <= s.end_page}
     topics = _topics(s, pages)
     hits, inside = _headings_of(s, pages, topics)
     if s.number or not _book_parts_in_order(hits):
@@ -589,6 +613,11 @@ def _book_parts_in_order(hits: list[SubSection]) -> bool:
     return len(got) >= 2 and any(list(seq[:len(got)]) == got for seq in _PART_ORDER)
 
 
+def _letters(text: str) -> str:
+    """"Self Assessment Tests 4.2" -> SELFASSESSMENTTEST."""
+    return re.sub(r"[^A-Z]|S$", "", hd.compact(re.sub(r"[\s0-9.\-]+$", "", text)))
+
+
 def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int, float, int]],
                  book_parts: bool = True) -> tuple[list[SubSection], set[str]]:
     """The chapter's part headings, and the names of those held back because its
@@ -600,7 +629,7 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
     hits: list[SubSection] = []
     inside: set[str] = set()
     banner = (0, 0.0)           # where "Competency Based Questions" was last printed: page, its lower edge
-    answers_on = 0              # the page where "ANSWERS OF OBJECTIVE QUESTIONS" was last printed
+    answers_on, answers_to = 0, ""      # the page where "ANSWERS OF OBJECTIVE QUESTIONS" was last printed
     for p in range(s.start_page, s.end_page + 1):
         pl = pages.get(p)
         if pl is None:
@@ -641,21 +670,28 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
                     and p == banner[0] and ln.y0 - banner[1] < UNDER_BANNER):
                 continue            # "Case based MCQs" straight under it: the first kind of question in it
             if hd.answers_of(ln.text) is not None:
-                answers_on = p
-            elif p == answers_on and h.kind in _OBJECTIVE_LIKE:
-                continue            # "Assertion Reason Questions" under it: their answers
+                answers_on, answers_to = p, hd.compact(ln.text)
+            elif p == answers_on and (h.kind in _OBJECTIVE_LIKE or _letters(ln.text) in answers_to):
+                continue            # "Assertion Reason Questions" / "Self Assessment Test 4.2" under it: their answers
             if (h.kind in _OBJECTIVE_LIKE and hits and hits[-1].kind not in _OBJECTIVE_LIKE
                     and any(x.kind in _OBJECTIVE_LIKE for x in hits) and _answer_key_below(pl, ln)):
                 h = next(x for x in hd.HEADINGS if x.title == "Answers")
-            body_above = [a for a in pl.above(ln.y0) if a.y1 - a.y0 > 0.004]
-            y = _cut_above(pl, ln) if body_above else 0.0
+            top = _under_questions(pl, ln)
+            body_above = [a for a in pl.above(top.y0) if a.y1 - a.y0 > 0.004]
+            y = _in_white(pl, top, _cut_above(pl, top)) if body_above else 0.0
             sure = m.sure
             why = f"heading '{m.text}' on page {p}"
+            lost = pl.method == "ocr" and not body_above and top.y0 > TOP_CUT and p > s.start_page
+            if lost:            # so far down a page, and no line told apart above it: two columns, a box, a dirty scan
+                near = [(a + b) / 2 for a, b in pl.gaps if a >= HEADER_ZONE and top.y0 - 0.06 < (a + b) / 2 <= top.y0]
+                y = round(near[-1], 4) if near else 0.0
+                why += "; what is above it on the page could not be told apart" + (
+                    CHECK_CUT if near else ", so the whole page goes to this part")
             if h is not m.heading:
                 why = f"the answers start at '{m.text}' on page {p}"
             elif not sure:
                 why = f"heading read as '{m.text}' on page {p}; check that a new part '{h.title}' starts here"
-            new = SubSection(p, y, h.kind, h.title, Certainty.SURE if sure else Certainty.CHECK, why, h.short,
+            new = SubSection(p, y, h.kind, h.title, Certainty.SURE if sure and not lost else Certainty.CHECK, why, h.short,
                              printed=m.text if h is m.heading else "")
             if not inside_part(hits, new):
                 hits.append(new)

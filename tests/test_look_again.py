@@ -226,7 +226,7 @@ def test_parts_past_a_chapters_end_do_not_come_in():
 
 
 # {FINDER: what the three files that find the parts hold, comments and layout apart}
-FOUND_BY = {2: "bb3b99f9add4a97f"}               # (31 Dec 2026: a start he placed himself is not measured; it finds the same)
+FOUND_BY = {3: "f98b91b34f4caeb5"}               # (2 was bb3b99f9add4a97f)
 
 
 def test_a_finder_that_changed_says_so():
