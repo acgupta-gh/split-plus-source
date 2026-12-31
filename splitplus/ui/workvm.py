@@ -20,7 +20,7 @@ from splitplus.log import get_logger
 from splitplus.models import Certainty, Section, SectionKind, SubKind, SubSection
 from splitplus.subsections import partnames
 from splitplus.ui import chapterticks, startplace, workparts, workrows as rows_
-from splitplus.ui.backend_common import CHAPTER_FILE_STAYS, PAGES_WOULD_BE_LOST, _touch
+from splitplus.ui.backend_common import CHAPTER_FILE_STAYS, PAGES_WOULD_BE_LOST, _plural, _touch
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partrows import hold
 from splitplus.ui.placewords import new_words
@@ -106,7 +106,7 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
         self._rows = DictListModel(rows_.ROLES, self)
         self._refs: dict[str, At] = {}
         self._front, self._look, self._parts = rows_.front(self), dict(rows_.LOOK), dict(workparts.LOOK)
-        self._numbers = (0, 0, 0, 0, False)
+        self._numbers = (0, 0, 0, 0, False, dict(rows_.NONE_LEFT))
         self._stood: dict[int, At] = {}                   # book -> where he stood in it
         self._passed: dict[int, list[At]] = {}            # book -> the threes gone by, for Back
         self._trail: dict[tuple[int, int, str], At] = {}  # (book, state, "undo" | "redo") -> where that change was made
@@ -144,6 +144,7 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
     seenCount = Property(int, lambda s: s._read("_numbers")[2], notify=told)
     allCount = Property(int, lambda s: s._read("_numbers")[3], notify=told)
     canThrowAway = Property(bool, lambda s: s._read("_numbers")[4], notify=told)
+    places = Property("QVariantMap", lambda s: s._read("_numbers")[5], notify=told)      # {"chapters", "parts", "pages"}: what is left there
 
     @property
     def busy(self) -> bool:
@@ -240,10 +241,10 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
                 self.draft = None
             rows, self._refs = rows_.list_rows(self)
             kept = self._was.get(e.uid)
-            numbers = (len(self.asked), len(rows_.to_look(e)), *self.counts, kept is not None and kept.differs(e))
+            numbers = (len(self.asked), len(rows_.to_look(e)), *self.counts, kept is not None and kept.differs(e), self._places())
         else:
             self.at, self.asked, self.counts, rows, self._refs = None, [], (0, 0), [], {}
-            numbers = (0, 0, 0, 0, False)
+            numbers = (0, 0, 0, 0, False, dict(rows_.NONE_LEFT))
         front, look, parts = rows_.front(self), rows_.look(self), workparts.look(self)
         new = rows != self._rows.rows
         if new:
@@ -314,23 +315,47 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
         return bool(self.e and self._passed.get(self.e.uid))
 
     def _next(self, p: tuple | None) -> At:
-        """What comes after an answer at place p: the first question after it (then round again), else the next
-        three starts, else nothing is left."""
-        asked = self.asked = rows_.questions(self)
-        if asked:
-            return next((q for q in asked if p is not None and order(q) > p), asked[0]).copy()
-        left = rows_.to_look(self.e)
-        if left:
-            return again(self, At("look", batch=[of_section(s) for s in left[:3]]))
-        parts = self._next_parts(p)
-        if parts is not None:
-            return parts
+        """What comes after an answer at place p: he stays among the chapters, the parts or the pages while anything
+        is left there (questions first, then the starts or the parts to look at); then the first of the three
+        that has something left; then nothing is."""
+        self.asked = rows_.questions(self)
+        here = rows_.place_at(p) if p is not None else ""
+        for place in dict.fromkeys((here, *rows_.PLACES) if here else rows_.PLACES):
+            at = self._next_in(place, p if place == here else None)
+            if at is not None:
+                return at
         if self.e.whole_file:                            # a chapter file: its one chapter stays in front
             return of_section(self.e.plan.sections[0])
         own = [s for s in self.e.plan.sections if s.kind != SectionKind.FRONT_MATTER and s.included] or self.e.plan.sections
         end = of_section(own[-1])
         end.kind = "end"
         return end
+
+    def _next_in(self, place: str, p: tuple | None) -> At | None:
+        q = rows_.next_asked(self.asked, p, place)
+        if q is not None:
+            return q.copy()
+        if place == "chapters":
+            left = rows_.to_look(self.e)
+            return again(self, At("look", batch=[of_section(s) for s in left[:3]])) if left else None
+        # (from a question about a part the check begins at the first chapter; inside the check it goes on from where he is)
+        return self._next_parts(p if p is not None and p[0] == 4 else None) if place == "parts" else None
+
+    def _places(self) -> dict[str, Any]:
+        """What is left in each place of the bar, and in words; -1 = no number there (parts are not checked in this book)."""
+        ask = {k: sum(1 for q in self.asked if rows_.place_at(order(q)) == k) for k in rows_.PLACES}
+        starts, parts = len(rows_.to_look(self.e)), len(workparts.left(self))
+        checked = ask["parts"] > 0 or workparts.in_use(self) and self.e.parts_done and not self.e.parts_running
+        what, bad = rows_.noun(self.e), self.b._rescan.rowCount()
+
+        def say(questions: int, look: int, of: str) -> str:
+            words = [_plural(questions, "question")] if questions else []
+            return ", ".join(words + ([f"{look} {of} to look at"] if look else [])) or "No questions left here"
+        return {"chapters": ask["chapters"] + starts, "parts": ask["parts"] + parts if checked else -1, "pages": ask["pages"],
+                "chaptersText": say(ask["chapters"], starts, "start" if starts == 1 else "starts"),
+                "partsText": say(ask["parts"], parts, what if parts == 1 else what + "s") if checked else "",
+                "pagesText": say(ask["pages"], 0, "") if ask["pages"] or not bad or self.e.whole_file
+                else f"{_plural(bad, 'page')} worth scanning again"}
 
     def not_found(self) -> int:
         """Starts the book names and Split+ did not place, while this screen is the one that asks about them."""
@@ -488,7 +513,7 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
 
     @Slot(str, int, float)
     def openPlace(self, kind: str, page: int, y: float) -> None:
-        """A row of the table, a page of All parts: "chapter" | "part" | "page" | "missing" at this place comes in
+        """A row of the table, a page of All parts: "chapter" | "part" | "parts" | "page" | "missing" at this place comes in
         front; when it is gone, the chapter that holds the page."""
         if not self._ready():
             return
@@ -497,6 +522,8 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
             at = next((q.copy() for q in self.asked if q.kind == kind and q.page == page), None)
         elif kind == "part" and s is not None:
             at = again(self, At("part", None, s, page, y))
+        elif kind == "parts" and s is not None and workparts.has_check(s) and workparts.in_use(self):
+            at = workparts.of_parts(self, s)             # (its parts side by side, from the parts table)
         else:
             s = next((x for x in plan.sections if x.start_page == page and abs(x.start_y - y) < partnames.TOP_SAME), s)
             at = None
@@ -540,6 +567,25 @@ class WorkScreen(Actions, Menus, PartsCheck, QObject):
     def words(self, text: str) -> str:
         """A message made for the old screens, naming the new places."""
         return new_words(text)
+
+    @Slot(str)
+    def openPlaceOf(self, place: str) -> None:
+        """A place of the bar pressed: he stays where he is in it, else its first question, start or chapter's parts
+        left, else simply the chapter in front (the parts: of the first chapter that has any)."""
+        if not self._ready() or place not in rows_.PLACES:
+            return
+        self._drop()
+        if self._front.get("place") == place:
+            return self._show(None)
+        at = self._next_in(place, None)
+        if at is not None:
+            return self._show(at)
+        if place == "parts":
+            return self.openParts()
+        if place == "pages":
+            self.say("No page is asked about.")
+        own = [s for s in self.e.plan.sections if s.kind != SectionKind.FRONT_MATTER] or self.e.plan.sections
+        self._show(of_section(self._chapter() or own[0]))
 
     @Slot()
     def openNeed(self) -> None:

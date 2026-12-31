@@ -75,7 +75,7 @@ def test_a_name_half_typed_in_the_table_is_kept_when_he_leaves(r, leave):  # noq
     if leave == "F12":
         r.key(K.Key_F12)
     else:
-        r.click(r.drawn({"Table": "workBarTable", "All parts": "workAllParts"}[leave]))
+        r.click(r.drawn({"Table": "workOneByOne", "All parts": "workNoun_parts"}[leave]))
     QTest.qWait(30)
     now = next(x for x in r.e.plan.sections if x.start_page == s.start_page)
     assert now.title.lower() == "jl" and steps(r) == n + 1, (now.title, r.said)
@@ -161,11 +161,18 @@ def test_closing_the_window_with_a_move_in_the_table_asks_first(r):  # noqa: F81
 
 # ---------------------------------------------------------------- All parts
 
+def act_kinds(w):
+    """The list of each kind with all its pages: the table of all parts leads to it."""
+    w.key(K.Key_W)
+    w.b.partsTable.going.emit("kindPages")
+    QTest.qWait(30)
+
+
 def test_all_parts_from_the_table_goes_back_to_the_table_and_the_list_beside_it_leads_out(r):  # noqa: F811
     opened(r, TITLES[1])
-    r.key(K.Key_W)
-    shot(r, "kinds")
-    assert panel(r) == "kinds" and r.shows("workList") and not r.shows("workLarge")
+    r.key(K.Key_W)                       # (since 31 Dec 2026 W opens the table of all parts, on his yes)
+    shot(r, "allparts")
+    assert panel(r) == "allparts" and not r.shows("workLarge")
     r.key(K.Key_Tab)
     assert panel(r) == "table"
     r.key(K.Key_W)
@@ -173,7 +180,8 @@ def test_all_parts_from_the_table_goes_back_to_the_table_and_the_list_beside_it_
     assert panel(r) == "table"
     r.key(K.Key_Escape)
     assert panel(r) == "" and r.has_keys()
-    r.key(K.Key_W)
+    act_kinds(r)
+    assert panel(r) == "kinds" and r.shows("workList") and not r.shows("workLarge")
     row = next(c for c in walk(r.get("workList")) if c.property("r") and c.isVisible() and (c.property("r").toVariant()
                if hasattr(c.property("r"), "toVariant") else c.property("r")).get("title") == TITLES[2])
     r.click(row)
@@ -182,7 +190,7 @@ def test_all_parts_from_the_table_goes_back_to_the_table_and_the_list_beside_it_
 
 def test_a_page_in_all_parts_opens_that_part(r):  # noqa: F811
     opened(r, TITLES[1])
-    r.key(K.Key_W)
+    act_kinds(r)
     k = r.b.workKinds
     assert k.count > 0
     while all(x["top"] for x in k.starts):
@@ -212,8 +220,10 @@ def test_f8_leads_out_of_a_place_to_the_next_question_and_undo_works_there(r):  
     r.key(K.Key_F8)
     assert panel(r) == ""
     was, n = _plan(r), steps(r)
-    r.key(K.Key_W)
-    r.key(K.Key_L)
-    assert steps(r) == n + 1
-    r.key(K.Key_Z, CTRL)
-    assert _plan(r) == was and panel(r) == "kinds"
+    for place in ("allparts", "kinds"):
+        r.key(K.Key_W) if place == "allparts" else act_kinds(r)
+        r.key(K.Key_L)
+        assert steps(r) == n + 1
+        r.key(K.Key_Z, CTRL)
+        assert _plan(r) == was and panel(r) == place
+        r.key(K.Key_Escape)

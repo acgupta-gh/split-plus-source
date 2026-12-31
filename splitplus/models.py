@@ -141,6 +141,9 @@ class Section:
     # he put the start at this very place on its page (its top too): Split+ does not measure it again
     # by itself, except part-way down a page he turns, whose print has moved (31 Dec 2026)
     start_said: bool = False
+    # kinds of part ("MCQs") he said this chapter has not, though most others have them: they are not asked
+    # about again (the parts table, 31 Dec 2026). No file depends on it
+    none_of: list = field(default_factory=list)
 
     @property
     def whole(self) -> bool:

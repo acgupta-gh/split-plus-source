@@ -16,6 +16,7 @@ Plain functions (no Qt), called on the screen's thread.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,9 @@ def state_of(step: tuple) -> int | None:
     return getattr(step[3], "back_to", None)
 
 
+NONE_OF = re.compile(r',"none_of":\[(?:"(?:[^"\\]|\\.)*",?)*\]')
+
+
 def files_key(plan: BookPlan) -> str:
     """Everything in the plan the exported files are made from. (A part read again carries its
     kind's name written out, `group`; the same name counts the same either way.)"""
@@ -57,6 +61,7 @@ def files_key(plan: BookPlan) -> str:
     for quiet in (',"one_file":[]', ',"back":false', ',"end_said":false', ',"end_said":true',
                   ',"start_said":false', ',"start_said":true'):    # (what he said is no file: only `back` and the places are)
         text = text.replace(quiet, "")
+    text = NONE_OF.sub("", text)                                  # (nor is a kind he said a chapter has not)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 

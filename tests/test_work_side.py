@@ -230,9 +230,12 @@ class Plan(QObject):
 
 
 class App(QObject):
+    kindWanted = Signal(int, float)
+
     def __init__(self, work, plan):
         super().__init__()
         self._w, self._p = work, plan
+        self.kindWanted.connect(lambda *_: plan.open())          # (the new table of all parts, no longer the old box)
 
     work = Property(QObject, lambda s: s._w, constant=True)
     partsPlan = Property(QObject, lambda s: s._p, constant=True)

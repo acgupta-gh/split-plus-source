@@ -131,6 +131,7 @@ def test_the_menu_turns_a_page_from_what_he_sees_as_the_key_does(desk):  # noqa:
 
 def test_a_title_with_no_page_can_be_put_on_the_page_shown(d):  # noqa: F811
     w = d.w
+    w.openPlace("part", 8, d.sec("Relations").subsections[0].start_y)   # (on a page where no chapter begins; until 31 Dec 2026 it came first)
     f = d.open("Series")
     w.goPlace(f["page"], 0.3)
     assert w.front["draft"] and w.front["page"] == f["page"]

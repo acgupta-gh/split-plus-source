@@ -311,7 +311,8 @@ class BookJobs:
         or Review is open or he types, nor once he picked or changed something since he added it."""
         return not (self._screen_busy or self.partsVm.isOpen or self.chapterTableVm.isOpen
                     or self.partsPlanVm.isOpen or self.workVm.busy
-                    or self.workTableVm.shown or self.workKindsVm.shown) and self._at_work() == e.added_at
+                    or self.workTableVm.shown or self.workKindsVm.shown
+                    or self.partsTableVm.shown) and self._at_work() == e.added_at
 
     @Slot(bool)
     def setScreenBusy(self, on: bool) -> None:

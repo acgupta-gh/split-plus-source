@@ -45,7 +45,7 @@ SLOTS = dict(refresh=(), open=(str,), openNeed=(), openLook=(), yes=(), no=(), e
              keepOn=(str, str, str), nameKey=(int,), cardFocus=(int,), cardStep=(int,), cardOpen=(int,),
              cardRename=(int, str), cardNumber=(int, str), cardPage=(int, str), cardNudge=(int, int), lookBack=(),
              walk=(int,), walkPart=(int,), nextQuestion=(), newPart=(), newChapter=(), joinNext=(), leaveOut=(),
-             keepWhole=(), notLooked=(), turn=(int,), leavePage=(), undo=(), redo=(), throwAway=(), menuDo=(str,))
+             keepWhole=(), notLooked=(), turn=(int,), leavePage=(), openPlaceOf=(str,), undo=(), redo=(), throwAway=(), menuDo=(str,))
 
 
 def _slot(name, *types):
@@ -73,7 +73,7 @@ class Asked(QObject):
                                   on=False, quiet=False, count=2)])
 
     def show(self, **front):
-        self._front = {**FRONT, **front}
+        self._front = {**FRONT, "place": "chapters", **front}
         self.told.emit()
 
     def did(self):
@@ -85,6 +85,7 @@ class Asked(QObject):
     look = Property("QVariantMap", lambda s: s._look, notify=told)
     canThrowAway = Property(bool, lambda s: True, notify=told)
     needCount = Property(int, lambda s: 2, notify=told)
+    places = Property("QVariantMap", lambda s: {"chapters": 2, "parts": 0, "pages": 0}, notify=told)
 
     def _set_shown(self, on):
         self._shown = on
@@ -445,14 +446,21 @@ def test_the_whole_book_keys_and_buttons_go_where_they_say(a, monkeypatch):
     exported = []
     a.b.confirmExport.connect(lambda *x: exported.append(x))
     view = a.get("workView")
+    bar = a.get("workBar")
+
+    def through(place, name):                             # (since 31 Dec 2026: the place in the bar, then its view in the line under it)
+        a.click(a.drawn("workNoun_" + place, bar))
+        QTest.qWait(30)
+        if name:
+            a.click(a.drawn(name))
     for n, (how, place) in enumerate([(lambda: a.key(K.Key_Tab), "table"), (lambda: a.key(K.Key_T, CTRL), "table"),
-                                      (lambda: a.click(a.drawn("workBarTable")), "table"), (lambda: a.key(K.Key_W), "kinds"),
-                                      (lambda: a.click(a.drawn("workAllParts")), "kinds"),
+                                      (lambda: a.click(a.drawn("workBarTable")), "table"), (lambda: a.key(K.Key_W), "allparts"),
+                                      (lambda: through("parts", ""), "allparts"),
                                       (lambda: a.key(K.Key_G), "pages"), (lambda: a.key(K.Key_2, CTRL), "pages"),
-                                      (lambda: a.click(a.drawn("workAllPages")), "pages"), (lambda: a.key(K.Key_B), "bad"),
+                                      (lambda: through("pages", ""), "pages"), (lambda: a.key(K.Key_B), "bad"),
                                       (lambda: a.key(K.Key_4, CTRL), "history"), (lambda: a.key(K.Key_5, CTRL), "bychapter"),
                                       (lambda: a.key(K.Key_7, CTRL), "bad"), (lambda: a.key(K.Key_6, CTRL), "bad"),
-                                      (lambda: a.click(a.drawn("workBad", a.get("workBar"))), "bad")]):
+                                      (lambda: through("pages", "workBad"), "bad")]):
         how()
         assert view.property("panel") == place and a.win.property("workOn") is True, (n, a.said)
         a.key(K.Key_Escape)
@@ -474,7 +482,10 @@ def test_dark_and_light_and_the_keys_box(a):
     a.key(K.Key_L, CTRL | SHIFT)
     assert a.b.property("darkLook") is not dark
     a.key(K.Key_L, CTRL | SHIFT)
-    for how in [lambda: a.key(K.Key_F1), lambda: QTest.keyClick(a.win, "?"), lambda: a.click(a.drawn("workKeys"))]:
+    def by_menu():
+        a.click(a.drawn("workBarMore"))
+        a.click(a.drawn("workEntry_keys", a.get("workBarMenu").property("contentItem")))
+    for how in [lambda: a.key(K.Key_F1), lambda: QTest.keyClick(a.win, "?"), by_menu]:
         how()
         QTest.qWait(40)
         box = a.get("workKeysBox")

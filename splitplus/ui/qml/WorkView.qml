@@ -42,13 +42,24 @@ Rectangle {
     // ---- the places: one at a time lies over the working screen (a Place below for each), and closing it
     // finds that screen as it was left. Built when first opened, then kept: what a key pressed in it does
     // may close it, and a thing must never be taken away in the middle of its own key.
-    // "" = checking; "table", "kinds", "pages", "bad"; "export" and "done" follow app.exportCheck.stage;
+    // "" = checking; "table", "allparts" (every part in one table), "kinds" (each kind with all its pages), "pages", "bad"; "export" and "done" follow app.exportCheck.stage;
     // "settings", "history", "bychapter"
     property string panel: ""
-    property bool toTable: false             // All parts was opened from the table: closing it goes back there
-    readonly property Item panelItem: ({"table": tablePlace, "kinds": kindsPlace, "pages": pagesPlace, "bad": badPlace, "export": exportPlace, "done": donePlace,
+    property bool toTable: false             // the parts were opened from the table: closing them goes back there
+    readonly property Item panelItem: ({"table": tablePlace, "allparts": allpartsPlace, "kinds": kindsPlace, "pages": pagesPlace, "bad": badPlace, "export": exportPlace, "done": donePlace,
                                           "settings": settingsPlace, "history": historyPlace, "bychapter": bychapterPlace})[panel]?.item ?? null
     readonly property bool listSeen: !home && (panel === "kinds" || panel === "pages" || (panel === "" && !cards))
+    // which of the four places of the bar is in front; "" = none of them (the start page, History, By chapter, everything done)
+    readonly property string place: ({"table": "chapters", "allparts": "parts", "kinds": "parts", "pages": "pages", "bad": "pages", "export": "export", "done": "export",
+                                      "settings": "export", "history": "", "bychapter": ""})[panel] ?? (home ? "" : front.place || "")
+    function goPlaceOf(name) {               // a press on a place in the bar: its first view, unless he is in it already
+        if (place === name) return
+        if (placing) { app.message("Place the new one first, or press Esc."); return }
+        leave()
+        if (name === "parts" && textbook && !app.isChapterFile) openPanel("allparts")
+        else if (name === "pages" && !(app.work.places.pages > 0)) openPanel("pages")
+        else { dropPanel(); app.work.openPlaceOf(name) }
+    }
     function openPanel(name) {
         if (panel === name) { closePanel(); return }
         if (placing) { app.message("Place the new one first, or press Esc."); return }
@@ -56,12 +67,14 @@ Rectangle {
         const seen = app.currentPage
         leave()
         if ((name === "pages" || name === "bad") && seen > 0 && seen !== app.currentPage) app.selectPage(seen)    // (a move let go)
-        const at = standing(), returns = panel === "kinds" && name === "table" && toTable
-        toTable = panel === "table" && name === "kinds"
+        const at = standing(), returns = panel === "allparts" && name === "table" && toTable || panel === "kinds" && name === "allparts"
+        toTable = panel === "table" && name === "allparts" || toTable && [panel, name].includes("kinds") && [panel, name].includes("allparts")
         panel = name
         showPlaces()
         if (returns) {}                      // (its row is still marked)
         else if (name === "table") app.workTable.openAt(at.kind, at.page, at.y)
+        else if (name === "allparts") app.partsTable.openAt(at.page, at.y)
+        else if (name === "kinds" && at.what === "kind") app.workKinds.setMark(at.kind)
         else if (name === "kinds") app.workKinds.openAt(at.page, at.y)
         if (name === "settings") settingsPlace.item.takeKeys()
         else {
@@ -70,10 +83,15 @@ Rectangle {
         }
         answeredAt = Date.now()
     }
+    function goKind(page, y) {               // "Rename ... in every chapter": its column in the table of all parts, the name open
+        if (panel !== "allparts") openPanel("allparts")
+        if (panel === "allparts") app.partsTable.openKind(page, y)
+    }
     function closePanel() {                  // back: to what was in front
         if (panel === "") return
         if (panel === "settings" && app.exportCheck.stage !== "") { settle(); panel = ""; followExport(); return }
-        if (panel === "kinds" && toTable) { openPanel("table"); return }
+        if (panel === "kinds") { openPanel("allparts"); return }
+        if (panel === "allparts" && toTable) { openPanel("table"); return }
         dropPanel()
     }
     function dropPanel() {
@@ -110,6 +128,7 @@ Rectangle {
     }
     function showPlaces() {                  // (only what is seen keeps itself up to date)
         app.workTable.shown = visible && panel === "table"
+        app.partsTable.shown = visible && panel === "allparts"
         app.workKinds.shown = visible && panel === "kinds"
         const pages = visible && (panel === "pages" || panel === "bad") ? panel : ""
         if (pages !== app.workPages.panel) app.workPages.show(pages)
@@ -121,6 +140,7 @@ Rectangle {
         if (panel === "bad") app.workPages.showList(list)
     }
     function goTo(v) {                       // the old screens' places, by their numbers (app.goToPlace)
+        app.workHome.leaveStart()
         if (v === 0) dropPanel()
         else if (v === 1 || v === -1) { if (!placing) { settle(); dropPanel(); app.work.openNeed() } }
         else if (v === 2) showBad(2)
@@ -135,6 +155,7 @@ Rectangle {
     Connections { target: app.workPages; function onWent() { root.dropPanel() } function onAskOrder(row) { orderBox.openFor(row) } }
     function standing() {                    // what is in front, as the places know it
         if (panel === "table") return app.workTable.here()
+        if (panel === "allparts") return app.partsTable.here()
         const card = three ? (app.work.look.cards || [])[app.work.look.focus || 0] : null
         if (card) return {kind: "chapter", page: card.page, y: 0}
         const part = parts ? (cardsLook.cards || [])[cardsLook.focus || 0] : null
@@ -144,7 +165,7 @@ Rectangle {
     function goPlace(kind, page, y) { dropPanel(); app.work.openPlace(kind, page, y) }
     readonly property string bookNow: app.bookKey
     onBookNowChanged: {
-        if (panel === "table" || panel === "kinds") dropPanel()
+        if (["table", "allparts", "kinds"].includes(panel)) dropPanel()
         else if ((panel === "pages" || panel === "bad") && !home) app.workPages.show(panel)      // (the other book's pages)
     }
     Connections {
@@ -152,7 +173,13 @@ Rectangle {
         function onLeaving(kind, page, y) { root.goPlace(kind, page, y) }
         function onNewOne(what) { root.dropPanel(); if (what === "part") app.work.newPart(); else app.work.newChapter() }
     }
+    Connections { target: app; function onKindWanted(page, y) { if (root.visible && root.place !== "") root.goKind(page, y) } }
     Connections { target: app.workKinds; function onOpening(kind, page, y) { root.goPlace(kind, page, y) } }
+    Connections {
+        target: app.partsTable
+        function onOpening(kind, page, y) { root.goPlace(kind === "new" ? "part" : kind, page, y); if (kind === "new") app.work.newPart() }
+        function onGoing(what) { root.act(what) }
+    }
     component Place: Loader {
         id: place
         required property string name
@@ -228,7 +255,7 @@ Rectangle {
         if (what === "settle") { settle(); return }
         if (what === "undo" || what === "redo") {      // the place in front shows the row that changed
             settle()
-            const at = panel === "table" ? app.workTable : panel === "kinds" ? app.workKinds : app.work
+            const at = panel === "table" ? app.workTable : panel === "allparts" ? app.partsTable : panel === "kinds" ? app.workKinds : app.work
             if (what === "undo") at.undo(); else at.redo()
             return
         }
@@ -242,10 +269,31 @@ Rectangle {
             app.message("This is one chapter file: its parts are at the right, and G shows all its pages.")
             return
         }
-        if (what === "table" || what === "work") { if (what === "table") openPanel("table"); else dropPanel(); return }
+        if (what === "start") {
+            if (home && !app.workHome.adding || placing) { app.message(placing ? "Place the new one first, or press Esc." : "The start page opens when this is done."); return }
+            leave()
+            if (panel !== "") dropPanel()
+            if (app.workHome.state === "start") app.workHome.leaveStart(); else app.workHome.goStart()
+            return
+        }
+        if (["chapters", "parts", "pages"].includes(what)) { if (!home) goPlaceOf(what); return }
+        if (what === "oneByOne" || what === "pagesAsk") {
+            leave()
+            dropPanel()
+            app.work.openPlaceOf(what === "oneByOne" ? "chapters" : "pages")
+            return
+        }
+        if (what === "partsOne") {           // the chapter that is marked in the table, else the first one left
+            const at = panel === "allparts" ? app.partsTable.here() : ({})
+            if (at.page > 0 && at.what !== "kind") goPlace("parts", at.page, at.y)
+            else { dropPanel(); app.work.openPlaceOf("parts") }
+            return
+        }
+        if (what === "table" || what === "work") { if (what === "table") openPanel("table"); else { dropPanel(); app.workHome.leaveStart() } return }
         if (what === "output") { openPanel("settings"); return }
         if (what === "history" || what === "byChapter") { openPanel(what === "history" ? "history" : "bychapter"); return }
-        if (what === "allParts") { if (textbook) openPanel("kinds"); return }
+        if (what === "allParts") { if (textbook) openPanel("allparts"); return }
+        if (what === "kindPages") { if (textbook) openPanel("kinds"); return }
         if (what === "allPages") { openPanel("pages"); return }
         if (what === "badPages") { openPanel("bad"); return }
         if (what === "badList" || what === "fixed") { showBad(what === "fixed" ? 2 : 1); return }
@@ -271,12 +319,22 @@ Rectangle {
         id: bar
         width: parent.width
         panel: root.panel
+        place: root.place
         onAsk: (what) => root.act(what)
         onOldScreens: { root.leave(); root.goOld(-1) }
     }
+    WorkStrip {
+        id: strip
+        anchors.top: bar.bottom
+        width: parent.width
+        visible: root.place !== "" && needed
+        panel: root.panel
+        place: root.place
+        onAsk: (what) => root.act(what)
+    }
     Item {
         id: under
-        anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; top: strip.visible ? strip.bottom : bar.bottom; bottom: parent.bottom }
         Loader {
             id: homeLoader
             objectName: "workHomeLoader"
@@ -293,6 +351,7 @@ Rectangle {
             Connections {
                 target: homeLoader.item
                 function onAsk(what) { root.act(what) }
+                function onBack() { app.workHome.leaveStart() }
                 function onMenuAsked(key, item, x, y) { root.settle(); bookMenu.show(app.workHome.bookMenu(parseInt(key.slice(5))), item, x, y) }
             }
         }
@@ -389,6 +448,18 @@ Rectangle {
             }
         }
         Place {
+            id: allpartsPlace
+            objectName: "workAllPartsPlace"
+            name: "allparts"
+            anchors.fill: parent
+            source: "WorkPartsTable.qml"
+            Connections {
+                target: allpartsPlace.item
+                function onMenuAsked(row, col, item, x, y) { root.showMenu(app.partsTable.menu(row, col), app.partsTable, item, x, y) }
+                function onEnlarge(page, fx, fy) { root.enlarge(page, fx, fy) }
+            }
+        }
+        Place {
             id: kindsPlace
             objectName: "workKindsPlace"
             name: "kinds"
@@ -438,8 +509,9 @@ Rectangle {
         // never over the buttons at the right: where they stand depends on the place in front
         readonly property bool exporting: root.panel === "export" || root.panel === "done"
         readonly property real from: root.panel === "table" && tablePlace.item ? tablePlace.item.leftW + 12
-                                     : exporting || root.panel === "bad" || root.ownPlace || (root.home && root.panel === "") ? 12 : 276
+                                     : exporting || root.panel === "allparts" || root.panel === "bad" || root.ownPlace || (root.home && root.panel === "") ? 12 : 276
         readonly property real room: root.width - from - (exporting ? (root.width < 1180 ? 412 : 492) : root.panel === "bad" ? root.width * 0.45 + 12
+                                                          : root.panel === "allparts" ? (app.partsTable.gapView.on ? 12 : 342)
                                                           : root.panel === "" && !root.home ? 276 : 12)
         property bool on: false
         // a menu's words are never covered: the notice waits, and has its whole time after it
@@ -448,7 +520,7 @@ Rectangle {
         visible: on && !waits
         z: 50
         x: from + (room - width) / 2
-        y: root.height - height - (root.panel === "table" ? 74 : 62)       // (the table's buttons stand higher)
+        y: root.height - height - (root.panel === "table" ? 74 : root.panel === "allparts" ? 66 : 62)       // (the table's buttons stand higher)
         width: said.width + 28
         height: said.height + 24
         radius: 8
@@ -559,7 +631,8 @@ Rectangle {
             p = p || app.workTable.page.page || 0
             o.line = () => app.workTable.page
             o.place = (pg, y) => app.workTable.draftPlace(y)
-        } else if (panel === "pages") p = p || app.currentPage
+        } else if (panel === "allparts") p = p || allpartsPlace.item.pageInFront
+        else if (panel === "pages") p = p || app.currentPage
         else if (bad) { p = p || bad.page; o.asBook = bad.asScanned }
         const there = find({"": "workLarge", "table": "workTableLarge", "bad": "workBadPage"}[panel] || "-")
         if (there && there.page === p) { o.small = there.address; o.smallAsk = there.ask }
@@ -567,7 +640,7 @@ Rectangle {
     }
     // Z (a box he types in takes its own keys first), only where a page is in front
     function enlarges(ev, ctrl, shift, alt) {
-        if (ev.key !== Qt.Key_Z || ctrl || shift || alt || home || !["", "table", "pages", "bad"].includes(panel)) return false
+        if (ev.key !== Qt.Key_Z || ctrl || shift || alt || home || !["", "table", "allparts", "pages", "bad"].includes(panel)) return false
         if (!ev.isAutoRepeat) enlarge()
         return true
     }

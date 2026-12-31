@@ -528,7 +528,7 @@ Rectangle {
                     text: "In every chapter"
                     keys: "W"
                     tip: "Names, files and leaving out for this kind of part in the whole book"
-                    onClicked: root.act(() => app.partsPlan.open())
+                    onClicked: root.act(() => app.kindWanted(app.work.front.page, app.work.front.y))
                 }
                 WorkButton {
                     id: workMore

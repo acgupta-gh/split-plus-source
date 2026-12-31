@@ -10,7 +10,7 @@ from splitplus.ui import startplace, worktablerows as rows_
 from splitplus.ui.backend_common import PAGES_WOULD_BE_LOST, _touch
 from splitplus.ui.chapterstart import starts_on
 from splitplus.ui.partrows import _place
-from splitplus.ui.workrows import (At, _left_out, index_of, k_of, noun, of_part, of_section, order, pages_text, questions,
+from splitplus.ui.workrows import (At, _left_out, index_of, k_of, noun, of_part, of_section, by_page, pages_text, questions,
                                    saved)
 from splitplus.ui.worktablerows import same
 
@@ -188,7 +188,7 @@ class Actions:
         if self.elsewhere():
             self.escape()
             return
-        b, e, at, q, p = self.b, self.e, self.now, self.question(), order(self.now)
+        b, e, at, q, p = self.b, self.e, self.now, self.question(), by_page(self.now)
         if self.draft is not None:
             to = self.draft
             if not self._done(self._keep_draft()):
@@ -231,7 +231,7 @@ class Actions:
         if self.draft is not None or self.elsewhere():        # (it would act on what is not kept yet, or not seen)
             self.escape()
             return
-        b, e, at, q, p = self.b, self.e, self.now, self.question(), order(self.now)
+        b, e, at, q, p = self.b, self.e, self.now, self.question(), by_page(self.now)
         if at.kind == "problem" or at.kind == "sec" and at.sec.kind == SectionKind.FRONT_MATTER:
             return
         to: At | None = None
@@ -325,7 +325,7 @@ class Actions:
 
     def _on_page(self, fn, done: str) -> None:
         """An edit of the page of the marked row. When it answered the question there, on to the next one."""
-        at, p, asked = self.now, order(self.now), self.now.kind == "page"
+        at, p, asked = self.now, by_page(self.now), self.now.kind == "page"
         said: list[str] = []
 
         def do() -> None:
@@ -428,7 +428,7 @@ class Actions:
         if e.moves == moves:
             return self._again()
         self.bad = None
-        self.asked = questions(self)
+        self.asked = questions(self, by_page)
         was = self._trail.get((e.uid, left if way == "undo" else e.edits, way))
         at, still = self._strict(was), None
         if at is None and was is not None:
@@ -489,7 +489,7 @@ class Actions:
             return do[what]()
         self._pick()
         if what == "every":
-            b.partsPlanVm.open()
+            b.kindWanted.emit(at.page, at.y)
         elif what == "straight":
             b.straightenOpen(at.page)
         elif what == "rescan":

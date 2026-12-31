@@ -22,7 +22,7 @@ from splitplus.ui import chapterticks, worktablerows as rows_
 from splitplus.ui.listmodel import DictListModel
 from splitplus.ui.partrows import PartRows
 from splitplus.ui.partsvm import FIRST_HERE, STEP, PartsEditor
-from splitplus.ui.workrows import At, again, holder, index_of, k_of, of_section, order, questions, section_at, to_look
+from splitplus.ui.workrows import At, again, holder, index_of, k_of, of_section, by_page, questions, section_at, to_look
 from splitplus.ui.worktabledoes import Actions
 from splitplus.ui.worktablerows import same
 
@@ -218,7 +218,7 @@ class WorkTable(Actions, QObject):
             self.look_at = 0
         self.e = e
         if e is not None:
-            self.asked = questions(self)
+            self.asked = questions(self, by_page)
             was = self.now if self.now is not None else self._stood.pop(e.uid, None)
             now = self._strict(was)
             if self.still is not None:                    # a page he turned: its part may be back
@@ -277,7 +277,7 @@ class WorkTable(Actions, QObject):
 
     def todo(self) -> list[At]:
         """Still to do, in the book's order: the open questions, and the sure starts he has not looked at."""
-        return sorted(self.asked + [of_section(s) for s in to_look(self.e)], key=order) if self.e is not None else []
+        return sorted(self.asked + [of_section(s) for s in to_look(self.e)], key=by_page) if self.e is not None else []
 
     def _pick(self) -> None:
         """The old screens' picked chapter and page are the marked row's (All pages, a dialog, F12)."""
@@ -390,11 +390,11 @@ class WorkTable(Actions, QObject):
         rest = [q for q in self.asked if q is not here]
         if not rest:
             return self.say("No questions are open." if here is None else "This is the only question left.")
-        self._to(self._after(rest, order(here or self.now)))
+        self._to(self._after(rest, by_page(here or self.now)))
 
     @staticmethod
     def _after(them: list[At], p: tuple) -> At:
-        return next((q for q in them if order(q) > p), them[0])
+        return next((q for q in them if by_page(q) > p), them[0])
 
     def _next(self, p: tuple) -> None:
         """After an answer at place p: the next thing still to do, then round again; else he stays."""
@@ -462,7 +462,7 @@ class WorkTable(Actions, QObject):
                 e.parts_seen[:] = seen
                 b.partRowsVm.clear()                          # (else it would tick it again at the next change)
             return heard[-1] if heard else NOTHING
-        self.asked = questions(self)
+        self.asked = questions(self, by_page)
         self._trail[(e.uid, e.edits, "undo")] = before           # (by the state Undo leaves, as in workvm)
         self._trail[(e.uid, e.edits, "redo")] = self._strict(at) or rows_.fallback(self, at.page, at.y) or before
         return ""

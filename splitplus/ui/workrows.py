@@ -205,8 +205,8 @@ def of_missing(g: Any, **kw: Any) -> At:
     return At("missing", g, None, g.page or 0, 0.0, title=g.title, **kw)
 
 
-def questions(vm: "WorkScreen") -> list[At]:
-    """Everything asked, in the order it is asked: what blocks the export, then the book's order, then what has no page."""
+def questions(vm: "WorkScreen", key: Any = None) -> list[At]:
+    """Everything asked, in the order it is asked (`order`; the table: `by_page`, down its rows)."""
     b, e = vm.b, vm.e
     plan, out, blocks = e.plan, [], len(e.plan_problems())
     for i, r in enumerate(b._needs.rows):
@@ -228,16 +228,41 @@ def questions(vm: "WorkScreen") -> list[At]:
             continue
         q.row, q.asked = r, True
         out.append(q)
-    out.sort(key=order)
+    out.sort(key=key or order)
     return out
 
 
-def order(at: At) -> tuple:
+def by_page(at: At) -> tuple:
+    """The book's own order: what blocks the export, then page by page, then what has no page."""
     if at.kind == "problem":
         return 0, at.n, 0.0, 0
     if at.kind == "missing" and not at.page:
         return 2, at.n, 0.0, 0
     return 1, at.page, round(at.y, 4), RANK.get(at.kind, 0)
+
+
+PLACES = ("chapters", "parts", "pages")                # the order of the work, and of the bar
+NONE_LEFT = {"chapters": 0, "parts": -1, "pages": 0}   # (no book in front)
+
+
+def order(at: At) -> tuple:
+    """The order questions are asked in: all about the chapters, then the parts, then the pages (his yes of 31 Dec 2026);
+    inside each the book's own order. The page and the height stand where `by_page` has them."""
+    p = by_page(at)
+    if isinstance(at.obj, Turned):                     # (a page kept in front is no question about pages)
+        return (1 if isinstance(at.obj, Shown) else 3, *p[1:])
+    return ({"part": 3, "parts": 4, "page": 5}.get(at.kind, p[0]), *p[1:])
+
+
+def place_at(p: tuple) -> str:
+    """In which place of the bar something with this `order` stands."""
+    return "chapters" if p[0] < 3 else "parts" if p[0] < 5 else "pages"
+
+
+def next_asked(asked: list[At], p: tuple | None, place: str) -> At | None:
+    """The question after p in that place, then round again; None = that place has none left."""
+    those = [q for q in asked if place_at(order(q)) == place]
+    return next((q for q in those if p is not None and order(q) > p), those[0] if those else None)
 
 
 def to_look(e: "BookEntry") -> list[Section]:
@@ -399,7 +424,7 @@ FRONT = {"kind": "", "key": "", "what": "", "sign": "", "left": "", "heading": "
          "noKey": "", "extra": [], "page": 0, "y": 0.0, "turn": -1, "draft": False, "line": False, "lineMoves": False,
          "lineText": "", "pageText": "", "pageNote": "", "hint": "", "before": {"page": 0, "text": "", "note": ""}, "near": [],
          "marks": [], "leftOut": False, "unreadNote": "", "boxes": BOXES, "names": [], "partsHead": "", "parts": [],
-         "canAddPart": False, "partsNote": "", "shown": False}
+         "canAddPart": False, "partsNote": "", "shown": False, "place": ""}
 LOOK = {"cards": [], "focus": 0, "said": "", "yes": "", "canBack": False}
 PRESS_PLACE = "Not there? Press the right place, or use Left and Right."
 NOT_THERE = "Not there? Press the right place, or drag the line."
@@ -413,10 +438,11 @@ def front(vm: "WorkScreen") -> dict[str, Any]:
     f["kind"], f["key"] = at.kind, key_of(e, at)
     if e.plan.unread:
         f["unreadNote"] = _unread_text(e.name, e.plan.unread, e.plan.unread_why)
+    f["place"] = "" if at.kind == "end" else "parts" if e.whole_file or at.kind == "new" and at.what == "part" else place_at(order(at))
     q = vm.question()
     if q is not None:
-        n = len(vm.asked)
-        f["sign"], f["left"] = "check", f"{n} questions left" if n > 1 else "the last question"
+        n = sum(1 for x in vm.asked if place_at(order(x)) == place_at(order(at)))      # (what is left in this place, as the bar says)
+        f["sign"], f["left"] = "check", f"{n} questions left" if n > 1 else "the last question" if len(vm.asked) == 1 else "the last one here"
     f["page"], f["y"] = vm.place()
     f["draft"] = vm.draft is not None
     f["dropText"], f["next"] = vm._drop_words(), _drawn_next(vm, at)
@@ -441,7 +467,7 @@ def _drawn_next(vm: "WorkScreen", at: At) -> dict[str, int] | None:
     others = [x for x in vm.asked if x.page and (x.kind, x.page, x.y) != (at.kind, at.page, at.y)]
     if at.kind == "new" or not others:
         return None
-    x = next((x for x in others if order(x) > order(at)), others[0])
+    x = next_asked(others, order(at), place_at(order(at))) or others[0]
     return {"page": x.page, "turn": (x.row or {}).get("turn", 0) if x.kind == "page" else 0}
 
 

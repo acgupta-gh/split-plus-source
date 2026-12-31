@@ -46,7 +46,7 @@ WELCOME_STEPS: list[str] = [
 NEW_WELCOME_STEPS: list[str] = [
     "Add a book: drop a PDF on the window, or press Ctrl+O. Split+ finds the chapters itself.",
     "Answer the Questions at the left: only what Split+ is not sure of. Enter says yes, and brings the next one. "
-    "“Table” shows the whole book at once, “All parts” each kind of part.",
+    "It goes through “Chapters”, then “Parts”, then “Pages”: the bar shows what is left in each.",
     "Press Export (Ctrl+E): one PDF per chapter, or the chapters and their parts. You see the file names before anything is written. "
     "Your book itself is never changed.",
 ]

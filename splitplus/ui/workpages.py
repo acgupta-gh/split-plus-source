@@ -74,6 +74,7 @@ class PagesWork(QObject):
     fixedCount = Property(int, lambda s: s._count(2), notify=told)
     mineCount = Property(int, lambda s: s._count(3), notify=told)
     front = Property("QVariantMap", lambda s: s._front, notify=told)
+    listAt = Property(int, lambda s: (s._row(s._at) or {}).get("list", 1), notify=told)      # which list of Bad pages he is in
 
     def _entry(self) -> "BookEntry | None":
         e = self.b._entry()

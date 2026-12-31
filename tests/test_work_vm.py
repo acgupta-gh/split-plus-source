@@ -25,8 +25,9 @@ from tests.test_ui_wiring import make_backend, own_appdata, qapp  # noqa: E402,F
 from tests.test_work_same_as_before import PAGES, New, _part, desk  # noqa: E402,F401
 
 SURE, CHECK = Certainty.SURE, Certainty.CHECK
-FIRST = [("part", 8), ("part", 9), ("sec", 11), ("page", 12), ("page", 16), ("sec", 19), ("page", 21), ("missing", 29),
-         ("sec", 31), ("page", 32), ("missing", 37), ("problem", 0)]
+# by place since 31 Dec 2026 (his yes to the simple version); until then all of them mixed, page by page
+FIRST = [("sec", 11), ("sec", 19), ("missing", 29), ("sec", 31), ("missing", 37), ("problem", 0),
+         ("part", 8), ("part", 9), ("page", 12), ("page", 16), ("page", 21), ("page", 32)]
 
 
 @pytest.fixture
@@ -69,14 +70,16 @@ def answer_all(d):
 
 # ------------------------------------------------------------------- the queue
 
-def test_the_questions_come_in_the_books_order_and_the_one_with_no_page_last(d):
+def test_the_questions_come_by_place_in_the_books_order_and_the_chapter_with_no_page_last_of_its_place(d):
     w, seen = d.w, []
     for _ in FIRST:
         f = w.front
         seen.append((f["kind"], f["page"] if f["kind"] != "problem" else 0))
-        assert f["sign"] and f["left"] == f"{len(FIRST)} questions left"
+        # (31 Dec 2026: the number is of the place he is in, as in the bar; before, of the whole book)
+        n = w.places[f["place"]] - (w.lookCount if f["place"] == "chapters" else len(w_parts(d)) if f["place"] == "parts" else 0)
+        assert f["sign"] and f["left"] == f"{n} questions left" and n in (2, 4, 6)
         w.nextQuestion()
-    assert seen == FIRST and at(w) == ("part", 8)                    # (and round again)
+    assert seen == FIRST and at(w) == ("sec", 11)                    # (and round again)
     assert w.needCount == len(d.b._needs.rows) == len(FIRST)
     assert (w.lookCount, w.seenCount, w.allCount) == (7, 0, 10)
 
@@ -85,23 +88,44 @@ def test_after_an_answer_the_next_question_after_that_place_and_round_again(d):
     w = d.w
     d.chapter("Geometry")
     w.yes()
-    assert at(w) == ("page", 21)                                     # not the first one, page 8
+    assert at(w) == ("missing", 29)                                  # not the first one, page 11
     d.open("Series")
-    w.no()                                                           # the last of them: round again
-    assert at(w) == ("part", 8)
+    w.no()                                                           # the last about the chapters: round again
+    assert at(w) == ("sec", 11)
+
+
+def test_he_stays_in_the_place_he_is_in_until_nothing_is_left_there(d):
+    """He went to the pages by himself while chapters are still asked about: an answer leads to the next page."""
+    w = d.w
+    assert {k: v for k, v in w.places.items() if not k.endswith("Text")} == {"chapters": 6 + w.lookCount, "parts": 2 + len(w_parts(d)), "pages": 4}
+    d.open("Page 16")
+    w.no()
+    assert at(w) == ("page", 21) and w.places["pages"] == 3
+    d.open("Page 32")
+    w.no()
+    assert at(w) == ("page", 12)                                     # round again among the pages
+    for _ in range(2):
+        d.w.yes() if d.w.front["yes"] else d.w.no()
+        _settled(d.b, d.e)
+    assert w.places["pages"] == 0 and at(w) == ("sec", 11)           # none left: the first place that has something
+
+
+def w_parts(d):
+    from splitplus.ui import workparts
+    return workparts.left(d.w)
 
 
 def test_a_no_goes_on_from_the_place_that_was_asked_about(d):
     d.chapter("Probability")
     d.w.no()                                                         # joined to Statistics, which begins at 27
     assert [s.title for s in d.e.plan.sections][-3:] == ["Statistics", "Limits", "Tables"]
-    assert at(d.w) == ("page", 32)
+    assert at(d.w) == ("missing", 37)
 
 
 def test_every_question_answered_then_three_at_a_time_then_the_end(d):
     w = d.w
     answer_all(d)
-    assert w.needCount == 0 and w.front["kind"] == "look" and len(w.look["cards"]) == 3
+    assert w.needCount == 6 and w.front["kind"] == "look" and len(w.look["cards"]) == 3    # (the parts and pages come after)
     assert w.look["yes"] == "All three look right, next"
     first = [c["page"] for c in w.look["cards"]]
     steps = d.undo_steps()
@@ -112,8 +136,12 @@ def test_every_question_answered_then_three_at_a_time_then_the_end(d):
     w.lookBack()
     assert [c["page"] for c in w.look["cards"]] == first and w.seenCount == seen
     w.yes()                                                          # on to the first not seen
-    while w.front["kind"] in ("look", "parts"):                      # (30 Dec 2026: after the starts, each chapter's parts)
-        w.yes()
+    order = []
+    while w.front["kind"] != "end":                                  # the starts, the parts asked about, each chapter's parts, the pages
+        order += [w.front["kind"]] if order[-1:] != [w.front["kind"]] else []
+        (w.yes if w.front["yes"] or w.front["kind"] in ("look", "parts") else w.no)()
+        _settled(d.b, d.e)
+    assert order == ["look", "part", "parts", "page"]
     f = w.front
     assert f["kind"] == "end" and w.needCount == w.lookCount == 0 and w.seenCount == w.allCount
     assert f["why"] == f"No questions are open. All {w.allCount} starts looked at."
@@ -185,7 +213,7 @@ def test_a_part_question_yes_and_no(d):
     d.answer("part", 8, True)
     assert d.sec("Relations").subsections[0].certainty == SURE and at(w) == ("part", 9)
     w.no()
-    assert len(d.sec("Relations").subsections) == 1 and at(w) == ("sec", 11)
+    assert len(d.sec("Relations").subsections) == 1 and w.front["kind"] == "parts"
     w.undo()
     assert len(d.sec("Relations").subsections) == 2 and at(w) == ("part", 9)
     assert w.front["heading"] == "Does the part “Answers” start here?"
@@ -200,7 +228,7 @@ def test_a_sideways_page_which_way_is_not_clear(d):
     assert w.needCount == n and "left or right" in d.b.said[-1]
     w.extra("left")
     assert [f.rotate_degrees % 360 for f in d.e.plan.fixes if f.page == 21] == [270] and w.needCount == n - 1
-    assert at(w) == ("missing", 29)
+    assert at(w) == ("page", 32)
 
 
 def test_a_chapter_that_starts_on_another_page_split_plus_names(d):
@@ -225,7 +253,7 @@ def test_a_move_kept_is_one_undo_step_with_the_yes_and_the_tick(d):
     s = d.sec("Geometry")
     assert (s.start_page, s.certainty, s.why) == (17, SURE, "") and chapterticks.looked(e, s)
     assert d.sec("Algebra").end_page == 16 and d.undo_steps() == steps + 1
-    assert at(w) == ("page", 21)
+    assert at(w) == ("missing", 29)
     w.undo()
     _settled(d.b, e)
     assert book_state(d.b, e) == before and at(w) == ("sec", 19) and not w.front["draft"]

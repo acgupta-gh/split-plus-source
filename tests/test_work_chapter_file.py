@@ -58,9 +58,9 @@ def test_it_opens_on_the_working_screen_with_its_part(c):
     assert f["kind"] == "sec" and f["heading"] == "Goodwill" and "one chapter" in f["why"] and f["yes"] == "Go through its parts"
     rows = c.b.property("work").property("rows").rows
     assert [r["title"] for r in rows if r["head"]] == ["A chapter file"] and [r["title"] for r in rows[1:]] == ["Goodwill", "Exercises"]
-    for name in ("workBarTable", "workAllParts", "workBad"):
+    for name in ("workBarTable", "workAllParts", "workBad", "workNoun_chapters", "workStrip"):
         assert not c.shows(name), name
-    assert c.shows("workAllPages")
+    assert c.shows("workNoun_parts") and c.shows("workNoun_pages")
     shot(c, "chapterfile")
 
 

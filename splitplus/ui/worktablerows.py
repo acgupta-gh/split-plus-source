@@ -13,7 +13,7 @@ from splitplus.ui import chapterticks, needs as needwords, startplace
 from splitplus.ui.backend_common import SUGGEST_LABEL
 from splitplus.ui.partrows import _place, rows_of
 from splitplus.ui.workrows import (At, Turned, _left_out, _on_turned_page, _went_by_turning, holder, index_of, k_of, noun, number_of, of_part,
-                                   of_section, order, part_went, saved)
+                                   of_section, by_page, part_went, saved)
 
 if TYPE_CHECKING:
     from splitplus.models import Section
@@ -144,8 +144,8 @@ def table_rows(t: "WorkTable") -> tuple[list[dict[str, Any]], list[tuple[str, At
         row("front" if front else "chapter", of_section(s), number=number_of(e, s), name=t.name_of(s), starts=str(s.start_page),
             ends=str(s.end_page), pages=str(s.page_count), parts=str(len(subs) or ""), st=st, canOpen=bool(subs), isOpen=is_open,
             tail=f"{n} part{'' if n == 1 else 's'}" if n and not is_open else "", out=not kept)
-        under = [(order(p), "part", p, r, d) for (p, r), d in zip(parts, doubts) if is_open or d or same(p, t.now)]
-        under += [(order(q), q.kind, q, None, True) for q in kids.get(i, ())]
+        under = [(by_page(p), "part", p, r, d) for (p, r), d in zip(parts, doubts) if is_open or d or same(p, t.now)]
+        under += [(by_page(q), q.kind, q, None, True) for q in kids.get(i, ())]
         for _, kind, at, r, doubt in sorted(under, key=lambda x: x[0]):
             if kind == "part":
                 gone = r["leftOut"] or not kept

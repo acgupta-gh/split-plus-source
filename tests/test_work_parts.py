@@ -118,10 +118,10 @@ def test_a_part_in_doubt_is_asked_first(desk):  # noqa: F811
     def doubt(s):
         s.subsections[1] = _part(s.start_page + 4, 0.0, SubKind.EXERCISES, "Short Answer", sure=False)
     d = start(desk, Sums=doubt)
-    assert d.w.front["kind"] == "part"
-    answer_all(d)
-    while d.w.front["kind"] == "look":
+    while d.w.front["kind"] == "look":                               # (the starts first since 31 Dec 2026)
         d.w.yes()
+    assert d.w.front["kind"] == "part"
+    d.w.yes()
     assert d.w.front["kind"] == "parts"
 
 

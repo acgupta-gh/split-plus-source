@@ -67,6 +67,7 @@ class HomeScreen(QObject):
         self._since = float("-inf")               # when that last changed
         self._pressed = ("", float("-inf"))       # the last button and when
         self._menu_uid = 0
+        self._start: tuple[int, int] | None = None        # he went to the start page: from which book, with how many in the list
         self._closed = False
         self.now = time.monotonic                 # (tests set their own clock)
         backend.stateChanged.connect(self._follow)
@@ -78,6 +79,21 @@ class HomeScreen(QObject):
     state = Property(str, lambda s: s._state, notify=told)
     front = Property("QVariantMap", lambda s: s._front, notify=told)
     left = Property(QObject, lambda s: s._left, constant=True)
+    adding = Property(bool, lambda s: s._state in ("start", "empty", "none"), notify=told)       # the start page is in front
+
+    # ---- the start page, asked for while a book is in front ---------------------------
+    @Slot()
+    def goStart(self) -> None:
+        """The start page over the book in front. It goes by itself when another book comes in front or one is added."""
+        e = self._b._entry()
+        self._start = (e.uid, len(self._b._entries)) if e is not None else None
+        self._follow()
+
+    @Slot()
+    def leaveStart(self) -> None:
+        if self._start is not None:
+            self._start = None
+            self._follow()
 
     def shutdown(self) -> None:
         self._closed = True
@@ -109,8 +125,12 @@ class HomeScreen(QObject):
         if b.folderScanVm.state in ("scanning", "done"):
             return "folder"
         e = b._entry()
+        if self._start is not None and (e is None or self._start != (e.uid, len(b._entries))):
+            self._start = None
         if e is None:
             return "none" if b._entries else "empty"
+        if self._start is not None:
+            return "start"
         return {BookState.QUEUED: "waiting", BookState.ANALYSING: "finding", BookState.CANCELLED: "stopped",
                 BookState.FAILED: "failed", BookState.HELD: "held"}.get(e.state, "")
 
@@ -120,7 +140,7 @@ class HomeScreen(QObject):
             return dict(FRONT)
         e = self._b._entry()
         out = {**FRONT, **getattr(self, "_say_" + state)(e)}
-        if e is not None and state != "folder":
+        if e is not None and state not in ("folder", "start"):
             n = e.plan.page_count
             out.update(name=book_short(e.name), tip=os.path.basename(e.plan.pdf_path), pages=_plural(n, "page") if n else "")
         return out
@@ -132,6 +152,10 @@ class HomeScreen(QObject):
 
     def _say_none(self, e: "BookEntry | None") -> dict[str, Any]:
         return {**self._say_empty(e), "title": "Pick a book on the right, or add another."}
+
+    def _say_start(self, e: "BookEntry") -> dict[str, Any]:
+        out = self._say_empty(e)
+        return {**out, "buttons": out["buttons"] + [_button("leaveStart", "Back to the book", "Esc")]}
 
     def _say_folder(self, _e: "BookEntry | None") -> dict[str, Any]:
         scan = self._b.folderScanVm
@@ -193,7 +217,7 @@ class HomeScreen(QObject):
     def _left_rows(self) -> list[dict[str, Any]]:
         b = self._b
         # the book in front is told about in the middle of the screen already
-        rows = [r for r in b._books.rows if r["entryIndex"] != b._book and r["entryIndex"] < len(b._entries)]
+        rows = [r for r in b._books.rows if (r["entryIndex"] != b._book or self._start is not None) and r["entryIndex"] < len(b._entries)]
         rows.sort(key=lambda r: WANTS.get(r["state"], 1))        # (stable: the order of the book list inside each)
         out = []
         for r in rows[:AT_MOST]:
@@ -259,7 +283,9 @@ class HomeScreen(QObject):
             return
         if self._state == "folder":
             self._b.folderScanVm.close()
+        self._start = None
         self._b.selectBook(i)
+        self._follow()
 
     # ---- a book's own menu -----------------------------------------------------------
     @Slot(int, result=list)
@@ -272,7 +298,7 @@ class HomeScreen(QObject):
             return []
         e, n, front = b._entries[i], len(b._finished()), i == b._book
         self._menu_uid = e.uid
-        out = [_entry("open", "Open it", "Enter", not front or self._state == "folder"),
+        out = [_entry("open", "Open it", "Enter", not front or self._state in ("folder", "start")),
                _entry("show", "Show the book's PDF"),
                _entry("again", "Find the chapters again", "F5" if front else "", can["reanalyse"] and e.restoring is None),
                _entry("remove", "Take it off the list", "Ctrl+W" if front else "Del", can["remove"])]
@@ -312,7 +338,9 @@ class HomeScreen(QObject):
         self._pressed = (what, now)
         if twice:
             return
-        if what in ("add", "addFolder", "history"):
+        if what == "leaveStart":
+            self.leaveStart()
+        elif what in ("add", "addFolder", "history"):
             self.ask.emit({"add": "addBooks"}.get(what, what))
         elif what == "stop":
             if self._state == "folder":     # (never the book that lies under the folder's list)
@@ -321,7 +349,7 @@ class HomeScreen(QObject):
                 b.cancelAnalysis()
         elif what == "again" and self._state in ("stopped", "failed"):
             b.reanalyse()
-        elif what == "remove" and self._state != "folder":
+        elif what == "remove" and self._state not in ("folder", "start"):
             b.removeSelectedBook()
         elif what == "show" and self._state != "folder":
             b.showBookInFolder(b._book)
@@ -349,6 +377,9 @@ class HomeScreen(QObject):
         """Esc: stop what is running, or close the folder's list. False: there was nothing to leave here."""
         if self._state == "folder":
             self.do("folderStop" if self._b.folderScanVm.state == "scanning" else "folderCancel")
+            return True
+        if self._state == "start":
+            self.leaveStart()
             return True
         if self._state in ("waiting", "finding"):
             if not self.justChanged():      # (a book that took the place of the one he was leaving is not stopped)

@@ -100,16 +100,19 @@ def _kinds(vm: "WorkScreen", s: Section) -> dict[str, float]:
     return out
 
 
-def unlike(vm: "WorkScreen", s: Section) -> tuple[list[str], dict[str, str]]:
-    """(the kinds most other chapters have and this one has not, {kind: why it is marked} for one far longer here)."""
+def unlike(vm: "WorkScreen", s: Section, known: dict[int, dict[str, float]] | None = None) -> tuple[list[str], dict[str, str]]:
+    """(the kinds most other chapters have and this one has not, {kind: why it is marked} for one far longer here).
+    known: _kinds of every chapter, by id, when it was worked out already."""
+    def kinds(x: Section) -> dict[str, float]:
+        return _kinds(vm, x) if known is None else known[id(x)]
     if s.back or not s.number:
         return [], {}                                    # an appendix is not made like a chapter
-    others = [k for k in (_kinds(vm, x) for x in vm.e.plan.sections if x is not s and has_check(x) and x.number and not x.back) if k]
+    others = [k for k in (kinds(x) for x in vm.e.plan.sections if x is not s and has_check(x) and x.number and not x.back) if k]
     if len(others) < OTHERS:
         return [], {}
-    mine = _kinds(vm, s)
+    mine = kinds(s)
     names = dict.fromkeys(k for o in others for k in o)
-    missing = [k for k in names if k not in mine and sum(k in o for o in others) >= MOST * len(others)]
+    missing = [k for k in names if k not in mine and k not in (s.none_of or ()) and sum(k in o for o in others) >= MOST * len(others)]
     long = {}
     for k, n in mine.items():
         usual = [o[k] for o in others if k in o]
@@ -286,4 +289,4 @@ class PartsCheck:
                 self._change(lambda: self.b.partRowsVm.leaveOutNamed(r["title"], not r["leftOut"]))
             self._show(None)
         elif what == "every":
-            self.b.partsPlanVm.open()
+            self.b.kindWanted.emit(x.page, x.y)

@@ -29,8 +29,9 @@ Rectangle {
     function show(page, centre) {
         if (page > 0 && page <= grid.count)
             grid.positionViewAtIndex(page - 1, centre ? GridView.Center : GridView.Contain)
-        const top = grid.originY - grid.topMargin
-        if (grid.contentY > top && grid.contentY <= grid.originY) grid.contentY = top     // the first row keeps its space above
+        const top = grid.originY - grid.topMargin, it = page > 0 ? grid.itemAtIndex(page - 1) : null
+        // the first row keeps its space above, unless that would push the page's own foot out at the bottom
+        if (grid.contentY > top && grid.contentY <= grid.originY && (it === null || it.y + it.height <= top + grid.height)) grid.contentY = top
     }
     function follow() { show(app.currentPage, false) }
     Component.onCompleted: Qt.callLater(show, app.currentPage, true)

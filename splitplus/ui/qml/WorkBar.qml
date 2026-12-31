@@ -2,15 +2,18 @@ import QtQuick
 import QtQuick.Controls
 import QtQml.Models
 
-// The bar over the new working screen: the book, the ways to the other places, what Split+ is doing,
-// Undo and Redo, and Export. It does nothing itself: every press is ask(what), and WorkView does it,
+// The bar over the new working screen: the start page, the book, and the order of the work: Chapters, Parts,
+// Pages, Export, each with what is left there; what Split+ is doing, Undo and Redo, and the menu (since
+// 31 Dec 2026; the views of a place are in the line under it, WorkStrip). It does nothing itself: every press is ask(what), and WorkView does it,
 // so a key and a button are always the same thing.
 Rectangle {
     id: root
     objectName: "workBar"
     signal oldScreens()
     signal ask(string what)
-    property string panel: ""                // the place open over the working screen: its button is marked
+    property string panel: ""                // the place open over the working screen
+    property string place: ""                // "chapters", "parts", "pages", "export": its button is marked
+    readonly property var todo: app.work.places || ({})
     readonly property bool menuOpen: menu.visible
     readonly property bool textbook: app.modeLabel === "Chapters"
     readonly property bool home: app.workHome.state !== ""       // no book to work on is in front: only what can be done then
@@ -19,36 +22,35 @@ Rectangle {
     color: Press.panel
 
     // ---- what fits: the less needed words go first, the book's name takes what is left
-    // 0 everything, 1 no keys in the buttons, 2 no "Old screens" (it is under More), 3 the places as pictures only
+    // 0 everything, 1 how far the page check is in per cent, 2 no numbers beside the places
     readonly property int tight: {
         if (home) return 0
         const name = Math.min(170, bold.advanceWidth(app.bookShort))
-        for (let l = 0; l < 3; l++)
+        for (let l = 0; l < 2; l++)
             if (fixedWidth(l) + name <= width) return l
-        return 3
+        return 2
     }
-    function tool(level, words, key, more) {
-        return 34 + (level < 3 ? 7 + med.advanceWidth(words) : 0) + (key !== "" && level < 1 ? 7 + small.advanceWidth(key) : 0) + more
+    function count(id) {                     // -1 = nothing is said beside it
+        const n = todo[id]
+        if (n === undefined || id === "pages" && n === 0 && app.checkingPages) return -1
+        return n
     }
+    function nounWidth(level, words, n) { return 20 + bold.advanceWidth(words) + (level > 1 || n < 0 ? 0 : n === 0 ? 22 : 18 + small.advanceWidth(n)) + 4 }
     function fixedWidth(level) {
-        let w = 16 + 66 + 13                                             // the edges, the book button without its name, a line
-        w += tool(level, "Table", "Tab", 4) + tool(level, "All pages", "G", 4) + tool(level, "Bad pages", "B", 4)
-        w += root.textbook ? tool(level, "All parts", "W", 4) : 0
-        w += app.rescanCount > 0 ? 7 + small.advanceWidth(app.rescanCount) : 0
+        let w = 16 + 36 + 66 + 13                                        // the edges, the start page, the book button without its name, a line
+        w += nounWidth(level, chaptersWord, count("chapters")) + nounWidth(level, "Pages", count("pages") === 0 && app.rescanCount > 0 ? app.rescanCount : count("pages")) + nounWidth(level, "Export", -1)
+        w += root.textbook ? nounWidth(level, "Parts", count("parts")) : 0
         w += app.checkingPages ? 24 + small.advanceWidth(checkingWords(level, app.pageCount)) : 0
         w += notices.length > 0 ? 24 + med.advanceWidth("Notices " + notices.length) + 6 : 0
-        w += 72 + 13 + 45 + med.advanceWidth("More") + 36                // Undo, Redo, a line, More, ?
-        w += level < 2 ? 20 + med.advanceWidth("Old screens") + (level < 1 ? 7 + small.advanceWidth("F12") : 0) : 0
+        w += 72 + 13 + 45 + med.advanceWidth("Menu")                     // Undo, Redo, a line, the menu
         w += app.exportCheck.lastUnseen ? 24 + med.advanceWidth("Last export") : 0
         w += app.exporting ? stop.implicitWidth + 24 + small.advanceWidth("Exporting 100%") : 0
-        w += app.exporting && backWords === "" ? 0 : 28 + bold.advanceWidth(backWords || "Export") + (level < 1 || backWords !== "" ? 7 + small.advanceWidth("Ctrl+E") : 0)
         return w + 12
     }
+    readonly property string chaptersWord: textbook ? "Chapters" : "Papers"
     function checkingWords(level, done) {
         return level < 1 ? "Checking pages " + done + " of " + app.pageCount : "Checking " + Math.round(100 * done / Math.max(1, app.pageCount)) + "%"
     }
-    // over the working screen lies a place whose way back is this button
-    readonly property string backWords: panel === "export" || panel === "done" ? "Back to checking" : panel === "settings" ? "Done" : ""
     FontMetrics { id: med; font.family: Press.font; font.pixelSize: Press.body; font.weight: Font.Medium }
     FontMetrics { id: bold; font.family: Press.font; font.pixelSize: Press.body; font.weight: Font.Bold }
     FontMetrics { id: small; font.family: Press.font; font.pixelSize: Press.small }
@@ -89,14 +91,9 @@ Rectangle {
             add("throwAway", "Throw away everything I changed", "", app.work.canThrowAway)
         } else if (which === "more") {
             add("history", "History", "Ctrl+4")
-            add("byChapter", "By chapter", "Ctrl+5")
-            add("joinParts", "Join PDFs", "Ctrl+Shift+J")
-            add("joinSets", "Join sets in a folder")
-            add("splitChapterFile", "Cut a chapter file", "Ctrl+Shift+P")
-            add("fixed", "What was checked and fixed", "Ctrl+6")
-            l.push(rule)
-            add("output", "Output settings")
             add("openFolder", "Open the output folder")
+            add("output", "Output settings")
+            l.push(rule)
             add("dark", app.darkLook ? "Light look" : "Dark look", "Ctrl+Shift+L")
             add("keys", "Keys", "F1")
             add("help", "Help and updates")
@@ -115,15 +112,57 @@ Rectangle {
         onPicked: (id) => id === "oldScreens" ? root.oldScreens() : root.ask(id)
     }
 
-    component Tool: WorkButton {
+    // One of the four places: its word, and what is left there (a number), or a tick when nothing is.
+    component Noun: AbstractButton {
+        id: noun
         property string what: ""
-        property string word: ""
-        property string key: ""
-        look: "quiet"
+        property string tip: ""
+        property int n: -1
+        property int bad: 0                  // no question, and never "done": bad pages stay bad. In grey, in place of the tick
+        readonly property bool grey: said === 0 && bad > 0
+        readonly property bool on: root.place === what
+        readonly property int said: root.tight > 1 ? -1 : n
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
         height: 32
-        text: root.tight < 3 ? word : ""
-        keys: root.tight < 1 ? key : ""
-        Accessible.name: word
+        width: 10 + noun.contentItem.implicitWidth
+        Accessible.name: text + (n > 0 ? ", " + n + " left" : grey ? ", " + bad + " bad" : n === 0 ? ", done" : "")
+        background: Rectangle { radius: Press.radius; color: noun.on ? Press.accentSoft : noun.hovered ? Press.hover : "transparent" }
+        contentItem: Item {
+            implicitWidth: word.implicitWidth + (noun.said < 0 ? 0 : noun.said === 0 && !noun.grey ? 22 : badge.width + 6)
+            Text {
+                id: word
+                x: 0
+                anchors.verticalCenter: parent.verticalCenter
+                leftPadding: 10
+                rightPadding: 0
+                width: implicitWidth
+                text: noun.text
+                font.family: Press.font
+                font.pixelSize: Press.body
+                font.weight: Font.Bold
+                color: Press.ink
+            }
+            Rectangle {
+                id: badge
+                objectName: "workLeftIn_" + noun.what
+                visible: noun.said > 0 || noun.grey
+                x: word.width + 6
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(20, number.implicitWidth + 12)
+                height: 20
+                radius: 10
+                color: noun.grey ? "transparent" : Press.checkSoft
+                border.width: noun.grey ? 1 : 0
+                border.color: Press.ink3
+                Text { id: number; anchors.centerIn: parent; text: noun.grey ? noun.bad : noun.said; font.family: Press.font; font.pixelSize: Press.small; font.weight: Font.DemiBold; color: noun.grey ? Press.ink2 : Press.check }
+            }
+            WorkIcon { objectName: "workDone_" + noun.what; visible: noun.said === 0 && !noun.grey; x: word.width + 6; anchors.verticalCenter: parent.verticalCenter; size: 16; name: "check"; color: Press.accent }
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.delay: 600
+        ToolTip.text: tip
         onClicked: root.ask(what)
     }
     component Gap: Item {
@@ -136,6 +175,8 @@ Rectangle {
         id: leftSide
         anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
         spacing: 4
+        WorkButton { objectName: "workStartPage"; look: "quiet"; height: 32; width: 32; iconName: "home"; on: app.workHome.adding
+                     tip: app.workHome.adding && !root.home ? "" : "Start page: split a book, join PDFs, one chapter from many books"; onClicked: root.ask("start") }
         AbstractButton {
             id: bookButton
             objectName: "workBook"
@@ -152,7 +193,7 @@ Rectangle {
                     objectName: "workBookName"
                     x: 33
                     anchors.verticalCenter: parent.verticalCenter
-                    width: root.home ? Math.min(implicitWidth, root.width - 520) : Math.max(60, Math.min(implicitWidth, root.width - root.fixedWidth(root.tight)))
+                    width: root.home ? Math.min(implicitWidth, root.width - 560) : Math.max(60, Math.min(implicitWidth, root.width - root.fixedWidth(root.tight)))
                     text: app.selectedBook >= 0 && app.bookShort !== "" ? app.bookShort : "Split+"
                     elide: Text.ElideRight
                     font.family: Press.font
@@ -169,21 +210,20 @@ Rectangle {
             onClicked: root.openBooks()
         }
         Gap { visible: !root.home }
-        Tool { objectName: "workBarTable"; visible: !root.home && !app.isChapterFile; what: "table"; word: "Table"; key: "Tab"; iconName: "table"; on: root.panel === "table"
-               tip: on ? "Back to checking (Tab)" : "Every chapter with its start page, in one table (Tab)" }
-        Tool { objectName: "workAllPages"; visible: !root.home; what: "allPages"; word: "All pages"; key: "G"; iconName: "grid"; on: root.panel === "pages"
-               tip: on ? "Back to checking (G)" : "Every page of the book, small (G)" }
-        Tool { objectName: "workAllParts"; visible: root.textbook && !root.home && !app.isChapterFile; what: "allParts"; word: "All parts"; key: "W"; iconName: "cut"; on: root.panel === "kinds"
-               tip: on ? "Back to checking (W)" : "The parts of every chapter, by kind (W)" }
-        Tool {
-            objectName: "workBad"
-            visible: !root.home && !app.isChapterFile
-            on: root.panel === "bad"
-            what: "badPages"
-            word: "Bad pages" + (app.rescanCount > 0 ? "  " + app.rescanCount : "")
-            key: "B"
-            iconName: "page"
-            tip: on ? "Back to checking (B)" : "Bad pages (B): " + (app.rescanCount > 0 ? app.rescanCount + " worth scanning again." : "none found.")
+        Noun { objectName: "workNoun_chapters"; visible: !root.home && !app.isChapterFile; what: "chapters"; text: root.chaptersWord; n: root.count("chapters")
+               tip: root.todo.chaptersText || "" }
+        Noun { objectName: "workNoun_parts"; visible: root.textbook && !root.home; what: "parts"; text: "Parts"; n: root.count("parts")
+               tip: root.todo.partsText || "" }
+        Noun { objectName: "workNoun_pages"; visible: !root.home; what: "pages"; text: "Pages"; n: root.count("pages")
+               bad: app.isChapterFile ? 0 : app.rescanCount; tip: root.todo.pagesText || "" }
+        Noun {
+            objectName: "workExport"
+            visible: !root.home
+            what: "export"
+            text: "Export"
+            tip: app.exportWhyNot !== "" ? app.exportWhyNot
+                 : (app.partsChosen ? app.exportPartsText : app.exportChaptersText) + " (Ctrl+E)"
+                   + (app.exportedText !== "" ? "\n" + app.exportedText : "") + "\nTo " + app.exportTarget
         }
     }
 
@@ -224,11 +264,8 @@ Rectangle {
         WorkButton { objectName: "workRedo"; visible: !root.home; look: "quiet"; height: 32; width: 32; iconName: "redo"; enabled: app.redoText !== ""
                      tip: app.redoText !== "" ? app.redoText + " (Ctrl+Y)" : "Redo (Ctrl+Y)"; onClicked: root.ask("redo") }
         Gap { visible: !root.home }
-        WorkButton { id: moreButton; objectName: "workBarMore"; look: "quiet"; height: 32; text: "More"; iconName: "down"; iconAfter: true
+        WorkButton { id: moreButton; objectName: "workBarMore"; look: "quiet"; height: 32; text: "Menu"; iconName: "down"; iconAfter: true
                      onClicked: root.openMenu("more", moreButton) }
-        WorkButton { objectName: "workKeys"; look: "quiet"; height: 32; width: 32; text: "?"; tip: "Keys (? or F1)"; onClicked: root.ask("keys") }
-        WorkButton { objectName: "workOld"; visible: root.tight < 2; look: "quiet"; height: 32; text: "Old screens"; keys: root.tight < 1 ? "F12" : ""
-                     tip: "Back to the screens as they were (F12)"; onClicked: root.oldScreens() }
         Text {
             objectName: "workExporting"
             visible: app.exporting
@@ -249,17 +286,6 @@ Rectangle {
         WorkButton { objectName: "workLastExport"; visible: app.exportCheck.lastUnseen; look: "quiet"; height: 32; text: "Last export"
                      tip: app.exportCheck.lastText; onClicked: root.ask("lastExport") }
         WorkButton { id: stop; objectName: "workCancelExport"; visible: app.exporting; height: 32; text: "Cancel"; tip: "Stop the export"; onClicked: root.ask("cancelExport") }
-        WorkButton {
-            objectName: "workExport"
-            visible: root.backWords !== "" || !root.home && !app.exporting
-            height: 32
-            text: root.backWords || "Export"
-            keys: root.backWords !== "" ? "Esc" : root.tight < 1 ? "Ctrl+E" : ""
-            tip: root.backWords !== "" ? "" : app.exportWhyNot !== "" ? app.exportWhyNot
-                 : (app.partsChosen ? app.exportPartsText : app.exportChaptersText) + " (Ctrl+E)"
-                   + (app.exportedText !== "" ? "\n" + app.exportedText : "") + "\nTo " + app.exportTarget
-            onClicked: root.ask(root.panel === "settings" ? "output" : root.backWords !== "" ? "work" : "export")
-        }
     }
     Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Press.line }
 }

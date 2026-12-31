@@ -29,7 +29,7 @@ from tests.test_work_window_review import opened
 QML = Path(__file__).resolve().parents[1] / "splitplus" / "ui" / "qml"
 SIZES = [(1266, 689), (1100, 640)]
 # what WorkView.act is told -> the place that opens
-PLACES = {"table": "table", "allParts": "kinds", "allPages": "pages", "badPages": "bad", "history": "history",
+PLACES = {"table": "table", "allParts": "allparts", "kindPages": "kinds", "allPages": "pages", "badPages": "bad", "history": "history",
           "byChapter": "bychapter", "output": "settings", "export": "export"}
 
 
@@ -393,7 +393,8 @@ def test_a_short_message_covers_no_button(r):  # noqa: F811
 # the buttons that answer, keep or write something, in every place
 ANSWERS = {"workYes", "workNo", "workMore", "workAddPart", "workExport", "workUndo", "workRedo", "workExportMain", "workExportBack",
            "workBadLeft", "workBadRight", "workBadOut", "workBadOpen", "workTableYes", "workTableNo", "workSettingsDone",
-           "bycCopy", "bycJoinAll", "bycSave", "bycMatch", "workKindClose", "workPagesStart", "workPagesPart"}
+           "bycCopy", "bycJoinAll", "bycSave", "bycMatch", "workKindClose", "workPagesStart", "workPagesPart",
+           "workPartsMain", "workPartsNotHere", "workPartsBackToBook", "workPartsNone", "workPartsDrop", "workPartsMove"}
 
 
 # ---------------------------------------------------------------- boxes to type in
@@ -571,6 +572,8 @@ def test_the_screens_say_the_words_of_the_app(r):  # noqa: F811
     QTest.qWait(80)
     head = next(x_ for x_ in r.b.property("work").property("rows").rows if x_["head"] and x_["group"] == "need")
     assert (head["title"], head["count"]) == (WORDS["needs"], 3)
+    act(r, "allPages")                                         # (since 31 Dec 2026 a view of Pages)
+    QTest.qWait(40)
     assert r.drawn("workBad").property("text").startswith(WORDS["rescan"])
 
 
@@ -733,15 +736,21 @@ def test_no_entry_of_a_menu_is_missing_and_each_shows_its_key(bad):  # noqa: F81
         "open": "", "rename": "F2", "right": "Enter", "earlier": "", "later": "", "before": "Del", "joinnext": "J", "inside": "C", "out": "L",
         "whole": "", "endhere": "", "zoom": "Z", "all": ""} | back
     act(r, "allParts")
+    t = b.partsTableVm
+    part = next((i, c) for i in range(len(t.rows)) for c in range(len(t.cols)) if t.rows[i]["cells"][c]["st"] == "ok")
+    assert said(t.menu(*part)) == {"rename": "F2", "move": "M", "drop": "Del", "out": "L", "open": ""} | back
+    assert said(t.menu(part[0], -1)) == {"tick": "", "side": "", "new": "P", "whole": "", "out": "L", "open": ""} | back
+    assert said(t.menu(-1, part[1])) == {"rename": "F2", "saved": "L", "cut": "", "one": "", "align": "", "pages": "", "only": ""} | back
+    act(r, "kindPages")
     assert said(b.workKinds.menu("")) == {"rename": "F2", "out": "L", "cut": "", "one": "", "align": "", "only": "", "other": "", "wholes": ""} | back
     act(r, "work")
 
     def bar(name):
         got = QMetaObject.invokeMethod(r.drawn("workBar"), "entries", Q_RETURN_ARG("QVariant"), Q_ARG("QVariant", name))
         return said(got)
+    # (since 31 Dec 2026 the other jobs are on the start page: test_work_frame; "fixed" is a view of Pages)
     assert bar("more") == {
-        "history": "Ctrl+4", "byChapter": "Ctrl+5", "joinParts": "Ctrl+Shift+J", "joinSets": "", "splitChapterFile": "Ctrl+Shift+P",
-        "fixed": "Ctrl+6", "output": "", "openFolder": "", "dark": "Ctrl+Shift+L", "keys": "F1", "help": "", "oldScreens": "F12"}
+        "history": "Ctrl+4", "output": "", "openFolder": "", "dark": "Ctrl+Shift+L", "keys": "F1", "help": "", "oldScreens": "F12"}
     assert bar("books") == {
         "addBooks": "Ctrl+O", "addFolder": "Ctrl+Shift+O", "findAgain": "F5", "showFolder": "", "removeBook": "Ctrl+W", "exportAll": "",
         "lastExport": "", "removeExported": "", "throwAway": ""}

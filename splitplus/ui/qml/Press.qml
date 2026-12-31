@@ -32,6 +32,7 @@ QtObject {
 
     readonly property int radius: 6
     readonly property int bar: 44
+    readonly property int strip: 36          // the line under it
     readonly property int small: 13          // the smallest text anywhere
     readonly property int body: 14
     readonly property int title: 16

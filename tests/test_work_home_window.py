@@ -300,7 +300,7 @@ def test_the_lists_by_ctrl_6_and_7_and_the_way_between_the_places(bad):
     assert panel(r) == "pages"
     r.key(K.Key_B)
     assert panel(r) == "bad"
-    r.click(r.drawn("workBad", r.get("workBar")))
+    r.click(r.drawn("workNoun_chapters"))
     assert panel(r) == "" and r.has_keys()
     r.b.goToPlace.emit(3)
     QTest.qWait(40)

@@ -4,6 +4,23 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.25.0] - 2026-12-31
+
+All of this is on the new screens. Nothing was taken away, and every key does what it did.
+
+- **A simpler bar: Chapters, Parts, Pages, Export.** Each shows how much is left in it, or a tick. One line under it holds the
+  views of that place: one by one or as a table, the whole book or chapter by chapter, all pages or bad pages.
+- **Questions come in that order too:** first all about chapters, then parts, then pages.
+- **All parts of the book in one table (W):** chapters down the side, kinds of part across the top, the page each begins on.
+  A part that most other chapters have is marked "not found"; press it and Split+ shows the pages where it most likely is.
+  Press its heading, then Enter. "Not in this chapter" is remembered for the book.
+- **A start page:** split a book, cut one chapter into parts, join PDFs, or collect one chapter from many books. The house at
+  the left opens it; Esc goes back to the book.
+- **One menu** for History, settings, dark look, keys, help and the old screens (F12).
+- "Rename in every chapter" opens the new table. Z and the mouse wheel enlarge a page there too.
+- In All pages the page picked last could stand a little below the edge of the window.
+- Checks: full (tools.checks)
+
 ## [2.24.0] - 2026-12-31
 
 - **Parts that begin half-way down a page are found.** Split+ now reads the whole of every scanned page. Before, it read

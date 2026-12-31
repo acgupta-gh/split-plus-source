@@ -22,7 +22,8 @@ Rectangle {
     readonly property var home: app.workHome
     readonly property string state_: home.state
     readonly property var front: home.front
-    readonly property bool adding: state_ === "empty" || state_ === "none"
+    readonly property bool adding: home.adding           // the start page: no book in front, or he went to it from one
+    readonly property bool started: state_ === "start"   // ... from one: it lies over that book, whose keys do nothing here
     readonly property bool folder: state_ === "folder"
     readonly property bool reading: state_ === "finding" || state_ === "waiting"
     readonly property bool card: state_ === "stopped" || state_ === "failed" || state_ === "held"
@@ -54,6 +55,8 @@ Rectangle {
             if (books.item && books.item.handle(k, ctrl, shift, held)) return true
         } else {
             if (alt) return !(k === Qt.Key_Up || k === Qt.Key_Down)
+            if (started && (k === Qt.Key_F5 || ctrl && !shift && [Qt.Key_W, Qt.Key_E].includes(k))) return true
+            if (started && ctrl && !shift && k === Qt.Key_1) return false            // "Back to the book"
             if (k === Qt.Key_F5) return false
             if (ctrl && shift) return ![Qt.Key_O, Qt.Key_J, Qt.Key_P].includes(k)
             if (ctrl && [Qt.Key_O, Qt.Key_W, Qt.Key_E, Qt.Key_4, Qt.Key_5].includes(k)) return false
@@ -139,6 +142,46 @@ Rectangle {
         ToolTip.visible: overWords.hovered && ToolTip.text !== ""
         ToolTip.delay: 600
         ToolTip.text: whole !== "" ? whole : truncated ? text : ""
+    }
+    component Job: AbstractButton {          // one of the other jobs: a picture, its name, what it is for
+        id: job
+        property string what: ""
+        property string iconName: ""
+        property string title: ""
+        property string words: ""
+        property string also: ""             // a second job of the same kind, as a small button in it
+        property string alsoWords: ""
+        property string tip: ""
+        readonly property real wants: about.implicitHeight + 24
+        objectName: "workJob_" + what
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        width: (parent.width - 2 * parent.spacing) / 3
+        height: parent.most
+        text: title
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.delay: 600
+        ToolTip.text: tip
+        onClicked: root.ask(what)
+        background: Rectangle { radius: Press.radius; color: job.hovered ? Press.hover : Press.panel; border.color: job.hovered ? Press.accent : Press.line }
+        contentItem: Item {
+            Column {
+                id: about
+                x: 14
+                y: 12
+                width: parent.width - 28
+                spacing: 5
+                Row {
+                    width: parent.width
+                    spacing: 9
+                    WorkIcon { id: sketch; name: job.iconName; size: 20; color: Press.accent }
+                    Words { width: parent.width - 29; text: job.title; wrapMode: Text.WordWrap; font.weight: Font.Bold; color: Press.ink }
+                }
+                Words { width: parent.width; text: job.words; wrapMode: Text.WordWrap; font.pixelSize: Press.small }
+                WorkButton { objectName: "workJob_" + job.also; visible: job.also !== ""; compact: true; text: job.alsoWords; onClicked: root.ask(job.also) }
+            }
+        }
     }
     component Do: WorkButton {
         required property var modelData
@@ -236,15 +279,16 @@ Rectangle {
         // no book: the place to drop one
         Column {
             visible: root.adding
-            anchors { fill: parent; margins: 48 }
-            spacing: 20
+            anchors { fill: parent; leftMargin: 48; rightMargin: 48; topMargin: 24; bottomMargin: 20 }
+            spacing: 12
+            Words { text: "Split a book"; font.pixelSize: 18; font.weight: Font.Bold; color: Press.ink }
             AbstractButton {
                 id: drop
                 objectName: "workDrop"
                 focusPolicy: Qt.NoFocus
                 hoverEnabled: true
                 width: parent.width
-                height: Math.min(400, middle.height - 96 - 56)
+                height: Math.max(120, Math.min(340, middle.height - 44 - 24 - 36 - jobs.height - 12 * 4 - 8))
                 text: root.front.title || "Drop a book here"
                 Accessible.name: "Add books"
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -289,6 +333,26 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 8
                 Repeater { model: root.adding ? root.buttons : []; Do {} }
+            }
+            Item { width: 1; height: 8 - parent.spacing }
+            Column {
+                id: jobs
+                width: parent.width
+                spacing: 12
+                Words { text: "Other jobs"; font.pixelSize: 18; font.weight: Font.Bold; color: Press.ink }
+                Row {
+                    id: jobRow
+                    width: parent.width
+                    spacing: 12
+                    // all as high as the one with the most lines
+                    readonly property real most: Math.max(cutJob.wants, joinJob.wants, gatherJob.wants)
+                    Job { id: cutJob; what: "splitChapterFile"; iconName: "cut"; title: "Cut one chapter into parts"; tip: "Ctrl+Shift+P"
+                          words: "You have a chapter as a PDF and want its MCQs, exercises and answers apart." }
+                    Job { id: joinJob; what: "joinParts"; iconName: "join"; title: "Join PDFs"; tip: "Ctrl+Shift+J"
+                          words: "A book scanned in pieces becomes one PDF."; also: "joinSets"; alsoWords: "Join sets in a folder" }
+                    Job { id: gatherJob; what: "byChapter"; iconName: "book"; title: "One chapter from many books"; tip: "Ctrl+5"
+                          words: "“Goodwill” from every book you have split, in one place." }
+                }
             }
         }
 

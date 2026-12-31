@@ -84,11 +84,13 @@ def test_enter_straight_after_ctrl_e_and_a_held_enter_write_nothing(x):
 def test_the_bars_button_leads_back_and_the_other_places_leave_the_check(x):
     x.click(x.drawn("workExport", x.get("workBar")))
     assert panel(x) == "export"
-    x.click(x.drawn("workExport", x.get("workBar")))      # "Back to checking"
+    x.click(x.drawn("workNoun_chapters"))                 # (until 31 Dec 2026 the Export button itself became "Back to checking")
     assert panel(x) == "" and check(x).stage == ""
-    for key, place in ((K.Key_Tab, "table"), (K.Key_W, "kinds")):
+    for key, place in ((K.Key_Tab, "table"), (K.Key_W, "allparts")):
         x.key(K.Key_E, CTRL)
-        x.click(x.drawn("workBarTable" if place == "table" else "workAllParts"))
+        x.click(x.drawn("workNoun_chapters" if place == "table" else "workNoun_parts"))
+        if place == "table":
+            x.click(x.drawn("workBarTable"))
         assert panel(x) == place and check(x).stage == "", place
         x.key(K.Key_Escape)
 

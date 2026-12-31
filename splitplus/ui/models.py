@@ -59,6 +59,7 @@ from splitplus.ui.workhome import HomeScreen
 from splitplus.ui.workpagerows import NOT_FINISHED, checks_note
 from splitplus.ui.workpages import PagesWork
 from splitplus.ui.workvm import WorkScreen
+from splitplus.ui.partstable import PartsTable
 from splitplus.ui.workkinds import WorkKinds
 from splitplus.ui.worktable import WorkTable
 from splitplus.ui.terms import NEW_WELCOME_STEPS, NEW_WELCOME_TERMS, TERMS, WELCOME_STEPS, WELCOME_TERMS
@@ -100,6 +101,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     exportChanged = Signal()
     exportProgressed = Signal()      # the export's percentage and words only
     message = Signal(str)                    # short notice (toast)
+    kindWanted = Signal(int, float)          # the new screens show this part's kind in the table of all parts, its name open to change
     goToPlace = Signal(int)                  # the window shows this place (0 chapters ... 6 all pages)
     askOutputFolder = Signal()               # Export needs a folder first
     askExisting = Signal(str, int)        # the question; how many of this export's files are missing there
@@ -272,7 +274,8 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.takeNameVm = TakeName(self)           # a name taken from the page
         self.exportVm = ExportCheck(self)          # its export check; after workVm, which it reads
         self.workTableVm = WorkTable(self)         # ... its table of the whole book (Tab)
-        self.workKindsVm = WorkKinds(self)         # ... and All parts, each kind once (W)
+        self.workKindsVm = WorkKinds(self)         # ... each kind of part once, with all its pages
+        self.partsTableVm = PartsTable(self)       # ... and every part of the book in one table (W)
         if real:   # working copies left by an earlier session (closed or crashed) are not needed
             base = self._joined_dir
             queued = time.time()
@@ -315,6 +318,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
     outputSettings = Property(QObject, lambda s: s.settingsVm, constant=True)
     workTable = Property(QObject, lambda s: s.workTableVm, constant=True)
     workKinds = Property(QObject, lambda s: s.workKindsVm, constant=True)
+    partsTable = Property(QObject, lambda s: s.partsTableVm, constant=True)
 
     def library(self) -> Library | None:
         """The split history (None in demo mode unless one was given)."""
@@ -1624,6 +1628,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self.settingsVm.shutdown()
         self.workTableVm.shutdown()
         self.workKindsVm.shutdown()
+        self.partsTableVm.shutdown()
         for lane in (self._intake, self._analyse_lane, self._quality_lane, self._parts_lane, self._turn_lane,
                      self._export_lane):
             lane.stop()

@@ -379,6 +379,14 @@ def _put_back_parts_plan(plan: BookPlan, parts: dict) -> list[str]:
             s.left_out_at = list(s.left_out_at or []) + [[page, round(y, 4)]]
     if n:
         out.append(f"{n} part{'' if n == 1 else 's'} left out again")
+    for d in parts.get("none_of") or []:             # "Not in this chapter" (31 Dec 2026)
+        try:
+            page, kind = int(d[0]), str(d[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        s = next((s for s in secs if s.kind == SectionKind.CHAPTER and s.start_page == page), None)
+        if s is not None and kind and kind not in s.none_of:
+            s.none_of = [*s.none_of, kind]
     ones = sorted({str(k) for k in parts.get("one_file") or [] if isinstance(k, str) and k})
     if ones:                                         # "One file" in the parts plan (27 Dec 2026)
         for s in secs:

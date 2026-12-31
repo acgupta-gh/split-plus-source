@@ -186,7 +186,7 @@ class Menus:
             b.exportVm.openOnly("part", lambda x: x.section is at.sec and at.obj is not None and any(
                 g.p0 == at.page and abs(g.y0 - at.y) < 0.03 for g in x.job.segments))
         elif what == "every":
-            b.partsPlanVm.open()
+            b.kindWanted.emit(at.page, at.y)
         elif what == "endhere":
             self._end_here(at)
         elif what != "open":

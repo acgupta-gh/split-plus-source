@@ -330,6 +330,7 @@ def parts_of(sections: list[Any]) -> dict:
             "one_file": sorted({str(k) for s in chapters for k in s.one_file or ()}),
             "dropped": [[int(p), round(float(y), 4)] for s in chapters for p, y in (s.dropped_parts or [])],
             "hand_only": sorted({int(s.start_page) for s in chapters if s.hand_only}),
+            **({"none_of": none} if (none := [[int(s.start_page), str(k)] for s in chapters for k in s.none_of or ()]) else {}),
             "parts_left_out": [at for s in chapters for at in partnames.left_out_places(s)],
             # "Keep whole, no parts", only where he said so himself: True and False
             "whole": sorted({int(s.start_page) for s in chapters if s.keep_whole is True}),

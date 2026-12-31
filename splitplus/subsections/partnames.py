@@ -545,6 +545,7 @@ def snapshot(sections: Iterable[Section]) -> dict:
     chs = chapters_of(sections)
     return {"spans": [((s.start_page, s.start_y), _end(s), bool(s.hand_only)) for s in chs],
             "whole": [((s.start_page, s.start_y), _end(s), s.keep_whole) for s in chs],
+            "none": [((s.start_page, s.start_y), _end(s), list(s.none_of or ())) for s in chs],
             "places": [(int(p), float(y)) for s in chs for p, y in (s.dropped_parts or [])],
             "left": [(int(p), float(y)) for s in chs for p, y in (s.left_out_at or [])]}
 
@@ -561,6 +562,9 @@ def carry_over(snap: dict, targets: Iterable[Section], flags: bool = True) -> No
         t.left_out_at = [[p, round(y, 4)] for p, y in snap.get("left", ()) if a <= (p, y) < b]
         if not flags:
             continue
+        # a kind he said a chapter has not: of two joined, only when he said it of both
+        none = [set(k) for s0, e0, k in snap.get("none", ()) if s0 < b and a < e0]
+        t.none_of = sorted(set.intersection(*none)) if none else []
         # "Keep whole" goes with the chapter most of these pages came from
         came = max(((min(b, e0)[0] - max(a, s0)[0], w) for s0, e0, w in snap.get("whole", ()) if s0 < b and a < e0),
                    key=lambda x: x[0], default=None)

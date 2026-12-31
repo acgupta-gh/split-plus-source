@@ -44,13 +44,13 @@ WorkAsk {
             ["Menu or Shift+F10", "The right-click menu"]]},
         {name: "Places", place: "", rows: [
             ["Tab or Ctrl+T", "The table of the book"],
-            textbook ? ["W", "All parts"] : null,
+            textbook ? ["W", "All parts of the book in one table"] : null,
             ["G or Ctrl+2", "All pages"],
             ["B or Ctrl+7", "Bad pages"],
             ["Ctrl+6", "What was checked and fixed"],
             ["Ctrl+3", "The questions"],
             ["Ctrl+4", "History"],
-            ["Ctrl+5", "By chapter"],
+            ["Ctrl+5", "One chapter from many books"],
             ["Ctrl+1", "Back to the book"]]},
         {name: "Whole book", place: "", rows: [
             ["Ctrl+E", "Export"],
@@ -79,11 +79,27 @@ WorkAsk {
             ["P", "Mark a part that is missing"],
             ["Enter or PgDn", "Show the rest, then: these parts are right"],
             ["PgUp", "Back"]]} : null,
-        textbook ? {name: "In All parts", place: "kinds", rows: [
+        textbook ? {name: "In All parts", place: "allparts", rows: [
+            ["Arrows, Home, End", "Another part, a chapter, or a kind of part"],
+            ["Enter", "The next yellow square; there: yes, it is right"],
+            ["Delete or N", "Not a part, or: this chapter has none"],
+            ["M", "Move the part"],
+            ["P", "Mark another part in this chapter"],
+            ["F2", "Change the name"],
+            ["L", "Leave out, or put back"],
+            ["Space", "Open it with the pages around it"],
+            ["W or Esc", "Back to checking"]]} : null,
+        textbook ? {name: "Where a part begins", place: "allparts", rows: [
+            ["Left, Right", "The pages before, the pages after"],
+            ["Up, Down", "Move the line on the page"],
+            ["Enter", "Yes, it begins here"],
+            ["Delete", "Not in this chapter"],
+            ["Esc", "Back to the table"]]} : null,
+        textbook ? {name: "The pages of a kind of part", place: "kinds", rows: [
             ["Up, Down", "Another kind of part"],
             ["Enter or F2", "Change its name"],
             ["L", "Save this kind, or not"],
-            ["W or Esc", "Back to checking"]]} : null,
+            ["W or Esc", "Back to all parts"]]} : null,
         {name: "In All pages", place: "pages", rows: [
             ["Arrows, PgUp, PgDn", "Another page"],
             ["Home, End", "The first page, the last page"],

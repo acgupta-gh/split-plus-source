@@ -103,7 +103,7 @@ def _arg(v):
 
 def test_every_place_once_and_back_without_a_fault(r):  # noqa: F811
     front = _front(r)["key"]                                  # (`r` itself fails on any fault the window reports)
-    for what, where in (("table", "table"), ("allParts", "kinds"), ("allPages", "pages"), ("badPages", "bad"), ("fixed", "bad"),
+    for what, where in (("table", "table"), ("allParts", "allparts"), ("kindPages", "kinds"), ("allPages", "pages"), ("badPages", "bad"), ("fixed", "bad"),
                         ("history", "history"), ("byChapter", "bychapter"), ("export", "export"), ("output", "settings")):
         QMetaObject.invokeMethod(view(r), "act", _arg(what))
         QTest.qWait(60)
@@ -116,11 +116,20 @@ def test_every_place_once_and_back_without_a_fault(r):  # noqa: F811
     assert steps(r) == 0
 
 
-def test_more_has_both_joins_and_the_output_folder(r):  # noqa: F811
+def test_the_menu_and_the_start_page_hold_what_more_had(r):  # noqa: F811
+    """Until 31 Dec 2026 all of it stood under "More": the jobs are on the start page now, the rest in the menu."""
     r.click(r.drawn("workBarMore"))
     content = r.get("workBarMenu").property("contentItem")
-    for name in ("history", "byChapter", "joinParts", "joinSets", "splitChapterFile", "openFolder", "output", "keys", "help"):
+    for name in ("history", "openFolder", "output", "dark", "keys", "help", "oldScreens"):
         assert r.drawn("workEntry_" + name, content).isEnabled(), name
+    r.key(K.Key_Escape)
+    r.click(r.drawn("workStartPage"))
+    QTest.qWait(40)
+    for name in ("byChapter", "joinParts", "joinSets", "splitChapterFile"):
+        assert r.drawn("workJob_" + name).isEnabled(), name
+    r.key(K.Key_Escape)
+    r.key(K.Key_6, CTRL)                                    # "What was checked and fixed": a view of Pages
+    assert panel(r) == "bad" and r.shows("workBad")
     r.key(K.Key_Escape)
 
 

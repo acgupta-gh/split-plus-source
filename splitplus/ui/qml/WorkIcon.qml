@@ -12,6 +12,7 @@ Item {
     implicitHeight: size
     readonly property var paths: ({
         "add": "M12 5v14M5 12h14",
+        "home": "M4 11l8-7 8 7M6 9.500V20h12V9.500M10 20v-6h4v6",
         "check": "M5 13l4 4L19 7",
         "left": "M15 6l-6 6 6 6",
         "right": "M9 6l6 6-6 6",
