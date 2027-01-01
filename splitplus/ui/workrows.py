@@ -548,6 +548,9 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     if own:
         f["heading"], f["hint"] = "Front pages", f"These pages come before the first {noun(e)}. Press a small page to see it large."
         f["why"] = f"{span}{'' if saved(vm, s) else ' Not saved.'}"
+        if q is not None:                              # a long stretch with no chapter found in it: one may have been missed
+            f["heading"] = f"Are the first {s.end_page} pages all front pages?"
+            f["why"] = f"No {noun(e)} was found in them, and that is long. If one begins there, open All pages, click its first page and press Ctrl+N."
     elif vm.draft is not None:
         f["heading"], f["why"] = f"Start “{name}” on page {f['page']}{', part-way down' if f['y'] > 0 else ''}?", \
             f"Split+ had page {s.start_page}." if f["page"] != s.start_page else "It was at another place on this page."
@@ -565,6 +568,8 @@ def _sec(vm: "WorkScreen", at: At, f: dict[str, Any], q: At | None) -> None:
     f["yesKey"] = "Enter"
     f["yes"] = "Yes, start it here" if vm.draft is not None else "Yes, it starts here" if q is not None else \
         "Looks right, go on" if saved(vm, s) else "Leave it so, go on"
+    if own and q is not None:
+        f["yes"] = "Yes, all front pages"
     if joins:
         f["no"] = "No, join it to the one before" if q is not None and vm.draft is None else "Not a start, join it to the one before"
         f["noKey"] = "Del"

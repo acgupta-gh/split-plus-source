@@ -266,6 +266,9 @@ def _run(doc: pymupdf.Document, plan: BookPlan, mode_hint: str | None, report: P
     start_pages = {s.page for s in starts}
     plan.suggestions = [g for g in suggestions(book, starts, leaves, used_bookmarks, mode_hint)
                         if not tidy.inside_numbered(book, g.page, start_pages)]
+    if not used_bookmarks:      # the bookmarks say what the chapters are, whatever the contents page lists
+        plan.suggestions += fit.ask_missing(book, sections, plan.listed, plan.suggestions)
+    fit.doubt_long_front(sections)
     if plan.suggestions:
         plan.notes.append(f"Suggestions: {len(plan.suggestions)} contents entries / bookmarks with no start.")
     plan.mode = mode if mode_hint is None else (BookMode.SAMPLE_PAPERS if mode_hint == "sample_paper"

@@ -1233,6 +1233,15 @@ def _dot(m: re.Match) -> str:
     return f"{m.group(1)}.{m.group(2)}"
 
 
+def _own_topics(book: Book, p: Page, found: list[dict]) -> bool:
+    """The page is inside a chapter by the book's own page numbers ('8.1 ... 8.160') and its list is
+    of that chapter's topics only ('Learning Objectives: Types of Companies 8.3 ...'): an opener, not
+    a contents page. Taken for one, a whole chapter was lost in the front matter (1 Jan 2027)."""
+    at = book.chapter_of(p.no)
+    own = [e for e in found if "." in e["num"] and not e["series"]]
+    return at is not None and 5 * len(own) >= 4 * len(found) and all(int(e["num"].split(".")[0]) == at[0] for e in own)
+
+
 def page_entries(book: Book, p: Page, known: set[int], need_word: bool = False) -> tuple[list[dict], bool]:
     """(the entries read on the page, is it a contents list?). `known`: the
     contents pages found so far (a list runs on over the next page).
@@ -1320,7 +1329,22 @@ def page_entries(book: Book, p: Page, known: set[int], need_word: bool = False) 
         (p.no <= front_span and len(found) >= 5 and page_like and ok_order) or \
         (p.no - 1 in known and len(found) >= 3 and ok_order
          and len(found) >= 0.25 * texty)
-    return found, bool(is_contents)
+    return found, bool(is_contents) and not _own_topics(book, p, found)
+
+
+def _ends_for_starts(entries: list[dict]) -> None:
+    """'1. Financial Statements  1.76', the '1.1 -' of its range printed on the next line: the page read is
+    the chapter's LAST one, and the chapter was lost as a topic inside chapter 1 (1 Jan 2027). Only where
+    the entry has the chapter's own number and the list names that chapter once: a list of topics
+    ('3. Nature of Goods  3.5') names it several times."""
+    of = Counter(e["num"].split(".")[0] for e in entries if "." in e["num"] and not e["series"])
+    for e in entries:
+        c, _, k = e["num"].partition(".")
+        m = re.match(r"^\W{0,2}(\d{1,2})\s*[.)]", e["title"])
+        if k and int(k) > 1 and not e["series"] and not e["dash"] and m and m.group(1) == c and of[c] == 1 and len(of) >= 3:
+            e["num"], e["last"], e["dash"] = f"{c}.1", int(k), True
+            if "(" not in e["title"]:      # what was read of the '18.1 -' is no part of the name: '... Proprietorship 18)'
+                e["title"] = re.sub(rf"\s+{c}\s*[).\-–]+\s*$", "", e["title"])
 
 
 def contents_pass(book: Book, front_span: int) -> None:
@@ -1339,6 +1363,7 @@ def contents_pass(book: Book, front_span: int) -> None:
     if dotted_share >= 0.6:
         # a stray plain number is a misread; a lettered series (P.1, A.3) is not
         entries = [e for e in entries if "." in e["num"] or e["series"]]
+        _ends_for_starts(entries)
     book.entries = entries
 
 
@@ -1363,6 +1388,16 @@ def _restart_runs(book: Book) -> list[tuple[int, int, int, int]]:
     reuse = any(a[1] <= b[2] and b[1] <= a[2] and abs(a[0] - b[0]) > 5
                 for i, a in enumerate(long_) for b in long_[i + 1:])
     return runs if reuse else []
+
+
+def _numbered_once(book: Book, front: list[int]) -> bool:
+    """Parts, but one numbering through the whole book: the list's page numbers never fall, and half
+    the page numbers read or more agree on one offset. A handful of misread ones looked like a Part
+    that starts again, and put chapter 1 on page 91 for page 8, after chapter 3 (1 Jan 2027)."""
+    nums = [int(e["num"]) for e in book.entries if not e["series"] and e["num"].isdigit() and e["page"] in front]
+    offs = Counter(pdf - pr for ser, pr, pdf in book.folios if not ser)
+    return len(nums) >= 4 and all(a <= b for a, b in zip(nums, nums[1:])) \
+        and bool(offs) and 2 * offs.most_common(1)[0][1] >= sum(offs.values())
 
 
 RE_SERIAL = re.compile(r"^\W{0,2}\d{1,2}\s*[.)]?\s+(?=\D)")
@@ -1449,7 +1484,7 @@ def map_contents(book: Book) -> None:
         vals = sorted(o for s, o in offs if s == ser)
         if len(vals) >= 4:
             med[ser] = vals[len(vals) // 2]
-    runs = _restart_runs(book) if len(book.part_heads) >= 2 else []
+    runs = _restart_runs(book) if len(book.part_heads) >= 2 and not _numbered_once(book, front) else []
     prev_plain = 0
     cur_part, cur_off = "", None
     for e in book.entries:

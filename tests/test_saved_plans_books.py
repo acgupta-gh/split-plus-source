@@ -241,5 +241,5 @@ def test_the_checks_ask_for_reuse_unless_told_to_run_afresh(monkeypatch, args, w
     monkeypatch.setattr(stamps, "passed_before", lambda *a, **k: None)
     monkeypatch.setattr(stamps, "record_pass", lambda *a, **k: None)
     assert checks.main(args) == 0
-    (cmd,) = ran
+    (cmd,) = [c for c in ran if "tools.partbench" not in c]         # the app check; the parts check is the other
     assert "prodcheck.py" in " ".join(cmd) and ("--reuse" in cmd) is want

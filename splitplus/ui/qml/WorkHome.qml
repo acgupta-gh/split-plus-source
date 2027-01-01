@@ -66,6 +66,8 @@ Rectangle {
         if (k === Qt.Key_Return || k === Qt.Key_Enter) {
             if (mark !== "") home.open(mark)
             else home.enter()
+        } else if (k === Qt.Key_Delete) {
+            if (mark !== "") home.takeOff(mark)
         } else if (k === Qt.Key_Escape) {
             if (mark !== "") mark = ""
             else if (!home.escape()) back()
@@ -91,6 +93,7 @@ Rectangle {
         onPicked: (id) => {
             if (id === "open") root.home.open(what.key)
             else if (id === "openFolder") root.home.openFolder(what.key)
+            else if (id === "takeOff") root.home.takeOff(what.key)
             else if (id === "tick") app.folderScan.toggle(what.row)
             else if (id === "tickAll" && books.item) books.item.tickAll()
         }
@@ -99,6 +102,7 @@ Rectangle {
         menu.what = {key: row.key}
         const l = [{id: "open", text: "Open it", keys: "Enter"}]
         if (row.folder) l.push({id: "openFolder", text: row.there ? "Open the folder" : "The folder is not there any more", keys: "", on: row.there})
+        if (row.off) l.push({id: "takeOff", text: "Take it off the list", keys: "Del"})
         menu.show(l, item, x, y)
     }
     function folderMenu(row, item, x, y) {
@@ -114,7 +118,7 @@ Rectangle {
             return
         }
         for (let i = 0; i < rows.count; i++)
-            if (mark !== "" && rows.itemAt(i).key === mark) { rowMenu(rows.itemAt(i), rows.itemAt(i), 30, rows.itemAt(i).height); return }
+            if (mark !== "" && rows.itemAt(i).key === mark) { rowMenu(rows.itemAt(i), rows.itemAt(i).line, 30, rows.itemAt(i).line.height); return }
         if (!adding && app.selectedBook >= 0) menuAsked("book:" + app.selectedBook, middle, 24, 24)
     }
     MouseArea {                              // right-click on a book's screen = that book's menu
@@ -511,19 +515,17 @@ Rectangle {
                 id: offered
                 x: 16
                 width: flick.width - 32
-                Words {
-                    x: 8
-                    bottomPadding: 8
-                    text: "Open where you left off"
-                    font.pixelSize: Press.title
-                    font.weight: Font.Bold
-                    color: Press.ink
-                }
                 Repeater {
                     id: rows
                     model: root.home.left
-                    Rectangle {
+                    onCountChanged: {        // the book the arrows were on has gone: Enter and Del mean no other one
+                        let there = false
+                        for (let i = 0; i < count; i++) if (itemAt(i) && itemAt(i).key === root.mark) there = true
+                        if (!there) root.mark = ""
+                    }
+                    Column {
                         id: row
+                        required property int index
                         required property string key
                         required property string st
                         required property string title
@@ -531,44 +533,73 @@ Rectangle {
                         required property bool folder
                         required property bool there
                         required property string tip
-                        objectName: "workLeft_" + key
+                        required property string head        // "In work" / "Finished", over the first of each
+                        required property bool off           // it can be taken off the list
+                        readonly property Item line: plate
                         width: offered.width
-                        height: names.height + 16
-                        radius: Press.radius
-                        color: root.mark === key ? Press.accentSoft : over.containsMouse ? Press.hover : "transparent"
-                        Accessible.role: Accessible.Button
-                        Accessible.name: title + ", " + sub
-                        MouseArea {
-                            id: over
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: (m) => {
-                                if (m.button === Qt.RightButton) root.rowMenu(row, row, m.x, m.y)
-                                else root.home.open(row.key)
+                        Words {
+                            objectName: "workLeftHead_" + row.head
+                            visible: row.head !== ""
+                            x: 8
+                            topPadding: row.index > 0 ? 16 : 0
+                            bottomPadding: 6
+                            text: row.head
+                            font.pixelSize: Press.title
+                            font.weight: Font.Bold
+                            color: Press.ink
+                        }
+                        Rectangle {
+                            id: plate
+                            objectName: "workLeft_" + row.key
+                            width: parent.width
+                            height: names.height + 16
+                            radius: Press.radius
+                            color: root.mark === row.key ? Press.accentSoft : over.containsMouse ? Press.hover : "transparent"
+                            Accessible.role: Accessible.Button
+                            Accessible.name: row.title + ", " + row.sub
+                            MouseArea {
+                                id: over
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: (m) => {
+                                    if (m.button === Qt.RightButton) root.rowMenu(row, plate, m.x, m.y)
+                                    else root.home.open(row.key)
+                                }
                             }
-                        }
-                        WorkSign { x: 8; y: 10; st: row.st }
-                        Column {
-                            id: names
-                            x: 32
-                            y: 8
-                            width: parent.width - x - (row.folder ? 44 : 8)
-                            TwoLines { width: parent.width; text: row.title; whole: row.folder ? "" : row.tip; font.weight: Font.DemiBold; color: Press.ink }
-                            Words { width: parent.width; text: row.sub; elide: Text.ElideRight }
-                        }
-                        WorkButton {
-                            objectName: "workLeftFolder_" + row.key
-                            visible: row.folder
-                            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
-                            look: "quiet"
-                            height: 32
-                            width: 32
-                            iconName: "folder"
-                            opacity: row.there ? 1 : 0.4       // still pressable: then it says why
-                            tip: row.there ? "Open the folder: " + row.tip : row.tip
-                            onClicked: root.home.openFolder(row.key)
+                            WorkSign { x: 8; y: 10; st: row.st }
+                            Column {
+                                id: names
+                                x: 32
+                                y: 8
+                                width: parent.width - x - (row.folder || row.off ? 44 : 8)
+                                TwoLines { width: parent.width; text: row.title; whole: row.folder ? "" : row.tip; font.weight: Font.DemiBold; color: Press.ink }
+                                Words { width: parent.width; text: row.sub; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+                            }
+                            WorkButton {
+                                objectName: "workLeftFolder_" + row.key
+                                visible: row.folder
+                                anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                                look: "quiet"
+                                height: 32
+                                width: 32
+                                iconName: "folder"
+                                opacity: row.there ? 1 : 0.4       // still pressable: then it says why
+                                tip: row.there ? "Open the folder: " + row.tip : row.tip
+                                onClicked: root.home.openFolder(row.key)
+                            }
+                            WorkButton {
+                                objectName: "workLeftOff_" + row.key
+                                visible: row.off
+                                anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                                look: "quiet"
+                                height: 32
+                                width: 32
+                                iconName: "x"
+                                tip: "Take it off the list (Del). The PDF is not touched."
+                                onClicked: root.home.takeOff(row.key)
+                            }
                         }
                     }
                 }

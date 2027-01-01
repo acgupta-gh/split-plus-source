@@ -26,6 +26,9 @@ numbers as numbers; touch only installer files and versioned release folders
 in the releases folder; never data, source or the feed. If the installed
 version cannot be proven, delete nothing. The FIRST real cleanup needs
 --yes-first-prune and prints the list.
+
+TRUSTED versions (1 Jan 2027) are kept for good, whatever else is cleaned away: the way
+back when a later version disappoints. A version is added here, never taken out.
 """
 from __future__ import annotations
 
@@ -52,6 +55,7 @@ from splitplus.update.manifest import (Manifest, is_prerelease, parse_manifest, 
 
 RELEASES_DIR = ROOT / "dist" / "releases"
 PRUNE_STATE = ".prune-state.json"
+TRUSTED = ("2.25.0",)
 # Inno Setup names its key "<AppId>_is1"; 1.5.3's own wizard used "SplitPlus". Check both.
 UNINSTALL_KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitPlus_is1",
                   r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitPlus"]
@@ -215,9 +219,11 @@ def plan_prune(releases_dir: Path, installed: str | None, feed_versions: set[str
     norm = lambda v: parse_version(v)  # noqa: E731
     installed_key = norm(installed) if installed else None
     feed_keys = {norm(v) for v in feed_versions}
+    trusted_keys = {norm(v) for v in TRUSTED}
     plan = PrunePlan()
     for i, v in enumerate(order):
-        why = ("newest two" if i < keep else
+        why = ("trusted, kept for good" if norm(v) in trusted_keys else
+               "newest two" if i < keep else
                "installed on this PC" if norm(v) == installed_key else
                "offered by the feed" if norm(v) in feed_keys else "")
         if why:

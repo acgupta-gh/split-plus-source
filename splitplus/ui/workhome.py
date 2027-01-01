@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from splitplus.export.options import PICKED_FOLDER
 from splitplus.log import get_logger
 from splitplus.ui.backend_common import _plural
 from splitplus.ui.books import BookState
@@ -30,7 +31,9 @@ log = get_logger(__name__)
 
 QUIET_S = 0.35          # a screen that changed by itself: Enter pressed for the one before does nothing
 AT_MOST = 6             # lines in "Open where you left off"
-LEFT = ["key", "st", "title", "sub", "folder", "there", "tip"]
+LEFT = ["key", "st", "title", "sub", "folder", "there", "tip", "head", "off"]      # off: an x takes it off the list
+IN_WORK, FINISHED = "In work", "Finished"
+LOOK_S = 5.0            # how long a look at a book's folders on the disk holds
 FRONT = {"title": "", "text": "", "note": "", "sign": "", "page": 0, "buttons": [], "name": "", "pages": "",
          "tip": "", "canStop": False}
 # what a book in the list wants of him: his answer, his next step, nothing yet (it is being read), nothing at all
@@ -66,6 +69,7 @@ class HomeScreen(QObject):
         self._shows: tuple = ()                   # what is in front, for `_since`
         self._since = float("-inf")               # when that last changed
         self._pressed = ("", float("-inf"))       # the last button and when
+        self._seen: dict[tuple, tuple[float, int]] = {}       # a look at the disk -> when, and what it said
         self._menu_uid = 0
         self._start: tuple[int, int] | None = None        # he went to the start page: from which book, with how many in the list
         self._closed = False
@@ -74,6 +78,7 @@ class HomeScreen(QObject):
         backend.folderScanVm.changed.connect(self._follow)
         backend.historyVm.changed.connect(self._follow)
         backend._books.dataChanged.connect(self._listed)      # another book's share, while this one waits
+        backend.exportFinished.connect(lambda *_: self._look_afresh())
         self._follow()
 
     state = Property(str, lambda s: s._state, notify=told)
@@ -87,7 +92,13 @@ class HomeScreen(QObject):
         """The start page over the book in front. It goes by itself when another book comes in front or one is added."""
         e = self._b._entry()
         self._start = (e.uid, len(self._b._entries)) if e is not None else None
+        self._seen.clear()
         self._follow()
+
+    def _look_afresh(self) -> None:
+        self._seen.clear()
+        if not self._closed:
+            self._fill_left(self._state)
 
     @Slot()
     def leaveStart(self) -> None:
@@ -125,6 +136,9 @@ class HomeScreen(QObject):
         if b.folderScanVm.state in ("scanning", "done"):
             return "folder"
         e = b._entry()
+        if self._start is not None and e is not None and len(b._entries) < self._start[1] and (
+                e.uid == self._start[0] or self._start[0] not in {x.uid for x in b._entries}):
+            self._start = (e.uid, len(b._entries))        # he took a book off the list here: he stays here
         if self._start is not None and (e is None or self._start != (e.uid, len(b._entries))):
             self._start = None
         if e is None:
@@ -219,12 +233,16 @@ class HomeScreen(QObject):
         # the book in front is told about in the middle of the screen already
         rows = [r for r in b._books.rows if (r["entryIndex"] != b._book or self._start is not None) and r["entryIndex"] < len(b._entries)]
         rows.sort(key=lambda r: WANTS.get(r["state"], 1))        # (stable: the order of the book list inside each)
-        out = []
+        out, names = [], []          # names: each line's file name, for two books that look alike
         for r in rows[:AT_MOST]:
             e = b._entries[r["entryIndex"]]
+            done = r["state"] == "exported"
             out.append({"key": f"book:{e.uid}", "st": SIGNS.get(r["state"], "new"), "title": r["title"],
-                        "sub": r["stateText"] + (" left" if r["state"] == "needs" else ""), "folder": False, "there": True,
-                        "tip": os.path.basename(e.plan.pdf_path)})
+                        "sub": self._where_it_stands(r, e), "folder": done,
+                        "there": not done or self._look(("is", e.exported_to), lambda f=e.exported_to: os.path.isdir(f)),
+                        "tip": e.exported_to if done else os.path.basename(e.plan.pdf_path),
+                        "head": FINISHED if done else IN_WORK, "off": not done and r["state"] != "exporting"})
+            names.append(e.name)
         listed, prints = set(), set()
         for e in b._entries:
             listed |= {_path_key(e.plan.pdf_path), _path_key(b._home_of(e.plan.pdf_path))}
@@ -239,9 +257,50 @@ class HomeScreen(QObject):
             listed.add(path)                # split more than once: its newest split only
             prints.add(rec.fingerprint)
             out.append({"key": f"split:{self._number(rec)}", "st": "seen", "title": r["title"],
-                        "sub": f"Split on {r['dateText']}, {r['filesText']}", "folder": True, "there": r["exists"],
-                        "tip": r["folder"] if r["exists"] else "The folder is not there any more"})
+                        "sub": f"Exported on {r['dateText']}, {r['filesText']}", "folder": True, "there": r["exists"],
+                        "tip": r["folder"] if r["exists"] else "The folder is not there any more",
+                        "head": FINISHED, "off": False})
+            names.append(r["name"])
+        titles = [x["title"] for x in out]
+        last = ""
+        for x, name in zip(out, names):
+            if titles.count(x["title"]) > 1:        # 'ABC 2026 · Vol 1' twice: '..._2026_01' and '..._2026_1'
+                x["title"] = name
+            x["head"], last = "" if x["head"] == last else x["head"], x["head"]      # said once, over the first of them
         return out
+
+    def _where_it_stands(self, r: dict[str, Any], e: "BookEntry") -> str:
+        """One line: what is left to do in this book, or when it was exported."""
+        if r["state"] == "needs":
+            return r["stateText"] + " left"
+        if r["state"] == "exported":
+            h = self._b.historyVm
+            paths = {_path_key(e.plan.pdf_path), _path_key(self._b._home_of(e.plan.pdf_path))}
+            for row, rec in zip(h._rows, h._records):
+                if _path_key(rec.source_path) in paths or rec.fingerprint and rec.fingerprint == e.plan.fingerprint:
+                    return f"Exported on {row['dateText']}, {row['filesText']}"
+        elif r["state"] == "done" and not e.exported_to:
+            n = self._look(("picked", e.uid), lambda: self._picked_files(e))
+            if n:
+                return f"{_plural(n, 'file')} of picked parts made, full export not done"
+        return r["stateText"]
+
+    def _look(self, key: tuple, ask: Any) -> int:
+        """What the disk says, asked at most every few seconds: the list is made again many times a second."""
+        was = self._seen.get(key)
+        if was is None or time.monotonic() - was[0] > LOOK_S:
+            self._seen[key] = was = (time.monotonic(), ask())
+        return was[1]
+
+    def _picked_files(self, e: "BookEntry") -> int:
+        """PDFs in this book's "Picked parts" folders."""
+        b = self._b
+        try:
+            base = b._book_dir_for(e.plan.pdf_path, b._options(e, True))
+            return sum(f.lower().endswith(".pdf") for d in base.glob(PICKED_FOLDER + "*") for _, _, files in os.walk(d)
+                       for f in files)
+        except OSError:
+            return 0
 
     def _number(self, rec: Any) -> int:
         return self._past.setdefault((rec.source_path, rec.output_folder, rec.date), len(self._past) + 1)
@@ -269,11 +328,27 @@ class HomeScreen(QObject):
     def openFolder(self, key: str) -> None:
         i = self._book_at(key)
         if i >= 0:
+            e = self._b._entries[i]
+            if e.exported_to and not e.unexported:
+                if os.path.isdir(e.exported_to):
+                    self._b._open_folder(e.exported_to)
+                else:
+                    self._b.message.emit(f"That folder is no longer there: {e.exported_to}")
+                return
             self._b.showBookInFolder(i)
         elif key.startswith("split:"):
             i = self._split_at(key)
             if i >= 0:
                 self._b.historyVm.openFolder(i)
+
+    @Slot(str)
+    def takeOff(self, key: str) -> None:
+        """The x, Del or the menu of a book in work: off the list, asked about first when that loses changes of his.
+        A finished book has none: it stands in the history, and this never takes anything out of that."""
+        row = next((r for r in self._left.rows if r["key"] == key), None)
+        i = self._book_at(key)
+        if i >= 0 and row is not None and row["off"]:
+            self._b.askRemoveBook(i)
 
     @Slot(int)
     def openBook(self, i: int) -> None:

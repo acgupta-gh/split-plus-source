@@ -13,7 +13,9 @@ from dataclasses import dataclass, field, replace
 
 from ..models import BookMode, Certainty, Section, SectionKind, Suggestion
 from .evidence import TITLE_PRINTED, Book, Clue, listed_spans
-from .text import RE_FRONT, RE_INNER, RE_SUBNUM, clean_title, dense, letters, number_in, similar
+from .parts import part_label
+from .text import (RE_CONTENTS_WORD, RE_FRONT, RE_INNER, RE_SUBNUM, clean_title, dense, lead_strip, letters, number_in,
+                   similar)
 
 ACCEPT = 0.5
 SURE_ONE = 0.65      # one source this strong is enough
@@ -94,6 +96,9 @@ def score_page(no: int, clues: list[Clue]) -> Start:
             tp = pr + {"contents": 3, "bookmarks": 3, "heading": 0.5 if c.weight >= 0.45 else 0}.get(c.source, 0)
             if tp > best_t:
                 title, best_t = c.title, tp
+    agreed = {c.number for c in clues if c.source == "contents"} & {c.number for c in clues if c.source == "folio"} - {None}
+    if number is not None and len(agreed) == 1 and number not in agreed:
+        number = agreed.pop()  # 'CHAPTERI' for CHAPTER 9: the contents page and the page numbers both say 9
     listed = next((c.title for c in clues if _mapped(c) and c.title), "")
     if listed and number is not None and not any(c.number is not None and _mapped(c) for c in clues) \
             and re.search(rf"[A-Za-z]{{2,}}\W.*?(?<!\d){number}(?!\d)", listed):
@@ -104,6 +109,10 @@ def score_page(no: int, clues: list[Clue]) -> Start:
         # is the end of its name, and 'Chapter 1' under it is the first block of answers
         # ('Answers: Sample Paper 3' is one paper's: its number stays)
         kind, number = "scheme", None
+    if kind == "front" and re.match(r"\W{0,2}\d{1,2}\s*[.)]", listed) and not any(
+            c.kind == "front" for c in clues if c.source == "contents") and not RE_FRONT.match(dense(lead_strip(listed))) \
+            and not re.search(r"syllabus|curricul", dense(listed)):
+        kind = "chapter"       # a box headed 'Contents' in the drawing chapter 1 opens with: the list says what it is
     # 'Chapter: Cost', 'ChapterCost' lose the word; 'Chapterwise ...' keeps its name (2.12, F5)
     title = re.sub(r"^(?:(?i:c\W?h\W?a\W?p\W?t\W?e\W?r)\W+|[Cc]hapter(?=[A-Z][a-z]))(?=[A-Za-z])", "",
                    title).strip() or title
@@ -275,6 +284,20 @@ def _in_chapter_run(book: Book, no: int) -> bool:
     return any(k not in book.bookwide for k in book.running.get(no, set()))
 
 
+def _all_placed(book: Book) -> bool:
+    """A short list (volume 2 of a book: two chapters) whose every numbered chapter has its page:
+    it says what the chapters are as surely as a long one."""
+    own = [e for e in book.entries if re.match(r"^\W{0,2}\d{1,2}\s*[.)]", e["title"]) and not e.get("inside")]
+    return len(own) >= 2 and all(e.get("pdf") for e in own)
+
+
+def _contents_heading(book: Book, no: int) -> bool:
+    """The book's own contents page, by its heading: not the title page of a Part with its list."""
+    rows = book.page(no).rows
+    return no == min(book.contents_pages, default=0) and not any(part_label(r.readable) for r in rows if r.y < 0.3) \
+        and any(RE_CONTENTS_WORD.match(lead_strip(r.dense)) and len(letters(r.text)) <= 25 for r in rows if r.y < 0.3)
+
+
 def _opens_own_run(book: Book, s: Start) -> bool:
     """A chapter heading at the top of a page whose chapter's own page numbers
     ('1.2', '1.3' ... printed on the pages) begin within the next 3 pages and run
@@ -368,6 +391,8 @@ def _divider_before(book: Book, opener: int, floor: int) -> int | None:
         p = book.page(d)
         if _in_chapter_run(book, d) or book.blank_page(d) or _numbered_inside(book, d):
             continue      # a blank page is never a start, nor a divider
+        if _contents_heading(book, d):
+            continue      # a short list (two chapters) is no divider of the first of them (1 Jan 2027)
         if _empty(book, d) or _picture_page(book, d):
             # an image-only divider (a picture, no readable words) is upright;
             # the blank end-of-chapter pages in his scans are the rotated ones
@@ -963,7 +988,7 @@ def choose_starts(book: Book, mode_hint: str | None) -> list[Start]:
     # before the first chapter the contents list names, a page the list does
     # not know is front matter (a syllabus page that says "Part B ...")
     front_lists = [c for c in book.contents_pages if c <= book.front_span]
-    if governed and front_lists:
+    if front_lists and (governed or _all_placed(book)):
         first = max(front_lists)
         accepted = [s for s in accepted if not (s.page <= first
                                                  and "contents" not in s.families

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..log import get_logger
-from ..models import ListedChapter, Section, SectionKind
+from ..models import Certainty, ListedChapter, Section, SectionKind, Suggestion
 from .evidence import (Book, _entry_kind, _running_line, _title_key, _title_on_page, edge_rows, fold, page_entries,
                        prints_title, reread_contents)
 from .pages import Page
@@ -402,7 +402,7 @@ def _confirm(book: Book, items: list[Item]) -> None:
             book.confirmed.add(it.page)
     later = [it for it in unsure if not it.direct]
     near = book.peek([q for it in later for q in (it.page - 1, it.page + 1) if 1 <= q <= book.n]) if later else {}
-    taken = {it.page for it in items}
+    taken = {it.page for it in items} | book.contents_pages      # (the list itself prints every title)
     for it in later:
         for q in (it.page - 1, it.page + 1):
             if q in near and q not in taken and prints_title(near[q].rows, it.key):
@@ -443,6 +443,61 @@ def listed_chapters(book: Book) -> list[ListedChapter]:
     return out
 
 
+FRONT_LONG = 24       # pages: 40 books read by eye have 17 at most before their first chapter
+FRONT_WHY = ("No chapter was found in the first {n} pages, which is long for front pages: a chapter may begin in them. "
+             "Look through them before you say they are right.")
+
+
+def _not_found(sections: list[Section], listed: list[ListedChapter]) -> tuple[list[ListedChapter], list[tuple[str, int]]]:
+    """(the numbered chapters the contents page lists that no section starts, the listed chapters
+    cut again inside their own pages as (number, page))."""
+    chapters = [s for s in sections if s.kind == SectionKind.CHAPTER and s.included]
+    starts = sorted(s.start_page for s in sections)
+    begins = sorted(s.start_page for s in chapters)      # (a paper's solutions do not cut it)
+    last = max((s.end_page for s in sections), default=0)
+    missing, cut, ended = [], [], False
+    for c in (c for c in listed if c.number):
+        at = next((q for q in (c.page, c.page - 1, c.page - 2, c.page + 1) if q in starts), None) if c.page else None
+        if at is None:
+            at = next((x.start_page for x in chapters if x.number == c.number and len(letters(c.title)) >= 5
+                       and similar(letters(x.title), letters(c.title), 0.8)), None)
+        if at is None:
+            if not ended:
+                missing.append(c)
+            continue
+        # one volume of a book in two: its list goes on after the last page of this file
+        ended = bool(c.pages) and at + c.pages - 1 >= last - 3
+        # a start inside the pages the list gives the chapter, before the next listed one
+        nxt = min((x.page for x in listed if x.page and x.page > at + 1), default=10 ** 6)
+        inner = [q for q in begins if c.pages and at < q < min(nxt - 2, at + 0.9 * c.pages)]
+        if inner:
+            cut.append((c.number, inner[0]))
+    return missing, cut
+
+
+def ask_missing(book: Book, sections: list[Section], listed: list[ListedChapter], asked: list[Suggestion]) -> list[Suggestion]:
+    """A question for every chapter the contents page lists that the plan has not, where none was
+    asked. One was lost in 160 "front" pages with its name read and nothing said (1 Jan 2027)."""
+    out = []
+    for c in _not_found(sections, listed)[0]:
+        name = letters(c.title)
+        if len(name) < 3 or any(similar(letters(g.title), name, 0.8) or name in letters(g.title) for g in asked + out):
+            continue
+        page = c.page or (book.dotted.get(int(c.number)) if c.printed.startswith(f"{c.number}.1 ") else None)
+        out.append(Suggestion(page, f"{c.number}. {c.title}", SectionKind.CHAPTER.value,
+                              f"The contents list names it (printed page {c.printed}), but "
+                              + (f"nothing starts there, on page {page} of this PDF." if page else
+                                 "that page number could not be matched to a page of this PDF."), "contents"))
+    return out
+
+
+def doubt_long_front(sections: list[Section]) -> None:
+    """Many pages before the first chapter are one to look at, never "sure"."""
+    s = sections[0] if sections else None
+    if s is not None and s.kind == SectionKind.FRONT_MATTER and s.end_page > FRONT_LONG and s.certainty == Certainty.SURE:
+        s.certainty, s.why = Certainty.CHECK, FRONT_WHY.format(n=s.end_page)
+
+
 def check_plan(sections: list[Section], listed: list[ListedChapter]) -> str:
     """"" when the plan holds together, else why not, in one plain line: every
     chapter number once and in order, every listed chapter started, and
@@ -465,29 +520,8 @@ def check_plan(sections: list[Section], listed: list[ListedChapter]) -> str:
     for (pa, a), (pb, b) in zip(numbers, numbers[1:]):
         if pa == pb and b < a:
             return f"Chapter {b} comes after chapter {a} in the plan."
-    named = [c for c in listed if c.number]
-    if len(named) < MIN_ITEMS:
-        return ""
-    starts = sorted(s.start_page for s in sections)
-    begins = sorted(s.start_page for s in chapters)      # (a paper's solutions do not cut it)
-    last = max((s.end_page for s in sections), default=0)
-    missing, cut, ended = [], [], False
-    for c in named:
-        at = next((q for q in (c.page, c.page - 1, c.page - 2, c.page + 1) if q in starts), None) if c.page else None
-        if at is None:
-            at = next((x.start_page for x in chapters if x.number == c.number and len(letters(c.title)) >= 5
-                       and similar(letters(x.title), letters(c.title), 0.8)), None)
-        if at is None:
-            if not ended:
-                missing.append(c.number)
-            continue
-        # one volume of a book in two: its list goes on after the last page of this file
-        ended = bool(c.pages) and at + c.pages - 1 >= last - 3
-        # a start inside the pages the list gives the chapter, before the next listed one
-        nxt = min((x.page for x in listed if x.page and x.page > at + 1), default=10 ** 6)
-        inner = [q for q in begins if c.pages and at < q < min(nxt - 2, at + 0.9 * c.pages)]
-        if inner:
-            cut.append((c.number, inner[0]))
+    lost, cut = _not_found(sections, listed)
+    missing = [c.number for c in lost]
     if missing:
         return (f"The contents page lists chapter{'s' if len(missing) > 1 else ''} {', '.join(missing[:8])}"
                 f"{' ...' if len(missing) > 8 else ''}, not found in the book.")

@@ -317,7 +317,7 @@ def test_left_off_holds_no_book_twice_and_the_ones_that_want_him_first(home, tmp
     names = [t for t, _ in got]
     assert len(set(names)) == len(names) and "New" not in names
     assert [t for t in names[2:]] == ["U", "T", "S", "R"], "the newest splits first, and none that is in the list"
-    assert got[2][1].startswith("Split on ") and got[2][1].endswith(", 1 file")
+    assert got[2][1].startswith("Exported on ") and got[2][1].endswith(", 1 file")
     assert [r["st"] for r in s.h.left.rows[:3]] == ["check", "seen", "seen"]
 
 

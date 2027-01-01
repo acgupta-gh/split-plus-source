@@ -4,6 +4,23 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.26.0] - 2027-01-01
+
+- **A chapter that opens with a list of its own topics is found.** That first page was taken for a second contents page, and
+  the whole chapter went into the front pages without a word (160 pages in one book).
+- **Nothing the contents page lists is missing without a question.** A listed chapter that cannot be found is always asked
+  about, also in a book with only one or two chapters, and so is a long stretch of pages before the first chapter.
+- **More chapters stand where they belong:** in books whose contents page prints only where a chapter ends, in books where a few
+  page numbers were misread, and where chapter 1 opens with a drawing that has a box headed "Contents".
+- **The start page shows what is in work and what is finished.** A book in work says what is left, a finished one when it was
+  exported and how many files it gave, with a button for its folder. Two books that look alike show their file names.
+- **Take a book off the list from the start page:** the x beside it, Del, or a right click. You are asked first if changes of
+  yours would be lost. The PDF and your history are not touched.
+- A book of which only picked parts were saved says so, and no longer looks as if nothing was done.
+- A book that is open already keeps its chapters as they are: press F5 in it to have them found again.
+- Changed on purpose in the locked parts: finding chapters (a listed chapter was lost without a word)
+- Checks: full (tools.checks)
+
 ## [2.25.0] - 2026-12-31
 
 All of this is on the new screens. Nothing was taken away, and every key does what it did.
