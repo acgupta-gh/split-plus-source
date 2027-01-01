@@ -33,7 +33,9 @@ log = get_logger("splitplus.subsections")
 # Raise it whenever headings.py, pagelines.py or this file can find something they could not (a test says so).
 # 1: up to 2.21.0. 2: "Competency Based Questions" is a kind of its own; what 2.21.0 learnt reaches open books.
 # 3: a scanned page is read whole, so what begins half-way down is found too.
-FINDER = 3
+# 4: a QR caption over two lines and a box in the middle of the theory are no parts; "PART B" at the very top of its
+#    page is seen; a part unlike the rest of the book is asked about (ask_unlike).
+FINDER = 4
 THREADS = 8
 CHUNK = 12            # pages a helper process takes at a time
 CANCEL_NOTE = "Sub-section search was cancelled; no sub-sections were added."
@@ -251,6 +253,7 @@ def scan_subsections(pdf_path, plan: BookPlan, progress=None, cancel=None,
     for s in out.sections:
         if s.kind == SectionKind.CHAPTER and s.included:
             s.subsections = _parts_of(s, pages)
+    ask_unlike(out.sections)
     out.parts_unread = sorted(failed)
     scan.failed_pages = len(failed)
     if failed:
@@ -498,10 +501,15 @@ _BOOK_PART = re.compile(r"^\W{0,3}PART\s*[-–—]?\s*([A-F]|I{1,3}|IV|V|VI)\s*[
                         re.I)
 
 
+BOOK_PART_TOP = 0.04     # large AND centred, a book part may stand this high: volume 1 had it at 0.084, volume 2 at 0.066
+
+
 def book_part(ln: Line) -> tuple[str, str] | None:
     """(letter, title) of a "PART A: ..." heading set large or centred, else None."""
     m = _BOOK_PART.match((ln.text or "").strip())
-    if not m or not (ln.big or ln.centred) or not ln.featured or ln.y0 < HEADER_ZONE:
+    if not m or not (ln.big or ln.centred) or not ln.featured:
+        return None
+    if ln.y0 < (BOOK_PART_TOP if ln.big and ln.centred else HEADER_ZONE):
         return None
     if not m[1][0].isupper() or sum(c.isalpha() for c in m[2]) < 4:
         return None
@@ -580,6 +588,43 @@ def _contents_box(s: Section, pl: PageLines) -> float:
     return seen[-1][0] + 1e-6 if len(seen) >= 4 else 0.0
 
 
+_SCAN = re.compile(r"\W*(?:\S\W+)?scan\b", re.I)          # as in headings.match_heading, which knows one line only
+
+
+def _qr_captions(pl: PageLines) -> list[Line]:
+    """The further lines of a caption beside a QR code: "Scan for Additional Practical Problems and" / "Missing
+    Value Questions" (1 Jan 2027). Only a block that BEGINS with "Scan": a real heading may stand as close under
+    an ordinary line (two did in volume 1 of the same book)."""
+    out: list[Line] = []
+    for a in pl.lines:
+        if not _SCAN.match(a.text or ""):
+            continue
+        last, h = a, a.y1 - a.y0
+        for b in sorted(pl.lines, key=lambda x: x.y0):
+            if (b.text and b.y0 > last.y0 + 0.3 * h and b.y0 - last.y1 < 0.35 * h and not _SCAN.match(b.text)
+                    and b.x0 >= a.x0 - 0.02 and b.x1 <= a.x1 + 0.03 and 0.7 * h < b.y1 - b.y0 < 1.4 * h):
+                out.append(b)
+                last = b
+    return out
+
+
+_ILLUSTRATION = re.compile(r"^\W{0,3}[Il1|]{2,3}ustrat\w{0,5}\W{0,3}(?:No\W{0,3})?([0-9]{1,3})(?![0-9])")
+
+
+def _illustrations(s: Section, pages: dict[int, PageLines]) -> list[tuple[int, float, int]]:
+    """(page, y, number) of the chapter's worked examples, "Illustration 44.", in reading order."""
+    return sorted((p, ln.y0, int(m[1])) for p in range(s.start_page, s.end_page + 1)
+                  for ln in (pages[p].lines if p in pages else ()) if ln.x0 < 0.5
+                  for m in [_ILLUSTRATION.match((ln.text or "").strip())] if m)
+
+
+def _theory_goes_on(examples: list[tuple[int, float, int]], p: int, y: float) -> bool:
+    """Do the numbered illustrations simply go on after this place (43 before it, 44 and 45 after)?"""
+    before = [k for q, v, k in examples if (q, v) < (p, y)]
+    after = [k for q, v, k in examples if (q, v) > (p, y)][:2]
+    return bool(before) and len(after) == 2 and before[-1] < after[0] <= before[-1] + 3 and after[0] < after[1] <= after[0] + 3
+
+
 def _answer_key_below(pl: PageLines, ln: Line) -> bool:
     n = sum(len(_KEY.findall(a.text)) for a in pl.lines if a.text and a.y0 >= ln.y0 - 1e-6)
     return n >= KEY_LEAST
@@ -629,12 +674,14 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
     hits: list[SubSection] = []
     inside: set[str] = set()
     banner = (0, 0.0)           # where "Competency Based Questions" was last printed: page, its lower edge
+    examples = _illustrations(s, pages)
     answers_on, answers_to = 0, ""      # the page where "ANSWERS OF OBJECTIVE QUESTIONS" was last printed
     for p in range(s.start_page, s.end_page + 1):
         pl = pages.get(p)
         if pl is None:
             continue
         box = _contents_box(s, pl)
+        captions = _qr_captions(pl)
         for ln in pl.lines:
             if not ln.text:
                 continue
@@ -659,6 +706,10 @@ def _headings_of(s: Section, pages: dict[int, PageLines], topics: list[tuple[int
             if m is None:
                 continue
             h = m.heading
+            if any(ln is c for c in captions):
+                continue            # "Missing Value Questions", the second line beside a QR code
+            if h.kind == SubKind.REVISION and h.short == "Revision" and _theory_goes_on(examples, p, ln.y0):
+                continue            # a box "Points to Remember" in the middle of the theory
             if ln.y0 < box:
                 continue            # a line of the topics list on the chapter's opening page
             if len({k for q, y, k in topics if (q, y) > (p, ln.y0)}) >= 2:
@@ -711,3 +762,64 @@ def _with_lead(s: Section, hits: list[SubSection]) -> list[SubSection]:
         hits.insert(0, SubSection(s.start_page, s.start_y, SubKind.THEORY, "Theory", Certainty.SURE,
                                   LEAD_WHY, "Theory"))
     return hits
+
+
+# ------------------------------------------------------------ unlike the rest of the book
+
+OTHERS = 4          # chapters with parts, this one counted, before the book has a pattern
+WITH_PARTS = 3      # a chapter of fewer parts says nothing about the pattern
+
+
+def _kind(x: SubSection) -> str:
+    return x.group or x.short                # (partnames.key_of says the same of a guess; the finder must not need the export)
+
+
+def ask_unlike(sections: list[Section], only: set[int] | None = None) -> None:
+    """Ask about a part that does not fit the book's own pattern, where it was said to be sure (his "Fix +
+    pattern check", 1 Jan 2027). Its chapters are made alike, so the odd one out is where the finder is most
+    often wrong: a kind that is in its chapter already, one that stands out of the usual order, one that no
+    other chapter has. Nothing is moved, renamed or taken away: he decides. only: parts on these pages.
+
+    What most chapters have and one lacks is said by the parts check (ui.workparts.unlike)."""
+    chapters = [s for s in sections if s.kind == SectionKind.CHAPTER and s.included and not s.back
+                and not any(is_book_part(x) for x in s.subsections)]
+    alike = [s for s in chapters if s.number and len(s.subsections) >= WITH_PARTS]
+    rows = {id(s): list(dict.fromkeys(_kind(x) for x in s.subsections)) for s in alike}
+    for s in chapters:
+        odd: dict[int, str] = {}
+        first: dict[str, SubSection] = {}
+        for i, x in enumerate(s.subsections):
+            was = first.setdefault(_kind(x), x)
+            if was is not x:
+                odd[i] = f"this chapter has '{was.title}' already, on page {was.start_page}"
+        others = [rows[id(o)] for o in alike if o is not s]
+        if id(s) in rows and len(others) >= OTHERS - 1:
+            for i, x in enumerate(s.subsections):
+                if i not in odd and not any(_kind(x) in o for o in others):
+                    odd[i] = f"no other chapter has '{x.title}'"
+            odd.update(_out_of_order(s, others, odd))
+        for i, why in odd.items():
+            x = s.subsections[i]
+            if x.certainty == Certainty.SURE and not x.by_hand and (only is None or x.start_page in only):
+                x.certainty = Certainty.CHECK
+                x.why = "; ".join(w for w in (x.why, f"{why}; check that a new part '{x.title}' starts here") if w)
+
+
+def _out_of_order(s: Section, others: list[list[str]], known: dict[int, str]) -> dict[int, str]:
+    """The fewest parts that explain why this chapter's order is not the book's: one part too early is one
+    question, not one for each part it stands before."""
+    at = {i: _kind(x) for i, x in enumerate(s.subsections) if i not in known}
+    def comes_first(a: str, b: str) -> bool:
+        ab = sum(a in o and b in o and o.index(a) < o.index(b) for o in others)
+        ba = sum(a in o and b in o and o.index(b) < o.index(a) for o in others)
+        return ab >= OTHERS - 1 and ab >= 2 * max(1, ba)
+    wrong = {(i, j) for i in at for j in at if i < j and comes_first(at[j], at[i])}
+    out: dict[int, str] = {}
+    while wrong:
+        n = {i: sum(i in w for w in wrong) for i in at}
+        i = max(at, key=lambda k: (n[k], k))
+        j = next(b if a == i else a for a, b in sorted(wrong) if i in (a, b))
+        early, late = sorted((i, j))
+        out[i] = f"in the other chapters '{s.subsections[late].title}' comes before '{s.subsections[early].title}'"
+        wrong = {w for w in wrong if i not in w}
+    return out

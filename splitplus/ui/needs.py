@@ -10,6 +10,10 @@ from typing import Any
 GROUPS = ("problem", "start", "missing", "part", "turn", "way", "look", "nopage")
 
 SHORT: list[tuple[re.Pattern[str], str]] = [(re.compile(p), t) for p, t in (
+    # a part unlike the rest of its book (finder.ask_unlike)
+    (r"this chapter has '(.+)' already, on page (\d+); check", r"This chapter has “\1” already, on page \2."),
+    (r"no other chapter has '(.+)'; check", r"No other chapter has “\1”."),
+    (r"in the other chapters '(.+)' comes before '(.+)'; check", r"In the other chapters “\1” comes before “\2”."),
     (r"^Only the contents list \(", "The contents list says so, but the page shows no clear heading."),
     (r"^Only the contents list points", "The contents list says so, but the page shows no heading."),
     (r"^Only a heading printed", "It has a heading, but the contents list does not name it here."),

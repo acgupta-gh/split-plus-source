@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -515,7 +516,9 @@ def _written(row) -> dict[str, list]:
     return out
 
 
-def test_a_kept_answer_gives_the_same_files_and_no_finder_is_asked(tmp_path):
+def test_a_kept_answer_gives_the_same_files_and_no_finder_is_asked(tmp_path, monkeypatch):
+    # the index page prints the minute it was made in: the two runs are given the same one
+    monkeypatch.setattr("splitplus.export.index.time", SimpleNamespace(strftime=lambda _how: "01 Jan 2027 00:00"))
     store, pipe = _store(tmp_path), Pipe()
     fresh = _run(tmp_path, pipe, work="w1", keep=True, saved=store)
     assert fresh["errors"] == [] and pc.FAIL not in _status(fresh).values(), fresh["checks"]

@@ -123,6 +123,8 @@ def merge(plan: BookPlan, pages: dict[int, PageLines], failed: set[int] | frozen
         turned = {p for p in set(pages) | set(failed) if s.start_page <= p <= s.end_page}
         if turned:
             changed |= _merge_chapter(s, {p: pages[p] for p in turned if p in pages}, turned, partnames.rules_for(rules, id(s) in after))
+    if changed:
+        finder.ask_unlike(plan.sections, only=changed)      # as the search does for the whole book
     return sorted(changed)
 
 

@@ -4,6 +4,20 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.27.0] - 2027-01-01
+
+- **No false parts from the captions beside QR codes.** "Scan for Additional Practical Problems and / Missing Value Questions",
+  printed on two lines, was cut as if "Missing Value Questions" began there.
+- **A "Points to Remember" box in the middle of the theory no longer cuts the theory in two.** Where the numbered
+  illustrations simply go on after it, it is part of the theory.
+- **"Part A" and "Part B" of the past questions at the back are found** also where the heading stands at the very top of its page.
+- **Split+ compares each chapter with the rest of the book, and asks about a part that does not fit:** a kind the chapter has
+  already, one out of the usual order, or one that no other chapter has. It asks; it never moves or removes anything by itself.
+  Most books bring no such question; one that repeats its question types under every topic can bring several in a chapter.
+- A book that is open already is searched for its parts again after this update. What you marked or named stays.
+- Changed on purpose in the locked parts: finding parts (false parts in a book of a new layout, all marked as sure)
+- Checks: full (tools.checks)
+
 ## [2.26.0] - 2027-01-01
 
 - **A chapter that opens with a list of its own topics is found.** That first page was taken for a second contents page, and
