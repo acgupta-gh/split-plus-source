@@ -16,10 +16,11 @@ if TYPE_CHECKING:
     from splitplus.ui.models import Backend
 
 CELLS = ["page", "tag", "tagKind", "tagY", "sign", "word", "tip", "leftOut", "picked", "cur"]
-BAD = ["key", "head", "list", "st", "page", "text", "sub", "button", "back", "on", "done"]
+BAD = ["key", "head", "list", "st", "page", "text", "sub", "button", "back", "fine", "on", "done"]
 FRONT = {"key": "", "page": 0, "head": "", "where": "", "leftOut": False, "hasRescan": False, "button": "", "back": ""}
-HEADS = {1: "Better to scan again", 2: "Fixed by Split+", 3: "Changed by you"}
+HEADS = {1: "Better to scan again", 2: "Fixed by Split+", 3: "Changed by you", 4: "Looked at by you, and fine"}
 BUTTONS = {"scan": "Use a rescan", "missing": "Put the pages in", "order": "Put in order", "copy": "Leave the copy out"}
+FINE = "It's fine"
 BY_HIM = (TURNED_BY_YOU, LEFT_OUT_BY_YOU, BY_YOU)
 RUNNING_PAGES = "Page checks are still running: more marks may come."
 RUNNING_BAD = "Bad pages come here when the checks are done."
@@ -152,9 +153,9 @@ def kind_of(it: Any) -> str:
 
 
 def bad(b: "Backend", e: "BookEntry") -> list[dict[str, Any]]:
-    """The three lists under each other, each with its head; an empty one is not there."""
+    """The lists under each other, each with its head; an empty one is not there."""
     unread = {*(e.plan.unread or ()), *(e.plan.parts_unread or ())}
-    lists: dict[int, list[dict[str, Any]]] = {1: [], 2: [], 3: []}
+    lists: dict[int, list[dict[str, Any]]] = {1: [], 2: [], 3: [], 4: []}
     for r in b._rescan.rows:
         it, done, why = b._rescan_item(r["row"]), r["done"], r["why"]
         lost = r["kind"] == "missing" and not (getattr(it, "before", 0) or getattr(it, "after", 0))     # no page to put them at
@@ -163,7 +164,10 @@ def bad(b: "Backend", e: "BookEntry") -> list[dict[str, Any]]:
         lists[1].append({"key": f"again:{r['row']}", "st": "seen" if done else "unread" if bad_read else "check",
                          "page": r["page"], "text": done or why, "sub": why if done else NO_PLACE if lost else where,
                          "button": "" if done or lost else BUTTONS.get(r["kind"], BUTTONS["scan"]),
-                         "back": "Take back" if done else "", "done": bool(done)})
+                         "back": "Take back" if done else "", "fine": "" if done else FINE, "done": bool(done)})
+    for r in b._fine_rows:                                        # what he turned down: the same key, so it stays the same line
+        lists[4].append({"key": f"again:{r['row']}", "st": "seen", "page": r["page"], "text": r["why"],
+                         "sub": f"printed page {r['printed']}" if r["printed"] else "", "button": "", "back": "Take back", "fine": "", "done": True})
     seen: dict[tuple[int, str], int] = {}
     for r in b._fixes.rows:
         k = (r["page"], r["kind"])
@@ -172,12 +176,13 @@ def bad(b: "Backend", e: "BookEntry") -> list[dict[str, Any]]:
         his = str(r["reason"]).startswith(BY_HIM)                 # ("Fix" is Split+'s word: he only did it)
         lists[3 if his else 2].append({
             "key": f"fix:{r['page']}:{r['kind']}:{nth}", "st": "seen" if on else "new", "page": r["page"], "text": r["label"],
-            "sub": r["reason"], "button": "" if on else "Do it again" if his else "Fix it again", "back": "Take back" if on else "", "done": on})
+            "sub": r["reason"], "button": "" if on else "Do it again" if his else "Fix it again", "back": "Take back" if on else "",
+            "fine": "", "done": on})
     out = []
     for n, rows in lists.items():
         if rows:
             head = {"key": f"head:{n}", "st": "", "page": 0, "text": f"{HEADS[n]} ({len(rows)})", "sub": "", "button": "",
-                    "back": "", "done": False}
+                    "back": "", "fine": "", "done": False}
             out += [dict(r, list=n, head=r is head, on=False) for r in (head, *rows)]
     return out
 

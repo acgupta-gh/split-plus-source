@@ -18,7 +18,7 @@ from splitplus.library import learned
 from splitplus.log import get_logger
 from splitplus.models import Certainty, FixKind, PageFix, Section, SectionKind
 from splitplus.pageedits import PageEdits, tilt_value
-from splitplus.ui import bookstate, chapterticks, pagefix, turnedparts
+from splitplus.ui import bookstate, chapterticks, pagefix, pagesfine, turnedparts
 from splitplus.ui.backend_common import EditsStep, STRAIGHTEN_MAX
 from splitplus.ui.books import BookEntry
 from splitplus.ui.pagesteps import is_tilt_doubt as _is_tilt_doubt, LEFT_OUT_BY_YOU, TURNED_BY_YOU
@@ -594,6 +594,25 @@ class PageEditing:
             return
         d = e.page_doubts.pop(i)
         self._remember_pages(f"leaving page {d.page} as it is", [], [d])
+        # one answer everywhere (2 Jan 2027): the same matter goes from the bad pages too; Undo brings both back
+        self._say_fine(e, [it for it in getattr(e.report, "rescan", None) or [] if it.page == d.page and str(it.problem) in d.why], True)
+        self._refresh_plan()
+
+    def _say_fine(self, e: BookEntry, items: list, fine: bool) -> None:
+        if items and not self._fine.put(e, items, fine):
+            self.message.emit(pagesfine.NOT_KEPT)
+
+    @Slot(int, bool)
+    def warningFine(self, row: int, fine: bool) -> None:
+        """"It's fine" on a line of the bad pages, or its "Take back". The book and its files are not touched, so this is
+        no Undo step; where the same matter is an open question it is answered with it, and that is one."""
+        e, it = self._entry(), self._rescan_item(row)
+        if not e or not e.has_plan or it is None:
+            return
+        asked = pagesfine.question_of(e, it) if fine else -1
+        if asked >= 0:
+            return self.dismissPageDoubt(asked)
+        self._say_fine(e, [it], fine)
         self._refresh_plan()
 
     @Slot(int)

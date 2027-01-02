@@ -224,8 +224,8 @@ class PagesWork(QObject):
         rows = [r for r in self._bad.rows if not r["head"]]
         row = self._row(self._at)
         now = n or (row["list"] if row else 0)
-        ways = [now, *range(now + 1, 4), *range(now - 1, 0, -1)] if not by else \
-            list(range(now + 1, 4)) if by > 0 else list(range(now - 1, 0, -1))
+        ways = [now, *range(now + 1, 5), *range(now - 1, 0, -1)] if not by else \
+            list(range(now + 1, 5)) if by > 0 else list(range(now - 1, 0, -1))
         to = next((r for k in ways for r in rows if r["list"] == k), None)
         if to is not None:
             self.rowAt(to["key"])
@@ -438,7 +438,22 @@ class PagesWork(QObject):
         self.rowAt(key)
         what, n = rows_.split(key)
         self._do((lambda: self.b.undoFix(rows_.fix_index(self._entry(), key))) if what == "fix"
+                 else (lambda: self.b.warningFine(n, False)) if row["list"] == 4
                  else lambda: self.b.rescanTakeBack(n))
+
+    @Slot(str)
+    def rowFine(self, key: str) -> None:
+        """"It's fine": the line goes to the last list, and the next one to look at comes in front."""
+        row = self._still(key)
+        if row is None or not row["fine"]:
+            return
+        self.rowAt(key)
+        open_ = [r["key"] for r in self._bad.rows if r["fine"]]
+        i = open_.index(key)
+        after = (open_[i + 1:] + open_[:i][::-1])[:1]
+        self._do(lambda: self.b.warningFine(rows_.split(key)[1], True))
+        if after and (self._row(key) or {}).get("list") == 4:
+            self.rowAt(after[0])
 
     @Slot(int, result=list)
     def orderOf(self, row: int) -> list:
@@ -578,6 +593,8 @@ class PagesWork(QObject):
             self._menu = ("", 0, "", 0.0)
             return []
         out = [_entry("pg:do", row["button"], "Enter")] if row["button"] else []
+        if row["fine"]:
+            out.append(_entry("pg:fine", row["fine"]))
         if row["back"]:
             out.append(_entry("pg:back", row["back"], "Del"))
         rest = self.menu(row["page"], "bad") if row["page"] else []
@@ -597,6 +614,8 @@ class PagesWork(QObject):
             return getattr(work if work.shown else b, what + ("" if work.shown else "Edit"))()
         if what in ("do", "back"):
             return self.rowDo(key) if what == "do" else self.rowBack(key)
+        if what == "fine":
+            return self.rowFine(key)
         if what in ("all", "marked", "one"):
             return {"all": self.pickAll, "marked": self.pickMarked, "one": lambda: self._pick(page)}[what]()
         if not 1 <= page <= e.plan.page_count:

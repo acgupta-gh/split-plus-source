@@ -55,7 +55,7 @@ from splitplus.update.manifest import (Manifest, is_prerelease, parse_manifest, 
 
 RELEASES_DIR = ROOT / "dist" / "releases"
 PRUNE_STATE = ".prune-state.json"
-TRUSTED = ("2.25.0",)
+TRUSTED = ("2.25.0", "2.27.0")          # (2.27.0: his word, 2 Jan 2027)
 # Inno Setup names its key "<AppId>_is1"; 1.5.3's own wizard used "SplitPlus". Check both.
 UNINSTALL_KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitPlus_is1",
                   r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitPlus"]

@@ -211,15 +211,15 @@ def test_the_check_lists_what_is_written_and_the_full_export_stays(desk, way):  
     listed = desk.listed()
     assert desk.write() == "done" and not b.asked and not desk.boxes
     there = Path(x.where["path"])
-    assert there == full / "Picked parts" and sorted(state(there)) == listed
+    assert there == full / "Picked parts - MCQs" and sorted(state(there)) == listed
     after = state(full)
-    assert {k: v for k, v in after.items() if not k.startswith("Picked parts/")} == before
+    assert {k: v for k, v in after.items() if not k.startswith("Picked parts - MCQs/")} == before
     assert (e.exported_to, e.exported_edits, e.exported_key) == exported and not b.settings.if_split == "keep"
-    # the same names again: a folder beside, never over them; another kind: into the first
+    # the same names again: a folder beside, never over them; another kind: a folder of its own (until 2.27 it went into the first)
     x.open("")
-    assert x.picking and x.where["path"].endswith("Picked parts (2)")
+    assert x.picking and x.where["path"].endswith("Picked parts - MCQs (2)")
     col(x, "MCQs"), col(x, "Answers")
-    assert x.where["path"].endswith("Picked parts")
+    assert x.where["path"].endswith("Picked parts - Answers")
     # back to the whole book: as before
     x.pick("both")
     assert not x.picking and x.fileCount == len([f for f in before if f.endswith(".pdf") and "Index" not in f])

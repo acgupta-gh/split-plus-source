@@ -4,6 +4,23 @@ Split+ by AC GUPTA. Newest first. The version comes from `splitplus/appinfo.py`
 only; `tests/test_release.py` fails if this file, the installer script and
 appinfo disagree. Mark an entry "unreleased" until it ships.
 
+## [2.28.0] - 2027-01-02
+
+Six small fixes on the screens. How chapters and parts are found, how the PDFs are written and how your books are kept are
+exactly as in 2.27.0.
+
+- **"It's fine" on a page warning.** In Pages > Bad pages every warning has this button (also in its right-click menu): the
+  warning goes off the list and out of the count, and stays off next time. It moves to "Looked at by you, and fine", with
+  "Take back". Another problem on the same page is still shown.
+- **One answer everywhere.** A page question you answered with "Leave it" goes from the bad pages too.
+- **The folder of "Only what I pick" says what is in it:** "Picked parts - Theory", "Picked parts - Theory and Exercises",
+  "Picked parts - Mixed" for four kinds or more. Another pick goes to a folder of its own. Folders you have already stay as they are.
+- **One column for one kind** in "Only what I pick": a chapter that says "Exercise" where the others say "Exercises" is no
+  longer left out when you tick the kind.
+- **"The parts are done" is said only when they are,** not while Split+ is still looking for parts.
+- **After an export, bad pages that are left are named.** It said "Nothing. Every page and every start was checked." beside them.
+- Checks: full (tools.checks)
+
 ## [2.27.0] - 2027-01-01
 
 - **No false parts from the captions beside QR codes.** "Scan for Additional Practical Problems and / Missing Value Questions",

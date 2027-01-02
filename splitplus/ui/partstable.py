@@ -310,7 +310,7 @@ class PartsTable(QObject):
         if self._left:
             n = rows_.number_of(self.e, self._left[0])
             return {"text": f"Look at chapter {n}" if n else "Look at the next chapter", "what": "look"}
-        return {"text": "The parts are done: go back", "what": "work"}
+        return {"text": "Go back" if self._searching() else "The parts are done: go back", "what": "work"}
 
     def _side(self) -> dict[str, Any]:
         s, r = self._picked()

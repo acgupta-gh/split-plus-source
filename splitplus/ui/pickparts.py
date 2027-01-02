@@ -5,12 +5,15 @@ chapter's own whole file. A press on a kind's name takes it in every chapter, on
 Plain Python: the files are the export's (export/picked.py)."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from splitplus.export.picked import AFTER, Key, Part
 
 WHOLE = "Whole chapter"
+MIXED = "Mixed"
+MOST_KINDS, MOST_LETTERS = 3, 60          # a folder's name says so many kinds, and is no longer than this
 
 
 @dataclass
@@ -56,14 +59,32 @@ class Table:
 
     def __init__(self, parts: list[Part]):
         self.parts = parts
+        # A kind has one column, also where a chapter calls it otherwise ("Exercise" among "Exercises": that chapter was
+        # left out without a word, 1 Jan 2027). Only where two names of one kind meet in ONE chapter has each its own.
+        named: dict[tuple, set[str]] = {}
+        for p in parts:
+            if not p.whole:
+                named.setdefault((p.chapter, self._kind(p)), set()).add(p.kind.removeprefix(AFTER))
+        self._apart = {kind for (_chapter, kind), names in named.items() if len(names) > 1}
         self.rows = list(dict.fromkeys(p.chapter for p in parts))
         inside = [p for p in sorted(parts, key=lambda p: p.after) if not p.whole]
         # one column for a kind, also where it comes again after the last chapter: the row tells which it is
         self.cols = [""] + list(dict.fromkeys(self._col(p) for p in inside))
 
     @staticmethod
-    def _col(p: Part) -> str:
-        return "" if p.whole else p.kind.removeprefix(AFTER)
+    def _kind(p: Part) -> str:
+        """What it was read as, whatever it is called; a part with no kind counts by its name."""
+        return (getattr(p.job, "part_kind", "") or p.kind.removeprefix(AFTER)).casefold()
+
+    def _col(self, p: Part) -> str:
+        if p.whole:
+            return ""
+        kind = self._kind(p)
+        return p.kind.removeprefix(AFTER) if kind in self._apart else kind
+
+    def like(self, p: Part) -> list[Part]:
+        """Every part of this one's kind, as its column has them (those after the chapters apart)."""
+        return [x for x in self.parts if x.whole == p.whole and x.after == p.after and self._col(x) == self._col(p)]
 
     def at(self, r: int, c: int) -> list[Part]:
         """The parts a press there means."""
@@ -75,7 +96,18 @@ class Table:
         return some
 
     def name(self, c: int) -> str:
-        return WHOLE if c == 0 else next(p.name for p in self.parts if self._col(p) == self.cols[c])
+        return WHOLE if c == 0 else self._called(self.cols[c])
+
+    def _called(self, col: str) -> str:
+        """The name most of its parts have; the first of them when it is a tie."""
+        return Counter(p.name for p in self.parts if self._col(p) == col).most_common(1)[0][0]
+
+    def folder_words(self, chosen: list[Part]) -> str:
+        """What is in a folder of these: "Theory", "Exercises and Theory", "Mixed" for many, "" for nothing."""
+        cols = {self._col(p) for p in chosen}
+        names = [WHOLE + "s" if c == "" else self._called(c) for c in self.cols if c in cols]
+        said = " and ".join(x for x in (", ".join(names[:-1]), *names[-1:]) if x)
+        return said if len(names) <= MOST_KINDS and len(said) <= MOST_LETTERS else MIXED
 
     def show(self, picks: Picks, called: Callable[[Part], str]) -> tuple[list[dict], list[dict]]:
         """(columns [{text, on}], rows [{text, after, on, cells [{n, on}]}]): on = how many are ticked, n = of how many."""

@@ -26,6 +26,7 @@ from splitplus.ui.backend_common import _has_files, _plural, rgb_cleaner
 from splitplus.ui.books import BookEntry, BookState
 from splitplus.ui.libraryvm import book_short
 from splitplus.ui.pagesteps import LEFT_OUT_BY_YOU, TURNED_BY_YOU
+from splitplus.ui.pickparts import Table
 from splitplus.ui.workers import Latest
 
 log = get_logger(__name__)
@@ -97,17 +98,28 @@ class Exporting:
     def _book_name(e: BookEntry) -> str:
         return naming.safe_name(Path(e.plan.pdf_path).stem, "Book")
 
-    def _picked_jobs(self, e: BookEntry, keys, as_kind: bool):
-        """(folder, jobs, options) of an export of only these parts: "Picked parts" in the book's folder; where one of
-        the names is there already, "Picked parts (2)": nothing is ever written over, and the book's own export stays."""
+    def _picked_jobs(self, e: BookEntry, keys, as_kind: bool, every: list | None = None):
+        """(folder, jobs, options) of an export of only these parts: "Picked parts - Theory" in the book's folder, called
+        after what is in it (his pick, 2 Jan 2027); where one of the names is there already, "Picked parts - Theory (2)":
+        nothing is ever written over, and the book's own export stays. The name begins with PICKED_FOLDER always: that is
+        how the folder scan, the joining and the start page know it."""
         _out, o = self._out_dir_for(e.plan.pdf_path, self._options(e, True))
         o = dataclasses.replace(o, book_name=o.book_name or self._book_name(e), book_subfolder=False, index_file=False,
                                 picked=tuple(keys), picked_as="kind" if as_kind else "part")
         there = self._book_dir_for(e.plan.pdf_path, self._options(e, True))
-        base, name = there, PICKED_FOLDER
+        every = self._parts_to_pick(e) if every is None else every
+        want = {tuple(k) for k in keys}
+        said = naming.clean(Table(every).folder_words([p for p in every if p.key in want]))
+        try:
+            return self._picked_in(e, o, there, f"{PICKED_FOLDER} - {said}" if said else PICKED_FOLDER)
+        except naming.PathTooLong:           # (no room for the words: as it was without them)
+            return self._picked_in(e, o, there, PICKED_FOLDER)
+
+    def _picked_in(self, e: BookEntry, o: ExportOptions, there: Path, name: str):
+        base = there
         try:
             if other_book_in(there, e.plan.fingerprint):     # another PDF's export: beside it, never inside
-                base, name = there.parent, f"{PICKED_FOLDER} - {there.name}"
+                base, name = there.parent, f"{name} - {there.name}"
         except held.Busy:
             pass                             # (nothing in that folder is read or changed by this)
         n = 1

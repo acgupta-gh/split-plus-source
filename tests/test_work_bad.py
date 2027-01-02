@@ -859,3 +859,33 @@ def test_a_sample_paper_book_has_no_parts(screen, pdf):
     assert s.did == [], s.b.property("modeLabel")
     s.key(K.Key_C)
     assert s.did == [] and s.steps == 1 and [x.start_page for x in s.e.plan.sections] == [1, 3, 4, 17]
+
+
+# ---- "It's fine" (2.28) -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("size", [SMALL, LARGE])
+def test_it_is_fine_beside_each_warning(screen, size):
+    s = screen(size)
+    steps = len(s.b._undo.get(s.e.uid, []))
+    for n in range(6):
+        good, do, words = (s.find(f"{x}_again:{n}") for x in ("workBadFine", "workBadDo", "workBadRow"))
+        assert good.isVisible() and do.isVisible() and good.property("text") == "It's fine"
+        a = do.mapToScene(QPointF(do.width(), 0)).x()
+        assert a <= good.mapToScene(QPointF(0, 0)).x() and good.mapToScene(QPointF(good.width(), 0)).x() <= words.mapToScene(QPointF(words.width(), 0)).x()
+    assert not s.find("workBadFine_fix:6:rotate:0").isVisible()
+    picture(s, f"fine-before-{size[0]}")
+    s.press("workBadFine_again:1")
+    s.press("workBadFine_again:2")                           # at once, as a double press would be: it is one press
+    assert s.vm.againCount == 5 and s.b.rescanCount == 5 and s.vm.at == "again:2"
+    QTest.qWait(420)
+    s.press("workBadFine_again:2")
+    s.quiet()
+    assert s.vm.againCount == 4 and s.vm.at == "again:3" and s.vm.front["page"] == 15 and s.in_view("again:3")
+    assert len(s.b._undo.get(s.e.uid, [])) == steps
+    s.vm.showList(4)
+    s.quiet()
+    assert s.vm.at == "again:1" and s.in_view("again:1") and s.text("workBadBack_again:1") == "Take back"
+    assert not s.find("workBadDo_again:1").isVisible() and not s.find("workBadFine_again:1").isVisible()
+    assert_nothing_cut(s, *size)
+    picture(s, f"fine-after-{size[0]}")
+    s.press("workBadBack_again:1")
+    assert s.vm.againCount == 5 and s.find("workBadFine_again:1").isVisible()

@@ -9,6 +9,7 @@ threads at once.
 """
 from __future__ import annotations
 
+import copy
 import os
 import re
 import threading
@@ -75,6 +76,7 @@ from splitplus.ui import needs as needwords
 from splitplus.ui import bookstate, chapterticks
 from splitplus.ui.partanswer import keep_hand_parts as _keep_hand_parts, plan_shape as _plan_shape  # noqa: F401
 from splitplus.ui import pagefix
+from splitplus.ui.pagesfine import PagesFine
 from splitplus.ui.pagesteps import LEFT_OUT_BY_YOU, TURNED_BY_YOU
 from splitplus.pageedits import tilt_value
 from splitplus.ui.settings import COMPRESSION_CHOICES  # 2.4 stage 6
@@ -249,6 +251,9 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
                                          "startY", "canNo", "canYes"], self) for k in needwords.GROUPS}
         self._need_words: dict[str, dict[str, Any]] = {}
         self._fixes = DictListModel(["fixIndex", "page", "kind", "rotate", "label", "reason", "applied"], self)
+        # the warnings he says are fine (pagesfine.py): a folder beside the open books, never in them
+        self._fine = PagesFine(Path(open_books_dir).with_name(Path(open_books_dir).name + "-fine") if open_books_dir else None)
+        self._fine_rows: list[dict[str, Any]] = []       # rows as the list's own, but not in it and not counted
         self._rescan = DictListModel(["row", "page", "printed", "why", "where", "kind", "fixText", "done"], self)
         # "All pages" (2.4): one row per page of the book, for the grid where he turns pages
         self._grid = DictListModel(["page", "turn", "leftOut", "mark", "markText", "picked", "start", "startMid"], self)
@@ -488,13 +493,15 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         for k, rows in groups.items():
             self._cards[k].update_rows(rows, "key")
 
-    @staticmethod
-    def _rescan_rows(e: BookEntry) -> list[dict[str, Any]]:
-        """Pages to scan again, from the page checks' report: PDF page, printed number, problem."""
+    def _rescan_rows(self, e: BookEntry, fine: bool = False) -> list[dict[str, Any]]:
+        """Pages to scan again, from the page checks' report: PDF page, printed number, problem. Those he said are fine
+        are not among them (fine: only those). "row" is the line's place in the report, whatever is left away."""
         rows = []
         for i, it in enumerate(getattr(e.report, "rescan", None) or []):
             where = e.join.label(int(it.page)) if e.join is not None else ""   # "Part 2, page 14"
             action, done = pagefix.row_state(e.plan, it) if e.has_plan else ("", "")
+            if (not done and e.has_plan and self._fine.is_fine(e, it)) != fine:
+                continue
             rows.append({"row": i, "page": int(it.page), "printed": str(it.printed or ""), "why": str(it.problem),
                          "where": where, "kind": str(getattr(it, "kind", "scan") or "scan"),
                          "fixText": action, "done": done})
@@ -512,7 +519,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
                 self._keep_left_out(x)
                 self._look_at_moves(x)
                 bookstate.check(x)
-        sections, needs, fixes, rescan = [], [], [], []
+        sections, needs, fixes, rescan, looked = [], [], [], [], []
         if e and e.has_plan:
             self._check_turned_parts(e)    # a page turned since its parts were looked for
             plan = e.plan
@@ -595,7 +602,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
                 fixes.append({"fixIndex": i, "page": f.page, "kind": f.kind.value,
                               "rotate": f.rotate_degrees if f.kind == FixKind.ROTATE else 0,
                               "label": self._fix_label(f), "reason": f.reason, "applied": f.applied})
-            rescan = self._rescan_rows(e)
+            rescan, looked = self._rescan_rows(e), self._rescan_rows(e, fine=True)
         self._picked = {p for p in self._picked if e and e.has_plan and 1 <= p <= e.plan.page_count}
         self._grid.set_rows(self._grid_rows(e) if e and e.has_plan else [])
         self._sections.set_rows(sections)
@@ -603,6 +610,7 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
         self._group_needs(e, needs)
         self._fixes.set_rows(fixes)
         self._rescan.set_rows(rescan)
+        self._fine_rows = looked
         if self._fix >= len(fixes):
             self._fix = -1
         if self._need >= len(needs):
@@ -1322,6 +1330,9 @@ class Backend(Exporting, PlanEdits, PageEditing, Answers, BookList, BookJobs, QO
             p += ".csv"
         try:
             from splitplus.quality import write_rescan_list
+            if e.has_plan:                   # without those he said are fine
+                shown, report = self._rescan_rows(e), copy.copy(report)
+                report.rescan = [report.rescan[r["row"]] for r in shown]
             where = e.join.label if e.join is not None else None   # which part file to rescan
             written = write_rescan_list(report, p, where=where)   # temp file, then rename: never half a list
         except Exception as ex:  # noqa: BLE001

@@ -64,6 +64,16 @@ Rectangle {
         else work.rowDo(key)
         Qt.callLater(root.follow)
     }
+    // "It's fine" takes the row away: what comes under his finger then is another one, so a double press is one press.
+    property real finedAt: 0
+    function fine(key) {
+        if (key === "" || Date.now() - finedAt < 400) return
+        finedAt = pressedAt = Date.now()
+        atChecked = false
+        asScanned = false
+        work.rowFine(key)
+        Qt.callLater(root.follow)
+    }
     function mark(key) { atChecked = false; work.rowAt(key) }
     function turn(degrees) { if (page > 0) { asScanned = false; work.turn(degrees) } }
     function leaveOrKeep() { if (page > 0) { asScanned = false; work.leaveOrKeep() } }
@@ -346,6 +356,7 @@ Rectangle {
                 required property string sub
                 required property string button
                 required property string back
+                required property string fine
                 required property bool on
                 required property bool done
                 readonly property bool front: on && !root.atChecked
@@ -393,7 +404,7 @@ Rectangle {
                     Item {
                         id: words
                         anchors { left: number.right; leftMargin: 9; right: parent.right; verticalCenter: parent.verticalCenter }
-                        anchors.rightMargin: 18 + act.room + undo.room
+                        anchors.rightMargin: 18 + act.room + undo.room + good.room
                         implicitHeight: what.implicitHeight + (small.visible ? 2 + small.implicitHeight : 0)
                         height: implicitHeight
                         Words {
@@ -427,11 +438,23 @@ Rectangle {
                         text: line.back
                         onClicked: root.press(line.key, true)
                     }
+                    WorkButton {             // he looked, and nothing is wrong with the page
+                        id: good
+                        objectName: "workBadFine_" + line.key
+                        readonly property real room: visible ? implicitWidth + 6 : 0
+                        anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                        visible: line.fine !== ""
+                        compact: true
+                        look: "quiet"
+                        text: line.fine
+                        tip: "Nothing is wrong with this page: take it off this list"
+                        onClicked: root.fine(line.key)
+                    }
                     WorkButton {
                         id: act
                         objectName: "workBadDo_" + line.key
                         readonly property real room: visible ? implicitWidth + 6 : 0
-                        anchors { right: parent.right; rightMargin: 8 + undo.room; verticalCenter: parent.verticalCenter }
+                        anchors { right: parent.right; rightMargin: 8 + undo.room + good.room; verticalCenter: parent.verticalCenter }
                         visible: line.button !== ""
                         compact: true
                         text: line.button

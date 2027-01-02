@@ -319,7 +319,7 @@ class ExportCheck(QObject):
         if not chosen:
             return f
         try:
-            folder, jobs, o = b._picked_jobs(e, [x.key for x in chosen], p.one_pdf)
+            folder, jobs, o = b._picked_jobs(e, [x.key for x in chosen], p.one_pdf, self._to_pick)
             refused = page_edits_refused(e.plan, o, folder)
         except (_Refused, naming.PathTooLong) as ex:
             f.block = (W.PATH_LONG, "") if isinstance(ex, naming.PathTooLong) else (W.REFUSED, str(ex).removesuffix(NOTHING_WRITTEN))
@@ -393,7 +393,7 @@ class ExportCheck(QObject):
             return
         self._to_pick = self.b._parts_to_pick(e)
         self._picks.setdefault(e.uid, Picks()).only(
-            [x for x in self._to_pick if x.kind == got.kind] if what == "kind" else [got])
+            Table(self._to_pick).like(got) if what == "kind" else [got])
         self.open("")
 
     def _condition(self, e: "BookEntry") -> tuple[str, str]:
@@ -840,6 +840,7 @@ class ExportCheck(QObject):
             left = 0 if e.whole_file else self._starts(e)[0]
             if left:
                 out.append(line("starts", "new", text=W.starts(left, 0, 0), button="Look at them"))
+            out += self._rescan_line(e)          # ("Nothing" was said here while the bar counted five, 2 Jan 2027)
         out += d["not_saved"]
         if d["status"] == "done":
             if not out and checked:
